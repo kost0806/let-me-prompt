@@ -90,6 +90,7 @@ tests/theme_portal.sh               # 시스템 테마 따라가기 (dbus-run-se
 cargo build --release --example bench_doc
 tests/perf.sh                       # NFR-3 입력 지연 측정 (2,000줄 / 106KB)
 PERF_TABLES=50 tests/perf.sh        # 표 50개를 섞은 문서 (2,400줄) + "표 드나들기" 단계
+PERF_BIGTABLE=1 tests/perf.sh       # 아주 큰 표(300행×6열)를 붙여 넣고 그 뒤 입력 (D32)
 PERF_HISTORY=1000 tests/perf.sh     # 기록 1,000개를 만들어 두고 기록 패널 열기·검색 입력·↑↓도 잰다 (HIST-8)
 LMP_PREVIEW=off tests/perf.sh       # 비교: 라이브 프리뷰 없이
 cargo test --release -- --ignored --nocapture bench   # 분석 모듈만 (순수)
@@ -480,6 +481,12 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
 - 모양 (§4.7, 시안 Main/TableEdit/Dark): 셀 안쪽 여백 12×3px, 1px 테두리(`table_border` 색), 머리글 행 배경(`table_head_bg` 색), 정렬은 Pango 정렬로.
   위·아래 바깥 여백 6/4px. 다크 테마는 색 토큰만 바뀐다.
 - 원문 ↔ 격자 전환은 다른 여러 줄 단위와 같다: 표 안 한 줄이라도 커서·선택이 걸치면 표 전체가 원문.
+- **아주 큰 표 (D32)**: 200행(머리글 포함, 구분 줄 빼고) 또는 셀(행 × 열) 4,000개를 넘으면(`table::too_big`) 표 모델을 만들지 않는다.
+  단위(`UnitKind::Table`)는 남고 `block`이 없어서 `resolve`가 커서 밖에서도 원문 모양(고정폭 + 파이프 기호 색)으로 칠하고,
+  원문 칸 맞춤(TBL-3)도 재지 않는다 (셀마다 Pango 측정이라 표 크기에 비례해 느려지므로). 단위 테스트 `huge_table_stays_raw`, `too_big_limits`.
+  `PERF_BIGTABLE=1 tests/perf.sh` (2,000줄 문서 끝에 300행 × 6열 28KB 표 붙여넣기, 이 컨테이너): 다시 칠하기 p95 — 붙여넣기 7.2ms,
+  표 밑 입력 6.8ms, 표 안 입력 5.6ms, 표 위로 나간 뒤 입력 7.0ms (한 번 19.3ms). 같은 측정을 D32 전 빌드로 하면 붙여넣기 34.2ms,
+  표 안 입력 p95 23.7ms(칸 맞춤 다시 재기), 표 위 입력 p95 47.5ms(격자).
 - GFM 규칙 그대로라 주의할 점 (테스트·문서 작성 때): 표 바로 다음 줄을 빈 줄 없이 쓰면 그 줄도 표 행이 된다 (lazy row).
   리스트 항목 바로 다음 줄에 빈 줄 없이 쓴 표는 pulldown-cmark가 표로 보지 않는다 (원문 그대로 보임).
 

@@ -185,6 +185,16 @@ pub fn code_pieces(raw: &str, disp: &str) -> Option<Vec<CodePiece>> {
 }
 
 /// pulldown-cmark 이벤트를 받아 [`Table`]을 만든다. `Start(Table)` 다음부터 `End(Table)` 전까지 넣는다.
+/// 격자로 그리는 표의 최대 행 수 (D32).
+pub const MAX_GRID_ROWS: usize = 200;
+/// 격자로 그리는 표의 최대 셀 수 (D32).
+pub const MAX_GRID_CELLS: usize = 4000;
+
+/// `rows`행 `columns`열 표가 격자로 그리기엔 너무 큰가 (D32).
+pub fn too_big(rows: usize, columns: usize) -> bool {
+    rows > MAX_GRID_ROWS || rows.saturating_mul(columns) > MAX_GRID_CELLS
+}
+
 pub struct TableBuilder {
     aligns: Vec<Align>,
     rows: Vec<Row>,
@@ -320,6 +330,13 @@ impl TableBuilder {
     }
 
     /// 끝. `src_text`는 표 전체 원문 (열쇠를 만든다).
+    /// 격자로 그리기엔 너무 큰 표인가 (D32: 200행 또는 셀 4,000개 초과). 그런 표는 원문으로 두고
+    /// 원문 칸 맞춤도 재지 않는다 (Pango 측정이 표 크기에 비례해 입력 지연을 늘리므로, NFR-3).
+    /// 행은 머리글을 포함하고 구분 줄은 세지 않는다. 셀 = 행 × 열 (모자란 칸은 채워 그리므로).
+    pub fn too_big(&self) -> bool {
+        too_big(self.rows.len(), self.aligns.len())
+    }
+
     /// `lines_text`: 표가 걸친 줄 전체 원문 (첫 줄 처음부터 마지막 줄 내용 끝까지, 들여쓰기·`> ` 같은 줄 앞 접두 포함).
     ///
     /// 열쇠는 이 원문과 행마다의 **줄 기준** 위치(줄 길이, 셀 원문 범위, 조각 위치)로 만든다. GTK 계층 캐시(격자 클릭,
@@ -523,6 +540,17 @@ mod tests {
     use super::*;
     use crate::markdown::parser_options;
     use pulldown_cmark::Parser;
+
+    #[test]
+    fn too_big_limits() {
+        // D32: 200행 또는 셀 4,000개 "초과".
+        assert!(!too_big(200, 20));
+        assert!(too_big(201, 1));
+        assert!(too_big(200, 21));
+        assert!(too_big(101, 40));
+        assert!(!too_big(100, 40));
+        assert!(!too_big(0, 0));
+    }
 
     fn table_of(text: &str) -> Table {
         let lines = crate::preview::split_lines(text);

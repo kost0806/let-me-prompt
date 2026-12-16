@@ -2113,6 +2113,28 @@ t_table_quoted() {   # 치명 결함: `>` 인용 안 표 — 격자 클릭 위�
   expect_bytes "$T/p.md" '> | Q가 | b |\n> |---|---|\n> | 가나다라 | c |\n\n| P가 | b |\n|---|---|\n| 가나다라 | c |\n\n끝'
 }
 
+t_lone_cr_paste() {   # 결함: `\r`로 끝나는 글을 기존 `\n` 바로 앞에 붙여넣으면 GTK는 `\r`과 `\n`을 다른 줄로 둔다 (INT-6, NFR-8)
+  new_case lone_cr_paste
+  printf '가\n가나다\n**ab** 끝' >"$T/p.md"
+  export LMP_LOG_TAGS=1
+  start "$T/p.md" || return 1
+  printf 'x\r' >"$T/clip.txt"
+  clip_xclip -t UTF8_STRING -i "$T/clip.txt"
+  key ctrl+Home End      # 첫 줄 끝 (`\n` 바로 앞)
+  key ctrl+v
+  sleep 0.4
+  clip_stop
+  alive || { wait "$PID"; echo "  붙여넣기 뒤 죽음 (rc=$?)"; return 1; }
+  # 버퍼 줄: 0 "가x\r", 1 "\n", 2 "가나다", 3 "**ab** 끝" — 넷째 줄의 `**`가 렌더링되어 숨어 있어야 줄 번호가 맞다.
+  key ctrl+Home Down Down End; typ '한'
+  local t; t=$(tags_at 3:0)
+  [[ "$t" == *lmp-Hidden* ]] || { echo "  3:0 태그: $t"; return 1; }
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_quiet && expect_no_midchar || return 1
+  expect_bytes "$T/p.md" '가x\r\n가나다한\n**ab** 끝'
+}
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
@@ -2130,7 +2152,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   table_code_pipe lone_cr_enter lone_cr_delete panic_save panic_save_failed panic_key_off
   image_paste image_paste_text_first image_paste_uri_list image_undo image_thumbnail image_missing
   image_cleanup image_button_dialog image_drop
-  table_indent_first_line table_twin_prefix table_quoted)
+  table_indent_first_line table_twin_prefix table_quoted lone_cr_paste)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")

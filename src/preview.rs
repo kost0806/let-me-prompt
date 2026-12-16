@@ -593,7 +593,9 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
                         // 줄 전체 (첫 줄 앞 들여쓰기·`> ` 포함): 열쇠가 줄 기준 위치를 가려야 한다.
                         let whole = b.lines[lines.start].start..b.lines[lines.end - 1].end;
                         let id = b.add_unit(lines, UnitKind::Table);
-                        if let Some(tb) = table.take() {
+                        // 아주 큰 표(D32)는 격자를 만들지 않는다: 단위는 남기되 표시물(block)이 없어
+                        // 커서 밖에서도 원문으로 보인다 (`resolve`), 원문 칸 맞춤도 없다.
+                        if let Some(tb) = table.take().filter(|tb| !tb.too_big()) {
                             b.units[id].block = Some(b.tables.len() as u32);
                             b.tables.push(tb.finish(&src[whole]));
                         }
@@ -789,6 +791,9 @@ impl Analysis {
         let Some(info) = self.info.get(line) else {
             return LineRender::default();
         };
+        // 격자가 없는 표(D32 아주 큰 표)는 커서 밖에서도 원문 모양이다.
+        let raw =
+            raw || (info.block == Some(LineBlock::Table) && self.block_unit_of(line).is_none());
         let l = self.lines[line];
         let all = (l.next - l.start) as u32;
         let len = (l.end - l.start) as u32;
@@ -1403,6 +1408,49 @@ mod tests {
         };
         assert_ne!(k("| a |\n|---|\n"), k("| b |\n|---|\n"));
         assert_eq!(k("| a |\n|---|\n"), k("| a |\n|---|\n"));
+    }
+
+    #[test]
+    fn huge_table_stays_raw() {
+        // D32: 200행 또는 셀 4,000개를 넘는 표는 격자 없이 원문 (커서 밖에서도), 칸 맞춤 대상(표 모델)도 없음.
+        let table = |rows: usize, cols: usize| {
+            let row = |i: usize| {
+                format!(
+                    "|{}\n",
+                    (0..cols).map(|c| format!(" {i}-{c} |")).collect::<String>()
+                )
+            };
+            let mut t = row(0);
+            t.push_str(&format!("|{}\n", "---|".repeat(cols)));
+            for i in 1..rows {
+                t.push_str(&row(i));
+            }
+            t.push_str("\n끝");
+            t
+        };
+        let grid = |t: &str| {
+            let a = analyze(t, FileMode::Markdown);
+            assert_eq!(a.unit_of(0).map(|u| u.kind), Some(UnitKind::Table));
+            (a.block_unit_of(0).is_some(), a)
+        };
+        assert!(grid(&table(200, 2)).0, "200행은 격자");
+        assert!(grid(&table(200, 20)).0, "셀 4,000개는 격자");
+        for (rows, cols) in [(201, 2), (191, 21)] {
+            let (g, a) = grid(&table(rows, cols));
+            assert!(!g, "{rows}×{cols}");
+            assert!(a.tables.is_empty());
+            for line in [0, 1, 5] {
+                let r = a.resolve(line, false);
+                assert!(r.decos.is_empty(), "줄 {line}");
+                assert!(
+                    r.spans
+                        .iter()
+                        .all(|s| s.style != Style::Hidden && s.style != Style::Collapse)
+                );
+                assert!(r.spans.iter().any(|s| s.style == Style::Table));
+                assert!(r.spans.iter().any(|s| s.style == Style::Syntax));
+            }
+        }
     }
 
     #[test]
