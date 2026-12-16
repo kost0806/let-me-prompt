@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Let Me Prompt
+Comment=터미널 에이전트용 마크다운 프롬프트 편집기
+Comment[en]=Markdown prompt editor for terminal agents
+Exec=lmp --settings
+Icon=lmp
+Terminal=false
+Categories=Utility;TextEditor;
+StartupWMClass=lmp
+StartupNotify=true
