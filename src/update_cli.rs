@@ -6,10 +6,10 @@
 //!
 //! 종료 코드: 0 = 바꿈 또는 이미 최신(확인만이면 확인 성공), 1 = 실패, 2 = 잘못된 옵션.
 //! 화면이 없어도 된다 (SSH). 받는 흐름: 최신 공개 릴리스 확인 → 자산 주소가 이 저장소·태그의 것인지 →
-//! 실행 파일(API가 알린 크기까지만)·`.sha256` 받기 → sha256 확인 → (`gh`가 있고 로그인돼 있으면) `release.yml`·태그로
+//! 실행 파일(API가 알린 크기까지만)·`.sha256` 받기 → sha256 확인 → (`gh` 2.49 이상이 있으면) `release.yml`·태그로
 //! 묶은 출처 증명 확인 → `~/.local/bin`에 임시 파일(O_EXCL, 0700)로 쓰고 fsync → 그 파일을 `--version`으로
 //! 실행해 버전 확인 → 지금 파일을 `$XDG_DATA_HOME/lmp/lmp.prev`로 남김 → 0755 + rename → 새 실행 파일로
-//! `--install --refresh`(.desktop·아이콘·설치 기록만) → 설치 기록의 방식은 그대로 (D42).
+//! `--install --refresh`(.desktop·아이콘·설치 기록만) → 설치 기록의 방식은 그대로 (D42·D44).
 
 use std::ffi::OsString;
 use std::fs;
@@ -248,7 +248,7 @@ impl From<String> for Fail {
 
 /// 지난번에 끝나지 못한 lmp가 남긴 임시 파일을 지운다 (D42 ③).
 fn clean_leftovers(ui: &mut Ui, env: EnvFn, l: &Layout) {
-    let n = update::clean_stale_all(env, l.bin.parent());
+    let n = update::clean_stale_all(env, Some(&l.bin));
     if n > 0 {
         ui.say(&format!(
             "  지난번에 끝나지 못한 lmp가 남긴 임시 파일 {n}개를 지웠습니다."
@@ -265,6 +265,15 @@ fn update(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
     ));
     ui.say(&format!("  설치 방식: {} ({why})", method.label()));
     clean_leftovers(ui, env, l);
+    // D44 ⑥: 다른 도구가 만든 링크면 묻기 전에(받기 전에) 거절한다. --check는 확인하고 그 사실을 알린다.
+    let blocked = foreign_link(env, l);
+    if let Some(e) = &blocked
+        && !o.check
+    {
+        ui.say(&format!("  오류: {e}"));
+        ui.say("지금 버전을 그대로 둡니다.");
+        return 1;
+    }
     let (url, test) = update::latest_url(env);
     if test {
         ui.say(&format!("  확인 주소: {url} ({} 시험용)", update::ENV_URL));
@@ -284,18 +293,29 @@ fn update(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
             return 1;
         }
     };
+    let cannot = |ui: &mut Ui| {
+        if let Some(e) = &blocked {
+            ui.say(&format!("  이 설치는 lmp update로 바꿀 수 없습니다: {e}"));
+        }
+    };
     if release.version <= current {
         ui.say(&format!(
             "  이미 최신입니다 (최신 공개 릴리스 {}).",
             release.version
         ));
+        cannot(ui);
         return 0;
     }
     if o.check {
-        ui.say(&format!(
-            "  새 버전 {}가 있어요. 바꾸려면: lmp update",
-            release.version
-        ));
+        if blocked.is_some() {
+            ui.say(&format!("  새 버전 {}가 있어요.", release.version));
+            cannot(ui);
+        } else {
+            ui.say(&format!(
+                "  새 버전 {}가 있어요. 바꾸려면: lmp update",
+                release.version
+            ));
+        }
         return 0;
     }
     if !ui.ask(&format!("  {current} → {}로 바꿀까요?", release.version)) {
@@ -333,11 +353,27 @@ fn update(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
     }
 }
 
-/// D42 ⑥ (리뷰 L8): `lmp --install`은 링크를 만들지 않는다(실행 파일을 복사함). 설치 자리가 링크면 다른 도구
-/// (stow·home-manager 등)가 만든 것이라 일반 파일로 바꿔 버리지 않는다.
-fn foreign_link(env: EnvFn, l: &Layout) -> Option<String> {
+/// 설치 자리가 cargo가 설치한 lmp(`<cargo 설치 폴더>/bin/lmp`)를 가리키는 링크면 그 대상 (D44 ③).
+fn cargo_link_target(l: &Layout) -> Option<PathBuf> {
     let m = fs::symlink_metadata(&l.bin).ok()?;
     if !m.file_type().is_symlink() {
+        return None;
+    }
+    cargo_root_of(&l.bin)?;
+    fs::canonicalize(&l.bin).ok()
+}
+
+/// 실제로 바꿀 자리: 보통은 설치 자리, cargo 설치를 가리키는 링크면 그 대상 (링크는 그대로 둔다, D44 ③).
+fn swap_path(l: &Layout) -> PathBuf {
+    cargo_link_target(l).unwrap_or_else(|| l.bin.clone())
+}
+
+/// D42 ⑥ (리뷰 L8): `lmp --install`은 링크를 만들지 않는다(실행 파일을 복사함). 설치 자리가 링크면 다른 도구
+/// (stow·home-manager 등)가 만든 것이라 일반 파일로 바꿔 버리지 않는다. cargo가 설치한 lmp를 가리키는 링크는
+/// 예외: 그 대상을 바꾼다 (cargo 방식 업데이트·되돌리기, D44 ③).
+fn foreign_link(env: EnvFn, l: &Layout) -> Option<String> {
+    let m = fs::symlink_metadata(&l.bin).ok()?;
+    if !m.file_type().is_symlink() || cargo_link_target(l).is_some() {
         return None;
     }
     let target = fs::read_link(&l.bin)
@@ -351,7 +387,7 @@ fn foreign_link(env: EnvFn, l: &Layout) -> Option<String> {
     ))
 }
 
-/// 바꿀 자리(`~/.local/bin/lmp`)가 있고, lmp이고(D29), 다른 도구가 만든 링크가 아닌가 (D42 ⑥).
+/// 바꿀 자리(`~/.local/bin/lmp`)가 있고, lmp이고(D29), 다른 도구가 만든 링크가 아닌가 (D42 ⑥, D44 ③).
 fn check_target(env: EnvFn, l: &Layout) -> Result<(), String> {
     if let Some(e) = foreign_link(env, l) {
         return Err(e);
@@ -426,14 +462,48 @@ fn update_release(
         return Err("받은 파일이 Let Me Prompt 실행 파일이 아닙니다".into());
     }
     verify_attestation(ui, env, &bytes, &r.tag, o.skip_attestation)?;
-    replace(ui, env, l, &bytes, &r.version, true)
+    replace(ui, env, l, &bytes, &r.version, Prev::Copy)
 }
 
 const WORKFLOW: &str = ".github/workflows/release.yml";
 const GH_TIMEOUT: Duration = Duration::from_secs(120);
+/// `gh attestation verify --repo --cert-identity`가 있는 첫 버전 (D44 ①).
+const GH_MIN: (u32, u32, u32) = (2, 49, 0);
 
-/// 빌드 출처 증명 (D35, D42 ⑤, 리뷰 L4). `gh`가 없거나 `gh auth status`가 실패(종료 코드)하면 건너뛰고 알린다.
-/// 확인은 이 저장소의 `release.yml` 워크플로와 그 태그로 묶는다. 실패하면 멈추고, `--skip-attestation`으로만 넘긴다.
+/// `gh --version`의 첫 줄 `gh version 2.89.0 (2026-03-26)`에서 버전. 모르는 모양(개발 빌드 등)이면 `None`.
+fn parse_gh_version(out: &str) -> Option<(u32, u32, u32)> {
+    let v = out.lines().next()?.strip_prefix("gh version ")?;
+    let v = v.split_whitespace().next()?;
+    let mut it = v.strip_prefix('v').unwrap_or(v).splitn(3, '.');
+    let num = |s: &str| -> Option<u32> {
+        let d: String = s.chars().take_while(char::is_ascii_digit).collect();
+        d.parse().ok()
+    };
+    Some((num(it.next()?)?, num(it.next()?)?, num(it.next()?)?))
+}
+
+fn gh_too_old(v: (u32, u32, u32)) -> bool {
+    v < GH_MIN
+}
+
+/// gh가 명령이나 플래그를 모른다는 cobra 오류가 표준 오류의 첫 줄인가
+/// (`unknown command "attestation" for "gh"`, `unknown flag: --cert-identity`. gh 2.89에서 본 그대로).
+/// 첫 줄만 본다: 확인 실패 문구 안에 같은 말이 섞여도 건너뜀이 되지 않게.
+fn gh_unknown(stderr: &str) -> bool {
+    stderr
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .is_some_and(|l| {
+            l.starts_with("unknown command ")
+                || l.starts_with("unknown flag: ")
+                || l.starts_with("unknown shorthand flag: ")
+        })
+}
+
+/// 빌드 출처 증명 (D35, D42 ⑤, D44 ①②). `--repo`와 `--cert-identity`(이 저장소 `release.yml`의 그 태그 실행, 정확히 같음)로
+/// 묶고, 호스트는 자식 환경 `GH_HOST=github.com`으로 정한다. gh가 없거나 2.49보다 오래됐거나 명령·플래그를 모르면,
+/// 또는 인증 정보가 아예 없으면(종료 코드 4) 건너뛰고 알린다. 그 밖의 실패는 멈추고, `--skip-attestation`으로만 넘긴다.
 fn verify_attestation(
     ui: &mut Ui,
     env: EnvFn,
@@ -441,55 +511,73 @@ fn verify_attestation(
     tag: &str,
     skip: bool,
 ) -> Result<(), String> {
+    const OLD: &str = "2.49 이상 필요, sha256은 확인함";
     if skip {
         ui.say("  빌드 출처 증명: --skip-attestation이라 확인하지 않음 (sha256은 확인함)");
         return Ok(());
     }
     let Some(gh) = update::find_in_path(env, "gh") else {
-        ui.say("  빌드 출처 증명: gh가 없어 건너뜀 (확인하려면 GitHub CLI를 설치하세요)");
+        ui.say("  빌드 출처 증명: gh가 없어 건너뜀 (확인하려면 GitHub CLI 2.49 이상을 설치하세요)");
         return Ok(());
     };
-    let mut auth = Command::new(&gh);
-    auth.args(["auth", "status", "--hostname", "github.com"]);
-    match update::run_capture(&mut auth, "gh", GH_TIMEOUT, 64 << 10) {
-        Ok(c) if c.status.success() => {}
-        Ok(_) => {
-            ui.say("  빌드 출처 증명: gh가 github.com에 로그인돼 있지 않아(gh auth status 실패) 건너뜀 (gh auth login 뒤 확인됩니다)");
-            return Ok(());
-        }
-        Err(e) => {
-            ui.say(&format!(
-                "  빌드 출처 증명: gh auth status를 실행하지 못해 건너뜀 ({e})"
-            ));
-            return Ok(());
-        }
+    let mut ver = Command::new(&gh);
+    ver.arg("--version");
+    let gh_ver = update::run_capture(&mut ver, "gh", GH_TIMEOUT, 64 << 10)
+        .ok()
+        .filter(|c| c.status.success())
+        .and_then(|c| parse_gh_version(&String::from_utf8_lossy(&c.out)));
+    if let Some(v) = gh_ver
+        && gh_too_old(v)
+    {
+        ui.say(&format!(
+            "  빌드 출처 증명: gh {}.{}.{}로는 확인하지 못해 건너뜀 ({OLD})",
+            v.0, v.1, v.2
+        ));
+        return Ok(());
     }
     let dir = update::TempDir::new().map_err(|e| e.to_string())?;
     let f = dir.0.join(update::ASSET);
     fs::write(&f, bytes).map_err(|e| e.to_string())?;
-    let workflow = format!("{}/{WORKFLOW}", update::REPO);
-    let source_ref = format!("refs/tags/{tag}");
+    let identity = format!(
+        "https://github.com/{}/{WORKFLOW}@refs/tags/{tag}",
+        update::REPO
+    );
     let mut cmd = Command::new(&gh);
     cmd.args(["attestation", "verify"])
         .arg(&f)
-        .args(["--hostname", "github.com", "--repo", update::REPO])
-        .args(["--signer-workflow", &workflow, "--source-ref", &source_ref]);
-    let c = update::run_capture(&mut cmd, "gh", GH_TIMEOUT, 1 << 20)?;
+        .args(["--repo", update::REPO, "--cert-identity", &identity])
+        .env("GH_HOST", "github.com");
+    let fail = |why: &str| {
+        format!(
+            "빌드 출처 증명을 확인하지 못했습니다 (gh attestation verify --cert-identity {identity}): {why}. \
+             gh 로그인이 만료됐으면 gh auth login 뒤 다시 실행하세요. 출처 확인 없이 바꾸려면: \
+             lmp update --skip-attestation (sha256은 그대로 확인합니다)"
+        )
+    };
+    let c = update::run_capture(&mut cmd, "gh", GH_TIMEOUT, 1 << 20).map_err(|e| fail(&e))?;
     if c.status.success() {
+        ui.say(&format!("  빌드 출처 증명: 확인함 ({identity})"));
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&c.err).into_owned();
+    if gh_unknown(&err) {
         ui.say(&format!(
-            "  빌드 출처 증명: 확인함 ({workflow}, {source_ref})"
+            "  빌드 출처 증명: 이 gh는 attestation 명령·플래그를 몰라 확인하지 못해 건너뜀 ({OLD})"
         ));
         return Ok(());
     }
-    let text = String::from_utf8_lossy(&c.err).into_owned() + &String::from_utf8_lossy(&c.out);
-    Err(format!(
-        "빌드 출처 증명을 확인하지 못했습니다 (gh attestation verify, {workflow}, {source_ref}): {}. \
-         출처 확인 없이 바꾸려면: lmp update --skip-attestation (sha256은 그대로 확인합니다)",
-        text.lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .unwrap_or("")
-    ))
+    // gh: 종료 코드 4 = 인증 정보가 아예 없음 (토큰이 무효·만료면 API 오류로 1).
+    if c.status.code() == Some(4) {
+        ui.say("  빌드 출처 증명: gh에 로그인돼 있지 않아 건너뜀 (gh auth login 뒤 확인됩니다)");
+        return Ok(());
+    }
+    let text = err + &String::from_utf8_lossy(&c.out);
+    let lines = || text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let why = lines()
+        .find(|l| l.starts_with("Error:"))
+        .or_else(|| lines().next_back())
+        .unwrap_or("");
+    Err(fail(why))
 }
 
 /// 지금 실행 파일을 `lmp.prev`로 남긴다 (되돌리기용).
@@ -506,16 +594,80 @@ fn save_prev(ui: &mut Ui, env: EnvFn, l: &Layout) -> Result<(), String> {
     Ok(())
 }
 
-/// 같은 폴더 임시 파일(0700) → fsync → `--version` 확인 → (`keep_prev`면) 이전 파일을 lmp.prev로 → 0755 → rename → 갱신.
+/// 바꾸기 직전에 지금 실행 파일을 `lmp.prev`로 남기는 방법.
+enum Prev<'a> {
+    /// 지금 파일을 복사한다 (받은 실행 파일, 되돌리기).
+    Copy,
+    /// cargo 전에 써 둔 것을 옮긴다 (D44 ④).
+    Staged(&'a mut StagedPrev),
+}
+
+/// cargo 방식의 `lmp.prev` 후보 (D44 ④): cargo 전에 지금 실행 파일을 같은 폴더의 임시 이름
+/// (`.lmp.prev.lmp-tmp.<pid>.<n>`)으로 써 두고, 실행 파일이 실제로 바뀔 때만 [`StagedPrev::commit`]으로 `lmp.prev`가 된다.
+/// 그러지 않고 없어지면 지운다 (신호로 끝나 남으면 다음 실행이 지움). 그동안 이전 `lmp.prev`는 그대로.
+struct StagedPrev {
+    tmp: PathBuf,
+    dest: PathBuf,
+    done: bool,
+}
+
+impl StagedPrev {
+    fn new(env: EnvFn, l: &Layout) -> Result<StagedPrev, String> {
+        let dest = update::prev_path(env).ok_or("HOME 없음")?;
+        let err = |e: io::Error| {
+            format!(
+                "이전 실행 파일을 {}에 남기지 못했습니다: {e}",
+                disp(env, &dest)
+            )
+        };
+        let old = fs::read(&l.bin).map_err(|e| format!("지금 실행 파일을 읽지 못했습니다: {e}"))?;
+        let dir = dest.parent().ok_or("데이터 폴더 없음")?;
+        update::ensure_private_dir(dir).map_err(err)?;
+        let (tmp, mut f) =
+            update::create_staged(dir, std::ffi::OsStr::new(update::PREV_FILE), 0o700)
+                .map_err(err)?;
+        let staged = StagedPrev {
+            tmp,
+            dest: dest.clone(),
+            done: false,
+        };
+        f.write_all(&old).and_then(|_| f.sync_all()).map_err(err)?;
+        Ok(staged)
+    }
+
+    fn commit(&mut self, ui: &mut Ui, env: EnvFn) -> Result<(), String> {
+        fs::rename(&self.tmp, &self.dest).map_err(|e| {
+            format!(
+                "이전 실행 파일을 {}에 남기지 못했습니다: {e}",
+                disp(env, &self.dest)
+            )
+        })?;
+        self.done = true;
+        ui.say(&format!("  이전 실행 파일: {}", disp(env, &self.dest)));
+        Ok(())
+    }
+}
+
+impl Drop for StagedPrev {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = fs::remove_file(&self.tmp);
+        }
+    }
+}
+
+/// 같은 폴더 임시 파일(0700) → fsync → `--version` 확인 → 이전 파일을 lmp.prev로 → 0755 → rename → 갱신.
+/// 바꾸는 자리는 [`swap_path`] (cargo 설치를 가리키는 링크면 그 대상, 링크는 그대로).
 fn replace(
     ui: &mut Ui,
     env: EnvFn,
     l: &Layout,
     bytes: &[u8],
     want: &Version,
-    keep_prev: bool,
+    prev: Prev,
 ) -> Result<(), String> {
-    let dir = l.bin.parent().ok_or("설치 폴더 없음")?;
+    let dest = swap_path(l);
+    let dir = dest.parent().ok_or("설치 폴더 없음")?;
     let (tmp, mut f) = update::create_staged(dir, std::ffi::OsStr::new("lmp"), 0o700)
         .map_err(|e| format!("{}에 임시 파일을 만들지 못했습니다: {e}", disp(env, dir)))?;
     let cleanup = |e: String| {
@@ -539,16 +691,25 @@ fn replace(
             )));
         }
     }
-    if keep_prev {
-        save_prev(ui, env, l).map_err(cleanup)?;
+    match prev {
+        Prev::Copy => save_prev(ui, env, l).map_err(cleanup)?,
+        Prev::Staged(s) => s.commit(ui, env).map_err(cleanup)?,
     }
     fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))
-        .and_then(|_| fs::rename(&tmp, &l.bin))
+        .and_then(|_| fs::rename(&tmp, &dest))
         .map_err(|e| cleanup(format!("바꾸지 못했습니다: {e}")))?;
     if let Ok(d) = fs::File::open(dir) {
         let _ = d.sync_all();
     }
-    ui.say(&format!("  바꿈: {}", disp(env, &l.bin)));
+    if dest == l.bin {
+        ui.say(&format!("  바꿈: {}", disp(env, &l.bin)));
+    } else {
+        ui.say(&format!(
+            "  바꿈: {} ({}가 가리키는 cargo 설치, 링크는 그대로)",
+            disp(env, &dest),
+            disp(env, &l.bin)
+        ));
+    }
     refresh(ui, env, l);
     Ok(())
 }
@@ -616,30 +777,21 @@ fn update_cargo(ui: &mut Ui, env: EnvFn, l: &Layout, r: &Release) -> Result<(), 
     }
     let (root, why) = cargo_root(env, l).ok_or("HOME 없음".to_string())?;
     let built = root.join("bin/lmp");
-    // 설치 자리가 링크면 cargo가 설치한 그 lmp를 가리킬 때만 (cargo가 대상을 바꾼다). 다른 링크는 건드리지 않는다 (D42 ⑥).
-    if let Some(e) = foreign_link(env, l)
-        && cargo_root_of(&l.bin).as_deref() != Some(root.as_path())
-    {
+    // 다른 도구가 만든 링크는 건드리지 않는다 (D42 ⑥. update가 묻기 전에 이미 거절, 여기는 방어).
+    // cargo가 설치한 그 lmp를 가리키는 링크는 cargo가 대상을 바꾸고 링크는 그대로 (D44 ③).
+    if let Some(e) = foreign_link(env, l) {
         return Err(Fail::Kept(e));
     }
     ui.say(&format!("  cargo 설치 폴더: {} ({why})", disp(env, &root)));
-    // D42 ⑦: cargo가 덮어쓰기 전에 지금 실행 파일을 lmp.prev로 (설치 자리가 cargo의 파일이어도 되돌릴 수 있게).
-    let saved = l.bin.is_file();
-    // cargo가 실패하면(실행 파일을 바꾸지 않음) lmp.prev를 원래대로 돌려 그 전 버전으로 되돌릴 수 있게 한다.
-    let prev_before = update::prev_path(env)
-        .filter(|_| saved)
-        .map(|p| (fs::read(&p).ok(), p));
-    let restore_prev = || {
-        if let Some((old, p)) = &prev_before {
-            let _ = match old {
-                Some(b) => update::write_private(p, b, 0o700),
-                None => fs::remove_file(p),
-            };
-        }
+    // cargo가 덮어쓸 그 파일인가 (같은 파일, 또는 cargo 설치를 가리키는 링크).
+    let inplace = l.bin.is_file() && built.is_file() && install::same_file(&built, &l.bin);
+    // D42 ⑦·D44 ④: 지금 실행 파일을 미리 임시 이름으로 써 두고, 실제로 바뀔 때만 lmp.prev로 옮긴다
+    // (cargo 실패·Ctrl-C면 이전 lmp.prev가 그대로).
+    let mut staged = if l.bin.is_file() {
+        Some(StagedPrev::new(env, l)?)
+    } else {
+        None
     };
-    if saved {
-        save_prev(ui, env, l)?;
-    }
     let root_s = root.to_string_lossy().into_owned();
     ui.say(&format!(
         "  실행: cargo install --git {} --tag {} --locked --force --root {root_s}",
@@ -660,26 +812,25 @@ fn update_cargo(ui: &mut Ui, env: EnvFn, l: &Layout, r: &Release) -> Result<(), 
         ])
         .stdin(Stdio::null())
         .status()
-        .map_err(|e| {
-            restore_prev();
-            format!("cargo를 실행하지 못했습니다: {e}")
-        })?;
+        .map_err(|e| format!("cargo를 실행하지 못했습니다: {e}"))?;
     if !st.success() {
         // cargo는 빌드에 성공한 뒤에만 실행 파일을 바꾼다.
-        restore_prev();
         return Err(Fail::Kept(format!("cargo install이 실패했습니다 ({st})")));
     }
     // 여기부터는 cargo가 이미 실행 파일을 바꿨다: "지금 버전 그대로"라고 하지 않는다.
-    let prev_note = if saved {
-        format!(
-            " 바꾸기 전 실행 파일은 {}에 있습니다 (lmp update --rollback).",
-            update::prev_path(env)
-                .map(|p| disp(env, &p))
-                .unwrap_or_default()
-        )
-    } else {
-        String::new()
-    };
+    // 설치 자리가 cargo의 그 파일이면 지금 바뀐 것이므로 lmp.prev로 옮긴다.
+    let mut prev_note = String::new();
+    if inplace && let Some(s) = staged.as_mut() {
+        match s.commit(ui, env) {
+            Ok(()) => {
+                prev_note = format!(
+                    " 바꾸기 전 실행 파일은 {}에 있습니다 (lmp update --rollback).",
+                    disp(env, &s.dest)
+                );
+            }
+            Err(e) => ui.say(&format!("  참고: {e}")),
+        }
+    }
     let changed = format!(
         "cargo install은 끝났습니다: {}가 이미 바뀌었을 수 있습니다.{prev_note}",
         disp(env, &built)
@@ -715,12 +866,17 @@ fn update_cargo(ui: &mut Ui, env: EnvFn, l: &Layout, r: &Release) -> Result<(), 
         refresh(ui, env, l);
         return Ok(());
     }
+    // 따로 복사한 설치: 바꾸기 직전에 lmp.prev로 옮긴다.
     let bytes = fs::read(&built).map_err(|e| Fail::Partial(e.to_string(), changed.clone()))?;
-    replace(ui, env, l, &bytes, &r.version, false).map_err(|e| {
+    let prev = match staged.as_mut() {
+        Some(s) => Prev::Staged(s),
+        None => Prev::Copy,
+    };
+    replace(ui, env, l, &bytes, &r.version, prev).map_err(|e| {
         Fail::Partial(
             e,
             format!(
-                "{}는 새 버전 {v}로 바뀌었고 {}는 그대로입니다. 다시 lmp update를 실행하세요.{prev_note}",
+                "{}는 새 버전 {v}로 바뀌었고 {}는 그대로입니다. 다시 lmp update를 실행하세요.",
                 disp(env, &built),
                 disp(env, &l.bin)
             ),
@@ -778,7 +934,8 @@ fn rollback_inner(
     }
     let bytes = fs::read(&prev).map_err(|e| e.to_string())?;
     // replace가 지금 파일을 lmp.prev로 남기므로 한 번 더 되돌리면 다시 새 버전이 된다.
-    replace(ui, env, l, &bytes, &to, true)?;
+    // cargo 설치를 가리키는 링크면 그 대상을 바꾸고 링크는 그대로 (D44 ③).
+    replace(ui, env, l, &bytes, &to, Prev::Copy)?;
     Ok(Some((from, to)))
 }
 
@@ -850,20 +1007,73 @@ mod tests {
             _ => None,
         };
         let l = Layout::from_env(&env).unwrap();
-        assert!(foreign_link(&env, &l).unwrap().contains("링크"));
+        // cargo가 설치한 lmp를 가리키는 링크: 외부 링크가 아니고, 그 대상을 바꾼다 (D44 ③).
+        assert!(foreign_link(&env, &l).is_none());
+        let real = fs::canonicalize(d.join("root/bin/lmp")).unwrap();
+        assert_eq!(swap_path(&l), real);
         assert_eq!(
             cargo_root(&env, &l).map(|(r, _)| r),
             Some(fs::canonicalize(d.join("root")).unwrap())
         );
+        // cargo와 상관없는 곳을 가리키는 링크: 외부 링크, 바꿀 자리는 링크 자리 그대로(쓰지 않음).
+        fs::remove_file(&l.bin).unwrap();
+        symlink(d.join("root/other/lmp"), &l.bin).unwrap();
+        assert!(foreign_link(&env, &l).unwrap().contains("링크"));
+        assert_eq!(swap_path(&l), l.bin);
         fs::remove_file(&l.bin).unwrap();
         fs::write(&l.bin, b"x").unwrap();
         assert!(foreign_link(&env, &l).is_none());
+        assert_eq!(swap_path(&l), l.bin);
         // 설치한 lmp가 cargo 것이 아니면 (그리고 시험 실행 파일도 아님) 기본 폴더.
         assert_eq!(
             cargo_root(&env, &l).map(|(r, _)| r),
             Some(home.join(".cargo"))
         );
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn gh_version_and_errors() {
+        assert_eq!(
+            parse_gh_version(
+                "gh version 2.89.0 (2026-03-26)\nhttps://github.com/cli/cli/releases/tag/v2.89.0\n"
+            ),
+            Some((2, 89, 0))
+        );
+        assert_eq!(
+            parse_gh_version("gh version 2.49.0-rc.1 (2024-04-01)"),
+            Some((2, 49, 0))
+        );
+        assert_eq!(parse_gh_version("gh version v2.45.0"), Some((2, 45, 0)));
+        assert_eq!(parse_gh_version("gh version DEV"), None);
+        assert_eq!(parse_gh_version("gh version 2.49"), None);
+        assert_eq!(parse_gh_version("something else 2.89.0"), None);
+        assert_eq!(parse_gh_version(""), None);
+        for (v, old) in [
+            ((2, 45, 0), true),
+            ((2, 48, 9), true),
+            ((1, 99, 0), true),
+            ((2, 49, 0), false),
+            ((2, 100, 0), false),
+            ((3, 0, 0), false),
+        ] {
+            assert_eq!(gh_too_old(v), old, "{v:?}");
+        }
+        // gh 2.89에서 본 문구 그대로.
+        assert!(gh_unknown(
+            "unknown flag: --cert-identity\n\nUsage:  gh attestation verify ..."
+        ));
+        assert!(gh_unknown(
+            "unknown command \"attestation\" for \"gh\"\n\nDid you mean this?\n\tapi\n"
+        ));
+        assert!(gh_unknown("unknown shorthand flag: 'i' in -i"));
+        assert!(!gh_unknown("Error: failed to fetch attestations: HTTP 404"));
+        assert!(!gh_unknown(
+            "Error: verifying: no match\nunknown flag: --cert-identity"
+        ));
+        assert!(!gh_unknown(
+            "To get started with GitHub CLI, please run:  gh auth login"
+        ));
     }
 
     #[test]
