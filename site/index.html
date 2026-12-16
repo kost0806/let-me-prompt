@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title data-ko="Let Me Prompt (lmp) · 터미널 에이전트를 위한 팝업 마크다운 에디터" data-en="Let Me Prompt (lmp) · A pop-up Markdown editor for terminal agents">Let Me Prompt (lmp) · 터미널 에이전트를 위한 팝업 마크다운 에디터</title>
+<meta name="description" data-i18n="content"
+  data-ko-content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 GTK4 마크다운 편집 창. 라이브 프리뷰, 한글 입력, 프롬프트 기록. 리눅스 전용."
+  data-en-content="A lightweight GTK4 Markdown editor that pops up when you press Ctrl+G in Claude Code or Codex CLI. Live preview, Korean input, prompt history. Linux only."
+  content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 GTK4 마크다운 편집 창. 라이브 프리뷰, 한글 입력, 프롬프트 기록. 리눅스 전용.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1e1e22" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://kost0806.github.io/popup-editor/">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Let Me Prompt">
+<meta property="og:title" content="Let Me Prompt (lmp)">
+<meta property="og:description" content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 마크다운 편집 창. 라이브 프리뷰, 한글 입력, 프롬프트 기록. 리눅스 전용.">
+<meta property="og:url" content="https://kost0806.github.io/popup-editor/">
+<meta property="og:image" content="https://kost0806.github.io/popup-editor/img/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Let Me Prompt 편집 창: 제목, 체크박스, 코드, 표가 렌더링된 마크다운 문서">
+<meta property="og:locale" content="ko_KR">
+<meta property="og:locale:alternate" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Let Me Prompt (lmp)">
+<meta name="twitter:description" content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 마크다운 편집 창. 리눅스 전용.">
+<meta name="twitter:image" content="https://kost0806.github.io/popup-editor/img/og.png">
+<meta name="twitter:image:alt" content="Let Me Prompt 편집 창: 제목, 체크박스, 코드, 표가 렌더링된 마크다운 문서">
+
+<script src="init.js"></script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main"><span class="ko">본문으로 건너뛰기</span><span class="en">Skip to content</span></a>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="Let Me Prompt">
+      <img src="favicon.svg" alt="" width="28" height="28">
+      <span>Let Me Prompt</span>
+    </a>
+    <nav class="nav" data-i18n="aria-label" data-ko-aria-label="주 메뉴" data-en-aria-label="Main" aria-label="주 메뉴">
+      <a href="#why"><span class="ko">왜 필요한가</span><span class="en">Why</span></a>
+      <a href="#features"><span class="ko">기능</span><span class="en">Features</span></a>
+      <a href="#keys"><span class="ko">키</span><span class="en">Keys</span></a>
+      <a href="#install"><span class="ko">설치</span><span class="en">Install</span></a>
+      <a href="#requirements"><span class="ko">요구 사항</span><span class="en">Requirements</span></a>
+    </nav>
+    <div class="tools">
+      <button type="button" class="icon-btn" id="lang-toggle" lang="en"
+        data-i18n="aria-label lang" data-ko-aria-label="Switch to English" data-en-aria-label="한국어로 보기"
+        data-ko-lang="en" data-en-lang="ko" aria-label="Switch to English">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M1.8 8h12.4M8 1.7c-2.2 2.4-2.2 10.2 0 12.6M8 1.7c2.2 2.4 2.2 10.2 0 12.6" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+        <span class="ko">EN</span><span class="en">한국어</span>
+      </button>
+      <button type="button" class="icon-btn" id="theme-toggle" aria-pressed="false"
+        data-i18n="aria-label title" data-ko-aria-label="어두운 테마" data-en-aria-label="Dark theme"
+        data-ko-title="밝은·어두운 테마 바꾸기" data-en-title="Toggle light/dark theme"
+        aria-label="어두운 테마" title="밝은·어두운 테마 바꾸기">
+        <svg class="sun" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.3v1.6M8 13.1v1.6M1.3 8h1.6M13.1 8h1.6M3.3 3.3l1.1 1.1M11.6 11.6l1.1 1.1M3.3 12.7l1.1-1.1M11.6 4.4l1.1-1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        <svg class="moon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 9.9A5.6 5.6 0 0 1 6.1 2.8a5.6 5.6 0 1 0 7.1 7.1z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+      </button>
+      <a class="icon-btn gh-btn" href="https://github.com/kost0806/popup-editor" aria-label="GitHub">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 .2a8 8 0 0 0-2.5 15.6c.4 0 .5-.2.5-.4v-1.5c-2.2.5-2.7-1-2.7-1-.4-.9-.9-1.2-.9-1.2-.7-.5.1-.5.1-.5.8.1 1.2.8 1.2.8.7 1.3 1.9.9 2.3.7.1-.5.3-.9.5-1.1-1.8-.2-3.6-.9-3.6-4 0-.9.3-1.6.8-2.1-.1-.2-.4-1 .1-2.1 0 0 .7-.2 2.2.8a7.5 7.5 0 0 1 4 0c1.5-1 2.2-.8 2.2-.8.4 1.1.2 1.9.1 2.1.5.6.8 1.3.8 2.1 0 3.1-1.9 3.8-3.6 4 .3.3.6.8.6 1.5v2.2c0 .2.1.5.6.4A8 8 0 0 0 8 .2z"/></svg>
+        <span class="gh-label">GitHub</span>
+      </a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+
+<!-- 히어로 -->
+<div class="hero" id="top">
+  <div class="wrap">
+    <div>
+      <p class="badge">
+        <span class="pill"><span class="ko">개발 중</span><span class="en">In development</span></span>
+        <span class="ver">v0.1.0</span>
+        <span aria-hidden="true">·</span>
+        <span class="ko">리눅스 전용</span><span class="en">Linux only</span>
+      </p>
+      <h1>
+        <span class="ko">긴 프롬프트는<br><span class="accent">팝업 창</span>에서 편하게</span>
+        <span class="en">Write long prompts<br>in a <span class="accent">pop-up window</span></span>
+      </h1>
+      <p class="lead">
+        <span class="ko"><strong>Let Me Prompt(<code>lmp</code>)</strong>는 Claude Code, Codex CLI 같은 터미널 에이전트의 외부 에디터로 쓰는 작은 마크다운 편집 창입니다. 입력창에서 <kbd>Ctrl+G</kbd>를 누르면 마우스가 있는 모니터 가운데에 뜨고, <kbd>Ctrl+Enter</kbd>로 저장하면 다시 터미널로 돌아갑니다.</span>
+        <span class="en"><strong>Let Me Prompt (<code>lmp</code>)</strong> is a small Markdown editor window for terminal agents such as Claude Code and Codex CLI. Press <kbd>Ctrl+G</kbd> in the prompt and it opens in the middle of the monitor your mouse is on; save with <kbd>Ctrl+Enter</kbd> and you are back in the terminal.</span>
+      </p>
+      <div class="install-box">
+        <pre id="cmd-hero"><span class="prompt" aria-hidden="true">$ </span>cargo install --git https://github.com/kost0806/popup-editor --locked
+<span class="prompt" aria-hidden="true">$ </span>lmp --install</pre>
+        <button type="button" class="copy-btn" data-copy="cmd-hero"
+          data-i18n="aria-label title" data-ko-aria-label="설치 명령 복사" data-en-aria-label="Copy install commands"
+          data-ko-title="설치 명령 복사" data-en-title="Copy install commands" aria-label="설치 명령 복사" title="설치 명령 복사">
+          <svg class="copy" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 3.2V3A1.5 1.5 0 0 0 9 1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.3" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+          <svg class="check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <span class="copy-status" role="status" aria-live="polite"></span>
+      </div>
+      <div class="cta">
+        <a class="btn btn-primary" href="#install"><span class="ko">설치 방법</span><span class="en">How to install</span></a>
+        <a class="btn btn-ghost" href="https://github.com/kost0806/popup-editor">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 .2a8 8 0 0 0-2.5 15.6c.4 0 .5-.2.5-.4v-1.5c-2.2.5-2.7-1-2.7-1-.4-.9-.9-1.2-.9-1.2-.7-.5.1-.5.1-.5.8.1 1.2.8 1.2.8.7 1.3 1.9.9 2.3.7.1-.5.3-.9.5-1.1-1.8-.2-3.6-.9-3.6-4 0-.9.3-1.6.8-2.1-.1-.2-.4-1 .1-2.1 0 0 .7-.2 2.2.8a7.5 7.5 0 0 1 4 0c1.5-1 2.2-.8 2.2-.8.4 1.1.2 1.9.1 2.1.5.6.8 1.3.8 2.1 0 3.1-1.9 3.8-3.6 4 .3.3.6.8.6 1.5v2.2c0 .2.1.5.6.4A8 8 0 0 0 8 .2z"/></svg>
+          <span class="ko">GitHub에서 보기</span><span class="en">View on GitHub</span>
+        </a>
+      </div>
+    </div>
+    <figure class="shot">
+      <div class="stage">
+        <div class="window">
+          <video id="demo-video" autoplay muted loop playsinline preload="auto" poster="img/demo-light-poster.webp" width="629" height="511" aria-describedby="demo-caption">
+            <source src="img/demo-light.mp4" type="video/mp4">
+            <source src="img/demo-light.webm" type="video/webm">
+          </video>
+        </div>
+      </div>
+      <figcaption class="caption" id="demo-caption">
+        <span class="ko">실제 lmp 창에서 녹화했습니다. 빈 문서에 한글 마크다운을 치면, 줄을 옮길 때마다 그 줄이 제목·굵게·체크박스·표로 바뀝니다.</span>
+        <span class="en">Recorded from the real lmp window: Korean Markdown is typed into an empty document, and each line turns into a heading, bold text, checkboxes or a table once the cursor moves on.</span>
+      </figcaption>
+    </figure>
+  </div>
+</div>
+
+<!-- 왜 필요한가 -->
+<section id="why">
+  <div class="wrap">
+    <p class="eyebrow"><span class="ko">왜 필요한가</span><span class="en">Why</span></p>
+    <h2><span class="ko">터미널 안 vi 대신, 따로 뜨는 편집 창</span><span class="en">A separate window instead of vi inside the terminal</span></h2>
+    <p class="section-lead">
+      <span class="ko">에이전트 입력창에서 <kbd>Ctrl+G</kbd>를 누르면 <code>$VISUAL</code>(없으면 <code>$EDITOR</code>)에 등록한 에디터가 열립니다. 보통은 터미널 안에서 도는 vi나 nano라서, 한글로 길게 쓰고 고치기가 번거롭습니다.</span>
+      <span class="en">Pressing <kbd>Ctrl+G</kbd> in the agent prompt opens the editor set in <code>$VISUAL</code> (or <code>$EDITOR</code>). Usually that is vi or nano running inside the terminal, which makes writing and revising long prompts awkward — especially in Korean.</span>
+    </p>
+    <div class="compare">
+      <div class="card before">
+        <h3><span class="ko">터미널 에디터</span><span class="en">Terminal editor</span></h3>
+        <div class="term" aria-hidden="true"><span class="dim">~</span>
+<span class="dim">~</span>
+<span class="dim">"/tmp/claude-prompt-8f3a.md" 0L, 0B</span></div>
+        <ul>
+          <li><span class="ko">모드 전환과 한글 입력기 전환을 번갈아 해야 합니다.</span><span class="en">You juggle editor modes and input-method switching.</span></li>
+          <li><span class="ko">마크다운은 기호 그대로 보여서 표나 목록 모양을 머릿속으로 그려야 합니다.</span><span class="en">Markdown stays as raw symbols; you picture tables and lists in your head.</span></li>
+          <li><span class="ko">지난번에 쓴 프롬프트를 다시 쓰려면 직접 찾아야 합니다.</span><span class="en">Reusing an earlier prompt means digging it up yourself.</span></li>
+        </ul>
+      </div>
+      <div class="card after">
+        <h3>Let Me Prompt</h3>
+        <div class="term" aria-hidden="true"><span class="dim">$</span> export VISUAL="$HOME/.local/bin/lmp"
+<span class="dim">$</span> claude
+<span class="dim">&gt;</span> <span class="hl">Ctrl+G</span> <span class="dim"><span class="ko"># 편집 창이 뜸</span><span class="en"># the editor pops up</span></span></div>
+        <ul>
+          <li><span class="ko">GTK 4 창이라 시스템 한글 입력기(ibus-hangul)를 그대로 씁니다.</span><span class="en">It is a GTK 4 window, so your system input method (e.g. ibus-hangul) just works.</span></li>
+          <li><span class="ko">옵시디언처럼 커서가 있는 줄만 원문, 나머지는 렌더링된 모양으로 보입니다.</span><span class="en">Like Obsidian, only the cursor line is raw; everything else is rendered.</span></li>
+          <li><span class="ko">닫을 때마다 기록에 남아 <kbd>Ctrl+R</kbd>로 찾아 다시 넣을 수 있습니다.</span><span class="en">Every close is saved to history; find and reuse it with <kbd>Ctrl+R</kbd>.</span></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 기능 -->
+<section id="features" class="alt">
+  <div class="wrap">
+    <p class="eyebrow"><span class="ko">기능</span><span class="en">Features</span></p>
+    <h2><span class="ko">작고 빠르게, 쓰는 데만 집중</span><span class="en">Small, quick, and focused on writing</span></h2>
+    <p class="section-lead">
+      <span class="ko">실행 파일 하나이고, 시스템 GTK 4 말고는 필요한 것이 없습니다. 파일에는 언제나 직접 친 마크다운 원문이 그대로 저장됩니다.</span>
+      <span class="en">A single executable that needs nothing but the system GTK 4. The file always gets exactly the Markdown you typed.</span>
+    </p>
+
+    <div class="feature">
+      <div>
+        <h3><span class="ko">라이브 프리뷰와 표 격자</span><span class="en">Live preview with table grids</span></h3>
+        <p><span class="ko">커서가 있는 줄(코드 블록과 표는 블록 전체)만 원문으로, 나머지는 렌더링된 모양으로 보여 줍니다. 줄이 바뀌어도 커서는 같은 원문 위치에 있습니다.</span>
+          <span class="en">Only the cursor line (or the whole block for code and tables) is shown as raw Markdown; the rest is rendered. The cursor stays on the same source position as lines switch.</span></p>
+        <ul>
+          <li><span class="ko">제목, 굵게·기울임, 인라인 코드, 코드 블록</span><span class="en">Headings, bold/italic, inline code, code blocks</span></li>
+          <li><span class="ko">목록과 체크박스 (상자를 누르면 체크)</span><span class="en">Lists and checkboxes (click the box to toggle)</span></li>
+          <li><span class="ko">GFM 표를 격자로 그리기</span><span class="en">GFM tables drawn as a grid</span></li>
+          <li><span class="ko">밝은·어두운 테마 (시스템 설정을 따르거나 직접 고르기)</span><span class="en">Light and dark themes (follow the system or pick one)</span></li>
+        </ul>
+      </div>
+      <figure class="shot">
+        <div class="stage">
+          <div class="window">
+            <img class="for-light" src="img/preview-light.webp" srcset="img/preview-light.webp 1x, img/preview-light@2x.webp 2x" width="630" height="511" loading="lazy" decoding="async"
+              data-i18n="alt" data-ko-alt="밝은 테마의 lmp 창. 제목, 체크박스, 코드 블록, 표가 렌더링되어 있고 커서가 있는 굵게 줄만 별표 기호가 보인다"
+              data-en-alt="lmp in the light theme: heading, checkboxes, a code block and a table are rendered; only the bold line with the cursor shows its asterisks"
+              alt="밝은 테마의 lmp 창. 제목, 체크박스, 코드 블록, 표가 렌더링되어 있고 커서가 있는 굵게 줄만 별표 기호가 보인다">
+            <img class="for-dark" src="img/preview-dark.webp" srcset="img/preview-dark.webp 1x, img/preview-dark@2x.webp 2x" width="630" height="511" loading="lazy" decoding="async"
+              data-i18n="alt" data-ko-alt="어두운 테마의 lmp 창. 제목, 체크박스, 코드 블록, 표가 렌더링되어 있다"
+              data-en-alt="lmp in the dark theme with a rendered heading, checkboxes, code block and table"
+              alt="어두운 테마의 lmp 창. 제목, 체크박스, 코드 블록, 표가 렌더링되어 있다">
+          </div>
+        </div>
+      </figure>
+    </div>
+
+    <div class="feature flip">
+      <div>
+        <h3><span class="ko">기록과 다시 쓰기 <kbd>Ctrl+R</kbd></span><span class="en">History and reuse <kbd>Ctrl+R</kbd></span></h3>
+        <p><span class="ko">저장하고 닫았든 버리고 닫았든, 닫을 때마다 마지막 내용을 기록에 남깁니다. 에이전트가 넘긴 임시 파일이 사라져도 쓴 글을 잃지 않습니다.</span>
+          <span class="en">Whether you save or discard, the last content is kept in history each time the window closes — so nothing is lost even if the agent's temporary file disappears.</span></p>
+        <ul>
+          <li><span class="ko">제목과 내용으로 검색 (한글 입력 가능)</span><span class="en">Search titles and content (Korean input works)</span></li>
+          <li><span class="ko">[커서 위치에 넣기]·[전체 바꾸기], 실행 취소 한 번으로 되돌리기</span><span class="en">[Insert at cursor] or [Replace all], undoable in one step</span></li>
+          <li><span class="ko">★ 고정한 항목은 정리할 때 지우지 않음 (기본 200개 보관)</span><span class="en">★ Pinned entries survive cleanup (200 kept by default)</span></li>
+        </ul>
+      </div>
+      <figure class="shot">
+        <div class="stage">
+          <div class="window">
+            <img class="for-light" src="img/history-light.webp" srcset="img/history-light.webp 1x, img/history-light@2x.webp 2x" width="630" height="511" loading="lazy" decoding="async"
+              data-i18n="alt" data-ko-alt="lmp 기록 패널. 위에 검색 창, 왼쪽에 지난 프롬프트 목록, 오른쪽에 고른 항목의 미리 보기와 넣기 버튼"
+              data-en-alt="The lmp history panel: a search box on top, past prompts on the left, and a preview with insert buttons on the right"
+              alt="lmp 기록 패널. 위에 검색 창, 왼쪽에 지난 프롬프트 목록, 오른쪽에 고른 항목의 미리 보기와 넣기 버튼">
+            <img class="for-dark" src="img/history-dark.webp" srcset="img/history-dark.webp 1x, img/history-dark@2x.webp 2x" width="630" height="511" loading="lazy" decoding="async"
+              data-i18n="alt" data-ko-alt="어두운 테마의 lmp 기록 패널"
+              data-en-alt="The lmp history panel in the dark theme"
+              alt="어두운 테마의 lmp 기록 패널">
+          </div>
+        </div>
+      </figure>
+    </div>
+
+    <div class="grid3">
+      <div class="card">
+        <div class="ico"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4" width="15" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6 8h1M9.5 8h1M13 8h1M6 11.5h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></div>
+        <h3><span class="ko">한글 입력 우선</span><span class="en">Korean input first</span></h3>
+        <p><span class="ko">GNOME + ibus-hangul을 기준으로 만들었습니다. 조합 중인 글자가 커서 자리에 바로 보이고, 조합 중에 저장하고 닫아도 마지막 글자가 빠지지 않습니다.</span>
+          <span class="en">Built around GNOME with ibus-hangul. Composing syllables show right at the cursor, and saving mid-composition keeps the last character.</span></p>
+      </div>
+      <div class="card">
+        <div class="ico"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 13.5l3.5-4 2.6 2.6 1.8-1.8 2.1 3.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/><circle cx="13" cy="7.2" r="1.2" fill="currentColor"/></svg></div>
+        <h3><span class="ko">이미지 붙여넣기</span><span class="en">Paste images</span><span class="tag"><span class="ko">개발 중</span><span class="en">In progress</span></span></h3>
+        <p><span class="ko"><kbd>Ctrl+V</kbd>로 클립보드 이미지를 <code>~/.cache/lmp/images/</code>에 PNG로 저장하고, 절대 경로 마크다운 링크로 넣습니다. 에이전트는 그 경로로 이미지를 읽을 수 있습니다.</span>
+          <span class="en"><kbd>Ctrl+V</kbd> saves a clipboard image as PNG under <code>~/.cache/lmp/images/</code> and inserts a Markdown link with its absolute path, so the agent can open the image from that path.</span></p>
+      </div>
+      <div class="card">
+        <div class="ico"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5l6 2.3v4.6c0 3.9-2.6 6.6-6 8.1-3.4-1.5-6-4.2-6-8.1V4.8z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M7 10l2.2 2.2L13.3 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+        <h3><span class="ko">안전한 저장과 복구</span><span class="en">Safe saving and recovery</span></h3>
+        <p><span class="ko">원본의 BOM과 줄바꿈(LF·CRLF)을 그대로 둡니다. 저장에 실패하면 창을 닫지 않고, 비정상 종료에 대비해 쓰는 동안 초안을 남겨 다음 실행 때 기록으로 되살립니다.</span>
+          <span class="en">The file's BOM and line endings (LF/CRLF) are preserved. A failed save keeps the window open, and a draft is kept while you type so a crash can be recovered from history on the next run.</span></p>
+      </div>
+      <div class="card">
+        <div class="ico"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="1.5" y="3.5" width="17" height="11" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="6.5" y="6.5" width="7" height="5" rx="1" fill="currentColor" opacity=".35"/><path d="M7 17.5h6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></div>
+        <h3><span class="ko">마우스가 있는 모니터 가운데</span><span class="en">Centered where your mouse is</span></h3>
+        <p><span class="ko">X11에서는 lmp가 직접 가운데에 놓고, GNOME Wayland에서는 <code>center-new-windows</code> 설정으로 가운데에 뜹니다. 뜨자마자 바로 타이핑할 수 있습니다.</span>
+          <span class="en">On X11 lmp centers itself; on GNOME Wayland it relies on the <code>center-new-windows</code> setting. You can start typing immediately.</span></p>
+      </div>
+      <div class="card">
+        <div class="ico"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5l4 4.5-4 4.5M9.5 15h7.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+        <h3><span class="ko">화면이 없을 때도 안전</span><span class="en">Safe without a display</span></h3>
+        <p><span class="ko">SSH처럼 화면이 없으면 창 대신 <code>LMP_FALLBACK_EDITOR</code>(없으면 <code>vi</code>)를 실행합니다. <code>VISUAL</code>을 전역으로 걸어 둬도 <code>git commit</code>이 깨지지 않습니다.</span>
+          <span class="en">Without a display (e.g. over SSH) it runs <code>LMP_FALLBACK_EDITOR</code> (or <code>vi</code>) instead, so a global <code>VISUAL</code> does not break <code>git commit</code>.</span></p>
+      </div>
+      <div class="card">
+        <div class="ico"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h9.5M15.5 5H17M3 15h1.5M7.5 15H17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="14" cy="5" r="1.9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="6" cy="15" r="1.9" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></div>
+        <h3><span class="ko">설정 창</span><span class="en">Settings window</span></h3>
+        <p><span class="ko"><code>lmp --settings</code>로 테마, 글꼴, 창 크기, 단축키, 기록 보관 개수를 바꿉니다. 값은 <code>~/.config/lmp/config.toml</code>에 바로 저장됩니다.</span>
+          <span class="en"><code>lmp --settings</code> changes theme, fonts, window size, shortcuts and history size. Values are saved right away to <code>~/.config/lmp/config.toml</code>.</span></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 키 -->
+<section id="keys">
+  <div class="wrap">
+    <p class="eyebrow"><span class="ko">키 조작</span><span class="en">Keys</span></p>
+    <h2><span class="ko">외울 키는 몇 개뿐</span><span class="en">Only a few keys to remember</span></h2>
+    <p class="section-lead">
+      <span class="ko"><kbd>Esc</kbd>에는 일부러 아무 기능도 두지 않았습니다. 입력기를 쓰다가 실수로 창이 닫히지 않게 하려는 것입니다. 저장·닫기·기록 단축키는 설정 창에서 바꿀 수 있습니다.</span>
+      <span class="en"><kbd>Esc</kbd> deliberately does nothing, so the window never closes by accident while you use an input method. The save, discard and history shortcuts can be changed in settings.</span>
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col"><span class="ko">키</span><span class="en">Key</span></th><th scope="col"><span class="ko">동작</span><span class="en">Action</span></th></tr>
+        </thead>
+        <tbody>
+          <tr><td><kbd>Ctrl+G</kbd></td><td class="muted"><span class="ko">(Claude Code·Codex 입력창에서) lmp 열기</span><span class="en">(in the Claude Code / Codex prompt) open lmp</span></td></tr>
+          <tr><td><kbd>Ctrl+Enter</kbd></td><td><span class="ko">저장하고 닫기 (창 닫기·✕ 버튼도 같음)</span><span class="en">Save and close (closing the window or ✕ does the same)</span></td></tr>
+          <tr><td><kbd>Shift+Esc</kbd></td><td><span class="ko">바꾼 내용을 버리고 닫기 (버린 내용도 기록에 남음)</span><span class="en">Discard changes and close (the discarded text still goes to history)</span></td></tr>
+          <tr><td><kbd>Esc</kbd></td><td><span class="ko">아무 동작 없음</span><span class="en">Nothing</span></td></tr>
+          <tr><td><kbd>Ctrl+R</kbd></td><td><span class="ko">기록 열기·닫기: 예전에 쓴 프롬프트를 검색해 다시 넣기</span><span class="en">Open/close history: search past prompts and insert them again</span></td></tr>
+          <tr><td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>Enter</kbd></td><td><span class="ko">기록 패널에서 고르기·커서 위치에 넣기</span><span class="en">Pick an entry in the history panel / insert it at the cursor</span></td></tr>
+          <tr><td><kbd>Ctrl+V</kbd></td><td><span class="ko">붙여넣기 (클립보드 이미지는 PNG로 저장해 링크로 넣기 — 개발 중)</span><span class="en">Paste (clipboard images are saved as PNG and linked — in progress)</span></td></tr>
+          <tr><td><kbd>Tab</kbd> <kbd>Shift+Tab</kbd></td><td><span class="ko">들여쓰기·내어쓰기</span><span class="en">Indent / outdent</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- 설치 -->
+<section id="install" class="alt">
+  <div class="wrap">
+    <p class="eyebrow"><span class="ko">설치</span><span class="en">Install</span></p>
+    <h2><span class="ko">소스에서 설치하고 <code>lmp --install</code></span><span class="en">Install from source, then <code>lmp --install</code></span></h2>
+    <p class="section-lead">
+      <span class="ko">사용자 폴더에만 설치하므로 root가 필요 없습니다.</span>
+      <span class="en">Everything goes into your home directory; no root needed.</span>
+    </p>
+    <div class="install-grid">
+      <ol class="steps">
+        <li>
+          <h3><span class="ko">빌드에 필요한 패키지</span><span class="en">Build dependencies</span></h3>
+          <p><span class="ko">Rust 1.85 이상과 GTK 4 개발 헤더가 필요합니다.</span><span class="en">You need Rust 1.85+ and the GTK 4 development headers.</span></p>
+          <div class="code">
+            <pre id="cmd-deps">sudo apt-get install -y libgtk-4-dev   <span class="cmt"># Fedora: sudo dnf install gtk4-devel</span></pre>
+            <button type="button" class="copy-btn" data-copy="cmd-deps" data-i18n="aria-label" data-ko-aria-label="명령 복사" data-en-aria-label="Copy command" aria-label="명령 복사">
+              <svg class="copy" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 3.2V3A1.5 1.5 0 0 0 9 1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.3" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+              <svg class="check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <span class="copy-status" role="status" aria-live="polite"></span>
+          </div>
+        </li>
+        <li>
+          <h3><span class="ko">빌드와 설치</span><span class="en">Build and install</span></h3>
+          <p><span class="ko"><code>lmp --install</code>은 실행 파일을 <code>~/.local/bin/lmp</code>로 복사하고 앱 목록 항목과 아이콘을 설치합니다.</span>
+            <span class="en"><code>lmp --install</code> copies the binary to <code>~/.local/bin/lmp</code> and installs the app-menu entry and icon.</span></p>
+          <div class="code">
+            <pre id="cmd-install">cargo install --git https://github.com/kost0806/popup-editor --locked
+lmp --install</pre>
+            <button type="button" class="copy-btn" data-copy="cmd-install" data-i18n="aria-label" data-ko-aria-label="명령 복사" data-en-aria-label="Copy commands" aria-label="명령 복사">
+              <svg class="copy" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 3.2V3A1.5 1.5 0 0 0 9 1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.3" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+              <svg class="check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <span class="copy-status" role="status" aria-live="polite"></span>
+          </div>
+          <p><span class="ko">설치 중에 셸 설정에 <code>VISUAL</code> 줄을 넣을지, GNOME이면 <code>center-new-windows</code>를 켤지 묻습니다 (기본은 아니요).</span>
+            <span class="en">It asks whether to add a <code>VISUAL</code> line to your shell config and, on GNOME, whether to turn on <code>center-new-windows</code> (default: no).</span></p>
+        </li>
+        <li>
+          <h3><span class="ko">에디터로 등록</span><span class="en">Set it as your editor</span></h3>
+          <p><span class="ko">설치 때 넣지 않았다면 직접 넣습니다. LAMMPS의 실행 파일도 이름이 <code>lmp</code>라서 절대 경로를 씁니다.</span>
+            <span class="en">If you skipped it during install, add it yourself. LAMMPS also ships a binary called <code>lmp</code>, so use the absolute path.</span></p>
+          <div class="code">
+            <pre id="cmd-visual">export VISUAL="$HOME/.local/bin/lmp"      <span class="cmt"># bash · zsh</span>
+set -gx VISUAL "$HOME/.local/bin/lmp"     <span class="cmt"># fish</span></pre>
+          </div>
+        </li>
+        <li>
+          <h3><span class="ko">GNOME에서 가운데에 띄우기</span><span class="en">Centering on GNOME</span></h3>
+          <p><span class="ko">GNOME Wayland에서는 창 위치를 GNOME이 정합니다. 한 번 켜 두면 되고, 모든 앱의 새 창에 적용됩니다. X11에서는 필요 없습니다.</span>
+            <span class="en">On GNOME Wayland the compositor places windows. Turn this on once; it applies to new windows of every app. Not needed on X11.</span></p>
+          <div class="code">
+            <pre id="cmd-center">gsettings set org.gnome.mutter center-new-windows true</pre>
+            <button type="button" class="copy-btn" data-copy="cmd-center" data-i18n="aria-label" data-ko-aria-label="명령 복사" data-en-aria-label="Copy command" aria-label="명령 복사">
+              <svg class="copy" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 3.2V3A1.5 1.5 0 0 0 9 1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.3" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+              <svg class="check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <span class="copy-status" role="status" aria-live="polite"></span>
+          </div>
+        </li>
+      </ol>
+      <div class="side">
+        <p class="note soon">
+          <span class="ko"><strong>미리 빌드한 실행 파일은 준비 중입니다.</strong> 공개되면 <a href="https://github.com/kost0806/popup-editor/releases">Releases</a>에서 받을 수 있습니다. 지금은 소스에서 설치해 주세요.</span>
+          <span class="en"><strong>Prebuilt binaries are coming soon.</strong> Once published they will be on <a href="https://github.com/kost0806/popup-editor/releases">Releases</a>. For now, please install from source.</span>
+        </p>
+        <div class="card">
+          <h3><span class="ko">Claude Code·Codex에서만 쓰기</span><span class="en">Only for Claude Code / Codex</span></h3>
+          <p><span class="ko"><code>VISUAL</code>은 git 커밋 메시지 등 다른 프로그램도 씁니다. 에이전트에서만 쓰려면 별칭을 넣으세요.</span>
+            <span class="en"><code>VISUAL</code> is also used by other programs such as git. To use lmp only with agents, use aliases instead.</span></p>
+          <div class="code flush">
+            <pre>alias claude='VISUAL="$HOME/.local/bin/lmp" claude'
+alias codex='VISUAL="$HOME/.local/bin/lmp" codex'</pre>
+          </div>
+        </div>
+        <div class="card">
+          <h3><span class="ko">지우기</span><span class="en">Uninstall</span></h3>
+          <p><span class="ko"><code>lmp --uninstall</code>은 실행 파일, 앱 목록 항목, 아이콘, 셸 설정에 넣은 줄을 지웁니다. <code>--purge</code>를 더하면 기록·이미지·설정도 지웁니다.</span>
+            <span class="en"><code>lmp --uninstall</code> removes the binary, app-menu entry, icon and the shell-config lines it added. Add <code>--purge</code> to also delete history, images and settings.</span></p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 요구 사항 -->
+<section id="requirements">
+  <div class="wrap">
+    <p class="eyebrow"><span class="ko">요구 사항</span><span class="en">Requirements</span></p>
+    <h2><span class="ko">리눅스 데스크톱용입니다</span><span class="en">Made for the Linux desktop</span></h2>
+    <div class="req">
+      <div class="card">
+        <h3><span class="ko">운영 체제</span><span class="en">Operating system</span></h3>
+        <ul>
+          <li><span class="ko">1순위: GNOME Wayland (ibus-hangul)</span><span class="en">First: GNOME Wayland (ibus-hangul)</span></li>
+          <li><span class="ko">2순위: 리눅스 X11</span><span class="en">Second: Linux X11</span></li>
+          <li><span class="ko">Windows·macOS는 지원하지 않습니다</span><span class="en">Windows and macOS are not supported</span></li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>GTK 4.14+</h3>
+        <ul>
+          <li><span class="ko">Ubuntu 24.04, Fedora 40, Debian 13 이상</span><span class="en">Ubuntu 24.04, Fedora 40, Debian 13 or newer</span></li>
+          <li><span class="ko">libadwaita는 쓰지 않습니다</span><span class="en">No libadwaita</span></li>
+          <li><span class="ko">한글 글꼴(예: Noto Sans CJK)</span><span class="en">A Korean font (e.g. Noto Sans CJK)</span></li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3><span class="ko">소스 설치</span><span class="en">Building from source</span></h3>
+        <ul>
+          <li>Rust 1.85+ (<code>cargo</code>)</li>
+          <li><code>libgtk-4-dev</code> / <code>gtk4-devel</code></li>
+          <li><span class="ko">root 권한은 필요 없습니다</span><span class="en">No root required</span></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="favicon.svg" alt="" width="22" height="22"><span>Let Me Prompt</span></a>
+    <p><span class="ver">v0.1.0</span> · <span class="ko">개발 중</span><span class="en">in development</span> · <a href="https://github.com/kost0806/popup-editor">github.com/kost0806/popup-editor</a></p>
+  </div>
+</footer>
+
+<script src="main.js"></script>
+</body>
+</html>

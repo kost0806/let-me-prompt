@@ -1,3 +1,5 @@
+홈페이지: https://kost0806.github.io/popup-editor/
+
 # Let Me Prompt (`lmp`)
 
 Claude Code, Codex CLI 같은 터미널 에이전트의 외부 에디터(`$VISUAL`)로 쓰는 작은 마크다운 편집 창입니다.
