@@ -35,10 +35,15 @@ lmp --install                               # ~/.cargo/bin/lmp 를 ~/.local/bin/
 `lmp-x86_64-linux.sha256`을 받습니다.
 
 ```sh
-sha256sum -c lmp-x86_64-linux.sha256
+gh attestation verify lmp-x86_64-linux --repo kost0806/popup-editor   # 이 저장소의 릴리스 워크플로가 빌드했는지
+sha256sum -c lmp-x86_64-linux.sha256         # 받는 중 손상되지 않았는지
 chmod +x lmp-x86_64-linux
 ./lmp-x86_64-linux --install                # ~/.local/bin/lmp 로 복사
 ```
+
+`gh attestation verify`(GitHub CLI)는 실행 파일에 붙은 빌드 출처 증명을 확인합니다: 이 저장소의 태그에서
+GitHub Actions가 빌드한 파일인지. sha256 파일은 같은 곳에서 함께 받으므로 전송 중 손상만 확인할 뿐,
+파일이 바꿔치기됐는지는 알려 주지 못합니다.
 
 받은 파일은 설치 뒤 지워도 됩니다. 시작하자마자 `undefined symbol: gtk_...` 오류가 나면 시스템 GTK가 너무 오래된 것입니다.
 
@@ -132,7 +137,7 @@ lmp --help                   # 도움말
 | 키 | 동작 |
 |---|---|
 | `Ctrl+Enter` | 저장하고 닫기 (창 닫기·✕ 버튼도 같음) |
-| `Shift+Esc` | 바꾼 내용을 버리고 닫기 (버린 내용도 기록에 남음) |
+| `Shift+Esc` | 바꾼 내용을 버리고 닫기 (버린 내용은 기록에 남음. 기록을 쓸 수 없을 때는 복구 초안으로 남아 다음 실행 때 기록에 복구) |
 | `Esc` | 아무 동작 없음 (실수로 닫히지 않게) |
 | `Ctrl+R` | 기록 열기: 예전에 쓴 프롬프트를 검색해 다시 넣기 |
 | `Ctrl+V` | 클립보드의 이미지를 PNG로 저장하고 그 경로를 마크다운 링크로 넣기 |
