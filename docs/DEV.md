@@ -3,10 +3,11 @@
 요구사항은 [`REQUIREMENTS.md`](REQUIREMENTS.md)(v0.7)가 기준이다. 이 문서는 구현 방법과 설계 결정을 적는다.
 다음 단계 개발자는 이 문서와 요구사항만 보고 이어서 작업할 수 있어야 한다.
 
-## 현재 상태 (4a단계까지 + 수정 단계 F1)
+## 현재 상태 (4a·4b·5단계까지 + 수정 단계 F1·F2)
 
 M1 MVP 중 1a(창·종료·저장·기록)와 1b(라이브 프리뷰, 이미지 제외), 2단계(설정 파일·설정 창·안내 줄 상태·X11 배치),
-3단계(표 격자·원문 칸 맞춤, 1b 남은 결함, 설정 창 하나만), 4a단계(기록 패널)가 들어 있다.
+3단계(표 격자·원문 칸 맞춤, 1b 남은 결함, 설정 창 하나만), 4a단계(기록 패널), 4b단계(이미지), 5단계(설치·배포)가 들어 있다.
+4a와 4b는 따로 개발해 합쳤다 (합칠 때 정한 것은 12절 안내 줄 우선순위, 15절 끝 "기록 패널과 합친 부분").
 
 - 연동 계약 INT-1~10 (INT-11은 파일 이름 판별 함수만 있음)
 - 창: 600×320, 직접 그린 상단 바(34px)와 안내 줄(28px), 라이트/다크, 시스템 테마 따라가기
@@ -24,10 +25,13 @@ M1 MVP 중 1a(창·종료·저장·기록)와 1b(라이브 프리뷰, 이미지 
 - 설정 창은 하나만 뜬다 (3단계, 11절).
 - 기록 패널 (4a단계): HIST-3~6, HIST-8, HIST-9(`Alt+↑↓`, 초성 검색은 안 함), 이미지 폴더 경로 메타데이터(HIST-2),
   다시 시도 성공 시 "저장"으로(D20), 기본 렌더러 cairo(D24). 14절.
+- 이미지 (4b단계): IMG-1~7, MD-12 (붙여넣기·끌어다 놓기·이미지 버튼, 썸네일, 정리). 15절.
+- 설치·배포 (5단계): INS-1~6. "설치·배포" 절.
+- F2 수정: 표 캐시 열쇠에 줄 앞 접두, 큰 표(200행·셀 4,000개 초과)는 원문(D32), X11 Alt+Meta(D32), 상단 바 34px,
+  기록 검색 조합 중 Enter, 이미지 링크 추출 하나로, 패널이 열린 동안 Ctrl+V, 이미지 시안 색, CI 글꼴에서 표 클릭 밀림. 각 절에 "F2"로 적었다.
 
-아직 없는 것: TBL-4(표 정렬 명령, P2), 이미지 썸네일(MD-12, IMG-5), 코드 문법 강조(MD-11),
-이미지(IMG-*), 강조색 따라가기(CFG-5), 초성 검색(HIST-9 일부, P2), 설치(`lmp --install`, 5단계).
-상단 바의 이미지 버튼은 모양과 툴팁만 있다.
+아직 없는 것: TBL-4(표 정렬 명령, P2), 코드 문법 강조(MD-11), IMG-8(P2),
+강조색 따라가기(CFG-5), 초성 검색(HIST-9 일부, P2).
 
 ## 빌드
 
@@ -76,12 +80,12 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (168개, 성능 참고 1개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (191개, 성능 참고 1개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (92개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·F1 8개 포함)
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (107개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개 포함)
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -92,6 +96,7 @@ tests/theme_portal.sh               # 시스템 테마 따라가기 (dbus-run-se
 cargo build --release --example bench_doc
 tests/perf.sh                       # NFR-3 입력 지연 측정 (2,000줄 / 106KB)
 PERF_TABLES=50 tests/perf.sh        # 표 50개를 섞은 문서 (2,400줄) + "표 드나들기" 단계
+PERF_BIGTABLE=1 tests/perf.sh       # 아주 큰 표(300행×6열)를 붙여 넣고 그 뒤 입력 (D32)
 PERF_HISTORY=1000 tests/perf.sh     # 기록 1,000개를 만들어 두고 기록 패널 열기·검색 입력·↑↓도 잰다 (HIST-8)
 LMP_PREVIEW=off tests/perf.sh       # 비교: 라이브 프리뷰 없이
 cargo test --release -- --ignored --nocapture bench   # 분석 모듈만 (순수)
@@ -110,15 +115,17 @@ cargo test --release -- --ignored --nocapture bench   # 분석 모듈만 (순수
   `preedit_signal_during_wait`는 쓰기 권한 없는 파일에서 조합 중 `Ctrl+Enter` 직후 SIGTERM → 종료 코드 2.
 - IME(ibus-hangul)는 이 테스트로 검증되지 않는다. 조합 상태는 GTK 기본 입력기의 유니코드 입력(`Ctrl+Shift+U`)으로만 흉내 낸다 (아래 "조합 중 닫기").
 - **통합 테스트 좌표** (라이브 프리뷰 클릭 테스트): 창 기준(`xdotool mousemove --window`)으로 본문 글자는 x=26부터,
-  14px 줄의 세로 가운데는 y ≈ 77 + 23.5 × 줄 번호 (Xvfb, 창 관리자 없음, Noto Sans CJK KR). 글꼴·여백·줄 높이를 바꾸면 다시 잴 것.
+  14px 줄의 세로 가운데는 y ≈ 65 + 23.5 × 줄 번호 (Xvfb, 창 관리자 없음, Noto Sans CJK KR). 글꼴·여백·줄 높이를 바꾸면 다시 잴 것.
 - 디버그 스위치: `LMP_LOG_TAGS=1`(로그를 켰을 때 다시 칠할 때마다 버퍼 태그 상태를 남김, `preview_raw_line` 테스트가 씀.
   태그가 바뀌는 자리만 `[줄:바이트 '글자' [태그…]]`로 적는다), `LMP_PREVIEW=off`(라이브 프리뷰를 붙이지 않음, 성능 비교용),
   `LMP_LOG_LINE_Y=0,3`(그릴 때마다 그 줄들의 화면 y를 "줄 위치 0=18 3=72"로 남김. 보이는 영역 위 기준, 표 안 줄은 격자 행의 y).
-- **3단계 테스트 좌표**: 창 y = 51 + `LMP_LOG_LINE_Y` 값, 창 x = 5 + 버퍼 x. 문서 맨 위 표의 왼쪽 세로 테두리는 창 x=25,
+- **3단계 테스트 좌표**: 창 y = 39 + `LMP_LOG_LINE_Y` 값, 창 x = 5 + 버퍼 x. 문서 맨 위 표의 왼쪽 세로 테두리는 창 x=25,
   셀 글자는 테두리 + 1 + 12(셀 안쪽 여백). 열 너비는 로그 "표 격자: 줄 N 열 너비 [..] 높이 H (너비 제한 ..)"에서 읽는다.
   굵게+취소선 테스트는 `import -window`로 찍어 첫 줄 가운데 띠의 가장 긴 가로 어두운 선 길이를 비교한다 (python3 + PIL 필요).
-- **4a단계 테스트 좌표** (`tests/integration.sh`의 `HIST_BTN` 등, 창 기준): 기록 버튼 (499, 26), [☆ 고정] (286, 255),
-  [전체 바꾸기] (419, 255), [커서 위치에 넣기] (517, 255), 기록 꺼짐 빈 상태의 [설정 열기] (315, 214), ✕ (571, 26).
+- **4a단계 테스트 좌표** (`tests/integration.sh`의 `HIST_BTN` 등, 창 기준): 기록 버튼 (504, 21), [☆ 고정] (286, 255),
+  [전체 바꾸기] (419, 255), [커서 위치에 넣기] (517, 255), 기록 꺼짐 빈 상태의 [설정 열기] (315, 214), ✕ (576, 21).
+  상단 바 버튼은 `BAR_Y`·`*_BTN_X` 상수(F2에서 바를 34px로 맞추며 다시 잼: 이미지 468, 기록 504, 설정 540, ✕ 576, y 21).
+  아래쪽에 붙은 것(안내 줄, 기록 미리 보기 버튼)은 바 높이와 상관없다.
   기록 항목은 `seed_entry`로 직접 만든다 (6절 형식). 패널 상태는 로그 "기록 패널 열기: N개", "기록 고름: id \"제목\"",
   "기록 검색 \"검색어\": 맞음/전체개", "기록 패널 닫기", "기록 넣기 AtCursor|ReplaceAll"로 확인한다.
 - D24 확인(`renderer_default`): `GSK_RENDERER`를 지운 채 `GSK_DEBUG=renderer`로 띄우면 GTK가 쓰는 렌더러 이름(`GskCairoRenderer`)이
@@ -143,6 +150,7 @@ src/
   storage.rs     창 크기 기억 파일, 사용량, 모두 지우기 (WIN-9, SET-4)
   markdown.rs    pulldown-cmark 분석: 이미지 경로, 펜스 코드 판별, 줄 수, 파일 모드(INT-11)
   preview.rs     라이브 프리뷰 분석: 원문 → 줄별 스타일 구간 목록 (MD-*, MD-R2·R4)
+  images.rs      이미지 순수 로직: 파일 이름·링크·넣을 글·경로 풀기·저장·정리 (IMG-1~7, 15절)
   table.rs       표 모델(셀 글자·원문 위치·정렬), 열 너비 맞추기, 격자 기하·클릭 판정, 원문 칸 맞춤 계산 (TBL-1~3)
   single.rs      설정 창 하나만: 잠금 파일 + unix 소켓 (SET-1)
   editing.rs     리스트 이어쓰기·내어쓰기 규칙 (EDIT-6/7)
@@ -152,7 +160,7 @@ src/
   timeutil.rs    UTC 시각 형식 (외부 크레이트 없이)
   -- GTK 계층 (얇게) --
   ui/mod.rs        Application·창·키 처리·신호·닫기 흐름
-  ui/hintbar.rs    안내 줄 (기본/오류/경고/정보 상태)
+  ui/hintbar.rs    안내 줄 (기본/오류/잠깐 알림/기록 패널/경고/정보 상태)
   ui/settings.rs   설정 창 (lmp --settings)
   ui/checks.rs     시작 뒤 확인: 한글 글꼴, center-new-windows
   ui/launch.rs     설정 창 띄우기(떼어 낸 프로세스), 폴더·파일 열기
@@ -165,8 +173,12 @@ src/
   ui/textview.rs   GtkTextView 하위 클래스 (snapshot_layer로 장식을 그림)
   ui/appearance.rs CSS 적용, 포털 color-scheme 조회·구독
   ui/icons.rs      시안 SVG를 cairo로 옮긴 아이콘
+  ui/image_input.rs  이미지 붙여넣기·끌어다 놓기·파일 선택 (IMG-1·3·4·6)
+  ui/image_thumbs.rs 썸네일 상태·디코딩 대기열·ImageBlock (IMG-5)
+  ui/image_decode.rs 이미지 디코딩 (작업 스레드)
 examples/fake_portal.rs  테스트용 가짜 xdg-desktop-portal (제품 코드 아님)
 examples/bench_doc.rs    성능 측정 문서 생성 (제품 코드 아님)
+examples/clip_offer.rs, drag_source.rs  이미지 통합 테스트용 (제품 코드 아님)
 tests/integration.sh     통합 테스트
 tests/theme_portal.sh    테마 따라가기 테스트
 tests/perf.sh            입력 지연 측정 (NFR-3)
@@ -295,7 +307,8 @@ data/lmp.desktop, data/lmp.svg   WIN-8
   ```
   첫 줄이 메타데이터 JSON 한 줄, 그 뒤가 본문이다. `closed_by`: `saved` / `discarded` / `save_failed`. `trigger`: `user` / `signal` / `panic`.
   `images`는 pulldown-cmark로 뽑은 이미지 링크 중 **이미지 폴더(`$XDG_CACHE_HOME/lmp/images/`) 아래를 가리키는 경로**만이다
-  (`markdown::image_refs`, 4a단계부터. 구성 요소 단위 비교라 `images-old/`는 아님, `..`가 든 경로·상대 경로는 뺌, `file://` 주소는 그대로 받음).
+  (`markdown::image_refs` → `images::image_dir_refs`, 4a단계부터. 폴더 **바로 아래** 파일만, 구성 요소 단위 비교라 `images-old/`는 아님, `..`가 든 경로·상대 경로는 뺌,
+  `file://` 주소는 경로로 풀어 담음 — F2에서 이미지 정리와 같은 함수로 합침: 링크 뽑기 `images::referenced_files`, 폴더 안 판정 `images::name_in_dir`).
   IMG-7이 "고정한 기록이 참조하는 이미지는 남긴다"에 쓰고, 기록 목록의 "이미지 N"도 이 개수다. 3단계까지 남긴 항목은 모든 이미지 링크를 담고 있을 수 있다.
 - `id`는 UTC 밀리초 시각 + 무작위 16진수 4자리. 파일 이름 사전순 = 시간순.
 - 쓰기: `.<id>.tmp`(0600, `O_EXCL`)에 쓰고 `rename`. `saved`가 아닌 항목(버림·실패)은 기록이 유일한 사본이라 `fsync`한다.
@@ -358,7 +371,7 @@ data/lmp.desktop, data/lmp.svg   WIN-8
 - Tab/Shift+Tab: TextView 캡처 단계에서 받는다 (조합 중이면 입력기에 넘김). 선택 영역이나 리스트 줄이면 줄 단위 들여쓰기/내어쓰기, 그 밖에는 커서 자리에 스페이스 2칸.
   단위는 설정 `[editing] indent` (2칸/4칸/탭). 리스트 이어쓰기를 끄면 그 처리기를 붙이지 않는다.
 - 프로그램이 버퍼를 바꿀 때는 `EditState::suppress`를 켜서 보조 동작이 다시 걸리지 않게 한다. 처음 내용은 `begin_irreversible_action`으로 넣어 실행 취소로 지워지지 않는다.
-- 붙여넣기: GTK4 TextView는 텍스트 형식만 받으므로 서식 없는 붙여넣기(EDIT-8)는 기본 동작이다. 이미지 붙여넣기(IMG-1)는 다음 단계.
+- 붙여넣기: GTK4 TextView는 텍스트 형식만 받으므로 서식 없는 붙여넣기(EDIT-8)는 기본 동작이다. 이미지 붙여넣기(IMG-1)는 15절.
 
 ### 9. 라이브 프리뷰 (1b: MD-1~10, MD-R1~R6)
 
@@ -395,7 +408,7 @@ data/lmp.desktop, data/lmp.svg   WIN-8
   | 구분선 | `---`를 투명하게 두고 가로선 |
   | 링크 | 텍스트만 강조색 + 밑줄, `[`·`](url)` 숨김. 클릭해도 열지 않음(편집 위치로 커서만 감) |
   | 표 | 커서 밖: 격자 (아래 "표 격자"). 커서 안: 단위 전체가 고정폭 13px 원문, 파이프는 보조 색, 칸 맞춤 (TBL-3) |
-  | 이미지 | 아무 표시 없음 (MD-12 다음 단계). 설명 안의 강조도 해석하지 않음 |
+  | 이미지 | 이미지만 있는 줄은 썸네일 (MD-12, 15절). 글 가운데 이미지는 원문 그대로. 설명 안의 강조는 해석하지 않음 |
   | git 메시지 | `COMMIT_EDITMSG` 등에서 `#` 줄은 주석(보조 색), 제목 아님 (INT-11). 같은 길이 공백으로 가린 사본을 파싱해 위치 유지 |
 - 강조 규칙은 pulldown-cmark(CommonMark) 그대로다. `**결과(예시)**를`처럼 닫는 `**` 앞이 문장 부호이고 뒤에 글자가 붙으면 굵게가 아니다
   (단위 테스트 `korean_punctuation_flanking`). 고치지 않았다.
@@ -423,7 +436,8 @@ data/lmp.desktop, data/lmp.svg   WIN-8
   줄 번호만 받는 `iter_at_line`은 범위를 넘어도 `None`일 뿐 abort하지 않는다.
 - 표 셀 인라인 코드 (결함): GFM은 표 안 코드의 `\|`를 `|`로 바꿔 보이는 글자가 원문보다 짧다. `table::code_pieces`가
   `\|`와 앞뒤 공백 떼기를 반영해 원문 ↔ 표시를 조각으로 맞추고(보이는 `|`는 원문 `\`를 가리킴), 맞추지 못하면 1:1이 아닌
-  조각 하나(누르면 코드 시작)로 둔다. 통합 테스트 `table_code_pipe`, `lone_cr_enter`, `lone_cr_delete`.
+  조각 하나(누르면 코드 시작)로 둔다. 통합 테스트 `table_code_pipe`, `lone_cr_enter`, `lone_cr_delete`,
+  `lone_cr_paste`(순수 LF 문서의 줄 끝에 클립보드 `x\r`을 붙여넣기 — 버퍼 줄 경계를 쓰기 전 빌드는 여기서 abort(134), F2에서 확인).
 
 #### 숨김 방식: `invisible`을 쓰지 않는다
 
@@ -481,9 +495,20 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
   - 스크롤로 다 못 받는 경우(3단계, 결함 B2): 문서 맨 위에서 위로 스크롤해야 하면 그만큼 **위 여백**(`top_extra`, `set_top_margin`)을 늘리고,
     문서 끝에서 아래로 더 스크롤해야 하면 **아래 여백**(`bottom_extra`)을 늘린 뒤 다음 레이아웃에서 스크롤한다(`pending_scroll`).
     로그 "커서 줄 위치 고정: 줄 L Δpx (스크롤 a → b, 위 여백 +t, 아래 여백 +b)".
-  - 여백은 화면 밖으로 나가면 접는다(`fold_extras`, 스크롤 `value-changed`): 위 여백만큼 아래로 스크롤해 있으면 여백을 없애고 스크롤을 같은 만큼 줄인다
+  - 여백은 화면 밖으로 나가면 접는다(`fold_extras`, 스크롤 `value-changed` 뒤 **유휴 시간에**, `schedule_fold`).
+    신호 안에서 바로 접으면 안 된다: GtkTextView는 줄 높이를 다시 재는 도중(`gtk_text_view_validate_onscreen`)에도 스크롤 값을 바꾸고,
+    그때 여백을 바꾸면 레이아웃 전체가 무효가 되어 `priv->onscreen_validated` 단언으로 abort한다 (F2에서 상단 바를 34px로 줄여
+    편집 영역이 12px 커지자 `table_bytes_unchanged`의 클릭 순서에서 매번 재현됨, 고친 뒤 통과).
+    접는 규칙: 위 여백만큼 아래로 스크롤해 있으면 여백을 없애고 스크롤을 같은 만큼 줄인다
     (화면은 그대로). 아래 여백은 화면 아래로 벗어나면 없앤다. 그래서 문서 맨 위에서 클릭한 뒤 바로 위로 스크롤하면 맨 위에 빈 간격이 보인다
     (밀리지 않는 대가). 위 여백이 남아 있을 때 다시 아래로 밀릴 일이 생기면 그 여백부터 줄인다.
+  - **문서가 화면보다 짧을 때 아래로 밀리는 경우** (F2, CI에서만 `table_click_cell` 실패 "72 → 75"): 스크롤 범위 upper는
+    max(화면 높이, 내용 높이 + 여백)이라 짧은 문서에서는 모자란 px만큼 아래 여백을 더해도 upper가 늘지 않아 스크롤하지 못했다.
+    그래서 아래 여백은 내용 높이(`line_yrange(끝)` + 위·아래 기본 여백)에서 "upper = 원하는 스크롤 + 화면 높이"가 되게 바로 계산한다.
+    원문 표 줄(고정폭 13px + 한글은 대체 글꼴)과 격자 행(본문 글꼴 13px)의 높이 차이는 글꼴 구성마다 다르다: 이 컨테이너 기본(Inter 등 많음)은
+    원문 행이 2px 위로(위 여백으로 받음), Noto Sans CJK + DejaVu(CI와 같음)는 3px, Noto CJK만이면 6px 아래로 밀린다.
+    재현: `FONTCONFIG_FILE`로 글꼴 폴더를 `/usr/share/fonts/opentype/noto`(+ `truetype/dejavu`)만 둔 설정을 만들어
+    `tests/integration.sh table_click_cell`. 고친 뒤 세 구성 모두 같은 자리(±0px).
   - 통합 테스트 `top_click_no_shift`, `table_click_cell`(누른 행이 ±2px 안에 남음).
 
 #### 조합 중 (MD-R5)
@@ -505,7 +530,7 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
    `Collapse`는 줄 간격·줄바꿈 간격 0이라 접힌 줄은 각각 약 0.3px이다. `raw=true`이면 평소 원문 스타일(표는 `Style::Table` + 파이프 `Syntax`).
    `Analysis::block_unit_of(줄)`로 그 줄이 속한 대체 단위를 찾는다.
 2. **표시물** (`ui/blocks.rs`): `trait BlockView { height(); draw(snap, x, y, &BlockColors); hit(x, y) -> (단위 안 줄, 바이트); line_y(단위 안 줄) }`.
-   `BlockCache::get(analysis, unit, ctx, font_base, accent, avail)`가 단위 종류에 따라 만들고, 내용 값(`Table::key`)과 쓸 수 있는 너비로 캐시한다
+   `BlockCache::get(analysis, unit, ctx, font_base, accent, avail)`가 단위 종류에 따라 만들고, `Table::key`와 쓸 수 있는 너비로 캐시한다
    (위쪽 줄이 늘고 줄어도 다시 만들지 않는다. 문서 전체를 훑은 뒤 `prune`으로 안 쓴 것을 버리고, 테마·글꼴이 바뀌면 `clear`).
 3. **자리 잡기** (`ui/preview.rs`): 칠한 상태 `Painted { r: LineRender, block_h, pads }`. 받침 줄에 `pixels-above-lines = height()`인 태그를
    높이별 태그 묶음(`height_tags`, 이름 `lmp-blockh-N`)에서 꺼내 붙인다. 높이가 바뀌면(창 너비가 바뀌어 줄바꿈이 달라짐) 그 줄만 다시 칠한다.
@@ -514,11 +539,7 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
    단위가 원문이 되고, 화면 튐 보정이 누른 행을 그 자리에 둔다 (`line_y`). 로그 "블록 클릭 → 줄:바이트".
 6. 원문이 바뀔 때마다 분석은 다시 하지만 표시물은 캐시에서 나오므로, 표 밖 편집은 표를 다시 재지 않는다.
 
-**IMG-5(썸네일) 붙이는 법**: `UnitKind::Image`를 더하고 분석에서 이미지만 있는 줄을 단위로 만들어 `block`에 이미지 번호를 둔다(`Analysis`에 이미지 목록).
-`BlockCache::get`의 `UnitKind::Image` 갈래에서 `ImageBlock`(BlockView 구현)을 돌려준다: 처음엔 자리(예: 110px + 여백)만 잡고, 디코딩은
-`gio::spawn_blocking` 등으로 따로 해서 끝나면 캐시를 채우고 그 줄을 다시 칠한다 (`Preview::resweep` 또는 해당 줄 `applied`를 비우고 `schedule`).
-`draw`는 `snapshot.append_texture`(최대 높이 110px, 비율 유지, 모서리 6px), `hit`은 `(0, 0)`(그 줄 처음)이면 IMG-5 "클릭 = 그 줄로 커서"가 된다.
-캐시 열쇠는 경로 + 수정 시각. 찾을 수 없는 이미지는 블록을 만들지 않고(`None`) 원문 + 안내 장식으로.
+**이미지 썸네일(IMG-5)**도 같은 방법이다 (`UnitKind::Image`, `ui/image_thumbs.rs`의 `ImageBlock`). 15절.
 
 장단점: 버퍼·저장·실행 취소·검색을 전혀 건드리지 않고 위젯 수명·위치 동기화가 없다. 대신 격자 안 글자는 선택·스크린 리더에 드러나지 않는다
 (복사는 원문으로 됨).
@@ -531,7 +552,13 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
 
 - 모델 (`table.rs`, 순수): pulldown-cmark 표 이벤트에서 `Table { aligns, rows: [Row { line, cells: [Cell { text, runs, src }] }], key }`.
   셀 글자는 화면에 보일 글자(기호 뺌)이고 `runs`가 굵게·기울임·취소선·코드·링크 구간과 원문 바이트 대응(`Cell::source_at`)을 갖는다.
-  행의 칸이 모자라면 빈 칸을 채우고 그 칸은 줄 끝을 가리킨다. `key`는 내용 해시 (캐시 열쇠).
+  행의 칸이 모자라면 빈 칸을 채우고 그 칸은 줄 끝을 가리킨다. `key`는 캐시 열쇠.
+  - **열쇠 = 표가 걸친 줄 전체 원문 + 행마다 줄 기준 위치** (`TableBuilder::finish`, F2 수정). 격자의 `hit`과 원문 칸 맞춤 여백은
+    **줄 기준 바이트**를 캐시에서 그대로 다시 쓰므로, 열쇠가 같으면 그 위치도 같아야 한다. 예전 열쇠는 파서의 표 범위 원문(첫 줄의
+    `|`부터)이라 첫 줄 들여쓰기·`> `가 빠졌다: 원문 표 첫 줄 앞에 공백을 치거나 접두만 다른 같은 표 두 개 사이를 오가면 한 바이트씩
+    밀린 위치를 GTK에 넘겼다 (안전장치가 "줄 안 위치 보정"으로 막아 abort는 피했지만 위치가 틀림). 줄 번호는 열쇠에 넣지 않는다
+    (위쪽 줄이 늘고 줄어도 다시 재지 않음). 단위 테스트 `table_key_includes_line_prefix`, 통합 테스트 `table_indent_first_line`,
+    `table_twin_prefix`, `table_quoted`.
 - 열 너비: 셀마다 `pango::Layout`(본문 글꼴 × 13/14, 머리글 굵게)로 **Pango가 잰 너비**를 쓴다 (글자 수로 세지 않음; 한글은 Noto Sans CJK에서
   힌팅으로 글자당 정수 px). 최소 너비는 공백으로 나눈 가장 넓은 단어(최대 6em; Pango 줄바꿈 탐침은 한글 음절 사이마다 끊을 수 있어 "이름"이 "이/름"이 되므로 쓰지 않음). `fit_columns(자연, 최소, 쓸 너비)`: 다 들어가면 자연 너비,
   아니면 최소 너비 + 남는 폭을 자연 너비 비율로 나눔. 그래도 넘치면 최소 너비로 두고 셀 안에서 글자 단위로도 줄바꿈(`WrapMode::WordChar`).
@@ -540,13 +567,19 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
 - 모양 (§4.7, 시안 Main/TableEdit/Dark): 셀 안쪽 여백 12×3px, 1px 테두리(`table_border` 색), 머리글 행 배경(`table_head_bg` 색), 정렬은 Pango 정렬로.
   위·아래 바깥 여백 6/4px. 다크 테마는 색 토큰만 바뀐다.
 - 원문 ↔ 격자 전환은 다른 여러 줄 단위와 같다: 표 안 한 줄이라도 커서·선택이 걸치면 표 전체가 원문.
+- **아주 큰 표 (D32)**: 200행(머리글 포함, 구분 줄 빼고) 또는 셀(행 × 열) 4,000개를 넘으면(`table::too_big`) 표 모델을 만들지 않는다.
+  단위(`UnitKind::Table`)는 남고 `block`이 없어서 `resolve`가 커서 밖에서도 원문 모양(고정폭 + 파이프 기호 색)으로 칠하고,
+  원문 칸 맞춤(TBL-3)도 재지 않는다 (셀마다 Pango 측정이라 표 크기에 비례해 느려지므로). 단위 테스트 `huge_table_stays_raw`, `too_big_limits`.
+  `PERF_BIGTABLE=1 tests/perf.sh` (2,000줄 문서 끝에 300행 × 6열 28KB 표 붙여넣기, 이 컨테이너): 다시 칠하기 p95 — 붙여넣기 7.2ms,
+  표 밑 입력 6.8ms, 표 안 입력 5.6ms, 표 위로 나간 뒤 입력 7.0ms (한 번 19.3ms). 같은 측정을 D32 전 빌드로 하면 붙여넣기 34.2ms,
+  표 안 입력 p95 23.7ms(칸 맞춤 다시 재기), 표 위 입력 p95 47.5ms(격자).
 - GFM 규칙 그대로라 주의할 점 (테스트·문서 작성 때): 표 바로 다음 줄을 빈 줄 없이 쓰면 그 줄도 표 행이 된다 (lazy row).
   리스트 항목 바로 다음 줄에 빈 줄 없이 쓴 표는 pulldown-cmark가 표로 보지 않는다 (원문 그대로 보임).
 
 #### 원문 표 칸 맞춤 (TBL-3)
 
 원문 상태에서 같은 열의 `|`가 세로로 맞게, 칸 글자 뒤에 **글자 간격(letter-spacing) 태그**(`lmp-pad-N`, 늘릴 px별 묶음)를 붙인다. 바이트는 그대로다.
-칸마다 고정폭 글꼴로 Pango가 잰 너비 중 열 최대에 맞춘다 (`table::raw_pads`, `Preview::measure_raw_pads`, 표 내용별 캐시 `raw_pads`).
+칸마다 고정폭 글꼴로 Pango가 잰 너비 중 열 최대에 맞춘다 (`table::raw_pads`, `Preview::measure_raw_pads`, `Table::key`별 캐시 `raw_pads`).
 Pango는 글자 간격을 글자 앞뒤로 반씩 나눠 주므로 여백은 칸 끝 공백에 주고, 구분 줄(`---`)은 대시마다 고르게 나눠 점선처럼 끊겨 보이지 않게 했다.
 TBL-4(실제 텍스트를 맞추는 명령)는 하지 않았다.
 
@@ -590,7 +623,7 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   enabled = true            # 꺼도 저장 실패·신호 종료는 남긴다 (D11)
   limit = 200               # 10~10000
   [images]
-  keep_days = 7             # 1~365. 값만 저장 (이미지 기능은 다음 단계)
+  keep_days = 7             # 1~365. 이미지 정리 (IMG-7, 15절)
   ```
 
 - 읽기는 `config::load` (실측 약 0.1ms, `toml_edit` 파서). 잘못된 값은 그 키만 기본값으로 두고 `Warning`을 모은다. 문법 오류면 전부 기본값 +
@@ -600,6 +633,8 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
 - 단축키 규칙은 `shortcut.rs`: 표기 `Ctrl+Alt+Shift+Super+키`. `Shortcuts::check`가 다른 동작과 겹침, `reserved_reason`이 Esc 단독(한글 입력기),
   수식키 없는 글자, 편집 단축키(Ctrl+Z/Y/C/X/V/A, Ctrl+Shift+U 등), Alt+F4 등을 막는다. 키 이벤트 → `Shortcut`은 `ui/keys.rs`
   (`translate_key`로 Shift 안 누른 keyval을 얻어 `Shift+Enter`와 `Shift+Return`을 같게 본다).
+  수식키는 `keys::effective_mods`로 본다: X11에서 Alt 키에 함께 잡히는 Meta(`META_MASK`)는 Alt와 같이 오면 버리고, 혼자 오면 Super로 본다 (D32,
+  그러지 않으면 `Alt+X`가 `Alt+Super+X`가 되어 `Alt+↑` 등이 듣지 않음). `Alt+↑↓`(HIST-9) 비교도 같은 함수. 단위 테스트 `alt_with_meta_is_not_super`.
 - 이미 떠 있는 편집 창은 설정을 다시 읽지 않는다 (SET-7: 다음 실행부터). 창 크기 기억은 `$XDG_STATE_HOME/lmp/window-size`(`WxH`)에 닫을 때 쓴다.
   최대화·전체 화면이거나 처음 크기와 같으면 쓰지 않는다. 위치는 기억하지 않는다.
 
@@ -633,7 +668,10 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
 
 ### 12. 안내 줄 상태와 시작 뒤 확인 (CFG-4, WIN-11)
 
-- `ui/hintbar.rs`: 우선순위 오류 > 경고(노랑) > 정보(파랑, 두 줄: 문구 + 명령 + [명령 복사]) > 기본(단축키 칩). 칩 글자는 설정의 단축키.
+- `ui/hintbar.rs`: 우선순위 오류 > 잠깐 알림(IMG-6, 15절) > 기록 패널(HIST-5, 14절) > 경고(노랑) > 정보(파랑, 두 줄: 문구 + 명령 + [명령 복사]) > 기본(단축키 칩).
+  칩 글자는 설정의 단축키. 상태 이름(로그 "안내 줄 상태: …")은 `error`/`notice`/`panel`/`warning`/`info`/`default`.
+  저장 실패 오류는 무엇보다 위(패널 위에서도 [다시 시도]가 보이게). 잠깐 알림은 방금 한 동작의 결과라 패널 안내보다 위에 몇 초 보이고,
+  사라지면 그 아래 상태로 돌아간다 (패널이 열려 있으면 패널 안내).
   경고는 쌓이고 먼저 온 것을 보인다. `remove_warning`으로 내릴 수 있다 (복구 안내, 6a절).
 - 첫 프레임의 `after-paint` 뒤 낮은 우선순위 idle에서 `run_checks` (실측 1ms 미만, 첫 프레임을 늦추지 않는다):
   1. 한글 글꼴: 본문 글꼴 fontset에서 '가'를 가진 글꼴이 있는지 (`ui/checks.rs`). 없으면 경고.
@@ -669,8 +707,16 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   목록·미리 보기·버튼은 포커스를 받지 않아(`can_focus=false`) 포커스는 늘 검색 창에 있다. 행을 누르면 고르고, 두 번 누르면 넣기.
 - 검색 (HIST-3): `history_index::Query` — 소문자로 바꿔 공백으로 나눈 낱말이 제목+본문에 **모두** 들어 있으면 맞음 (부분 문자열).
   검색 창의 **조합 중 글자도 붙여서** 찾는다 (`preedit-changed`): ibus-hangul에서 마지막 음절을 조합 중이어도 결과가 맞고 `↑↓`·`Enter`가 그 결과에서 동작한다.
-  조합 중 `Enter`는 캡처 단계에서 넣기가 되므로 입력기에 가지 않는다 (조합 중 글자는 패널을 닫으며 버려짐). 이 동작은 실기기에서 확인할 것 (§6.2 시나리오 8).
+  **조합 중 `Enter`는 넣지 않고 입력기에 넘긴다** (F2, `HistoryPanel::composing`): 입력기가 확정하고 검색어가 확정된 글자로 바뀐다. 조합이 없을 때
+  `Enter`만 넣기다 (그래서 조합 중이면 Enter를 두 번: 확정 + 넣기). 예전에는 캡처 단계에서 넣기가 먼저 일어나 조합 중 글자가 버려졌다.
+  통합 테스트 `hist_search_preedit_enter`(GTK 기본 입력기 `Ctrl+Shift+U`로 조합). ibus-hangul이 확정 뒤 Enter를 다시 넘기더라도 검색 창 `activate`에는 아무것도 붙어 있지 않다. 실기기 확인은 §6.2 시나리오 8.
   소문자 사본은 처음 검색할 때 만든다 (1,000개에 약 13ms 한 번).
+- **패널이 열린 동안 붙여넣기·이미지 버튼** (F2에서 정함, 통합 테스트 `hist_paste_in_panel`): `Ctrl+V`는 포커스가 있는 검색 창(GtkText)이 받는다.
+  클립보드에 글자가 있으면 검색어로 붙는다(GtkText 기본). 글자 없이 그림·파일만 있으면 **숨은 편집 문서에 넣지 않고** 안내 줄 잠깐 알림
+  "기록 패널에서는 이미지를 넣을 수 없어요. 패널을 닫고 넣으세요."(`PANEL_IMAGE_NOTICE`, 경고 색)만 보이고 검색 창 기본 처리도 막는다
+  (`stop_signal_emission_by_name("paste-clipboard")`. 막지 않으면 GtkText가 PNG 바이트를 글자로 읽어 `\u{89}PNG…`를 검색어로 붙였다).
+  글자도 그림도 없으면 아무 일도 없다. 상단 바 이미지 버튼도 패널이 열린 동안은 같은 안내만 하고 파일 선택 창을 띄우지 않는다.
+  끌어다 놓기는 패널이 열린 동안 편집 영역이 숨어 있으므로 받지 않는다.
 - 제목 (HIST-3 "첫 제목 또는 첫 줄"): **문서가 제목으로 시작하면 그 제목, 아니면 첫 블록의 첫 줄** (`title_of`). 문서 중간의 제목은 쓰지 않는다
   (`요청\n\n## 규칙` → "요청"). 마크다운 기호는 빼고, 120자에서 자른다. git 메시지 파일 이름이면 `#` 주석 줄을 건너뛴다.
   pulldown-cmark는 문서 전체 블록 구조를 먼저 만들므로 첫 블록(첫 빈 줄까지, 최대 1KB)만 넣는다.
@@ -693,7 +739,7 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   기록 꺼짐(`[history] enabled = false`)이고 남은 기록이 없으면 "기록이 꺼져 있습니다" + [설정 열기], 남은 기록(저장 실패·신호 종료, D11)이 있으면
   목록 위에 파란 안내 줄 "기록이 꺼져 있습니다. 저장 실패·신호 종료 때만 남깁니다." + [설정 열기]. [설정 열기]는 설정 버튼과 같은 `launch::spawn_settings`.
 - 안내 줄 (§4.7): 패널이 열린 동안 "기록 · 최근 N개까지"(설정 보관 개수) + `↑↓` 고르기 · `Enter` 넣기 · `Ctrl+R`(설정 단축키) 닫기.
-  우선순위는 오류 > 기록 패널 > 경고 > 정보 > 기본 (저장 실패의 [다시 시도]는 패널 위에서도 보여야 하므로).
+  우선순위는 12절 (오류 > 잠깐 알림 > 기록 패널 > 경고 > 정보 > 기본).
 - 다크 색(§4.7 "구현 단계에서 정함", `theme::DARK`): 패널 바탕 `#232327`, 선택 행 `#263852`(+ 왼쪽 강조색 2px), 선택 행 메타 `#b9cbe6`,
   고정 `#e5a50a`, 눌린 버튼 `#263852`/`#99c1f1`. 강조 버튼은 흰 글자 대비 4.5:1을 위해 다크에서도 `#1c71d8` 바탕.
 - **HIST-9 `Alt+↑`/`Alt+↓`** (패널이 닫혀 있을 때, 조합 중이 아닐 때): 첫 `Alt+↑`에 기록 id 목록(고정과 상관없이 최신순)과 지금 문서를 기억하고,
@@ -710,6 +756,155 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   | `↑`/`↓` 키→프레임 | 중앙 10ms, p95 17ms | 중앙 10~12ms, p95 17~19ms |
 
   메타만 먼저 읽고 본문을 나중에 읽는 방식은 쓰지 않았다 (1,000개 본문 전체 읽기가 6~8ms).
+
+### 15. 이미지 (4b단계: IMG-1~7, MD-12)
+
+IMG-8(큰 이미지 줄이기, 프로젝트 폴더 저장)은 P2라 하지 않았다.
+
+#### 파일과 모듈
+
+```
+src/images.rs            순수: 파일 이름·링크 문자열·순번·넣을 글 모양·형식 판별(머리 바이트)·썸네일 크기 계산·용량 표시,
+                         링크 대상 → 로컬 경로(file://·~/·상대 경로), 이미지 폴더 저장·복사(0700/0600), 정리와 보호 목록
+src/preview.rs           (추가) UnitKind::Image, ImageRef, Analysis::image — 이미지만 있는 줄을 블록 대체 단위로
+src/ui/image_decode.rs   디코딩 (작업 스레드): gdk-pixbuf, WebP는 libwebp를 dlopen
+src/ui/image_thumbs.rs   썸네일 상태(대기·준비·없음)와 디코딩 대기열, ImageBlock(BlockView 구현), "이미지를 찾을 수 없음"
+src/ui/image_input.rs    Ctrl+V 가로채기, 끌어다 놓기(GtkDropTarget), 파일 선택 창(GtkFileDialog), 링크 넣기, 안내 문장
+src/ui/hintbar.rs        (추가) 잠깐 알림 flash/end_flash (+ Ctrl+Z 되돌리기 칩)
+examples/clip_offer.rs   테스트용: 클립보드에 글자+그림+파일 목록을 같이 올림 (xclip은 한 형식만)
+examples/drag_source.rs  테스트용: 파일을 끌어 오는 창 (파일 관리자 흉내)
+```
+
+기존 파일에서 고친 곳: `ui/mod.rs`(모듈 선언, `Editor.image_input`, 상단 바 이미지 버튼 반환, `attach_images`,
+`run_checks`에서 정리 시작, `Preview::attach`에 문서 폴더 전달 → 합친 뒤 `ViewOpts::doc_dir`), `ui/preview.rs`(이미지 단위 분기, `Painted.note`,
+`refresh_image`, 첫 그리기 뒤 디코딩 시작), `ui/blocks.rs`(`BlockColors.muted`), `ui/icons.rs`(`Icon::Saved`),
+`theme.rs`(알림 CSS 두 규칙), `lib.rs`.
+
+#### 넣기 (IMG-1·2·3·4·6)
+
+- **붙여넣기 순서** (`ImageInput::on_paste`, TextView `paste-clipboard` 신호를 가로챔): 클립보드 형식에
+  역직렬화 가능한 GType을 더해(`union_deserialize_types`) 본다.
+  1. 파일 목록(`GdkFileList` = `text/uri-list` 등)이 있으면 읽어서 이미지 파일이 하나라도 있으면 복사해 넣는다
+     (이미지가 아닌 파일은 빼고 안내). 이미지가 하나도 없고 글자도 있으면 글자를 붙여 넣는다 (경로 글자).
+     파일 관리자는 경로 글자를 같이 넣는 일이 있어서 파일 목록을 글자보다 먼저 본다 (요구사항에 없던 순서, 결정).
+  2. 글자가 있으면 GTK 기본 붙여넣기 (서식 없음, EDIT-8). 오피스 표 복사(글자+그림)는 글자 (IMG-1).
+  3. 그림(`GdkTexture`)만 있으면 PNG로 저장해 넣는다.
+- **저장**은 `gio::spawn_blocking`(작업 스레드)에서: 그림은 `Texture::save_to_png_bytes` 뒤 `images::save_png`,
+  파일은 `images::copy_in`(내용으로 형식 판별, 확장자는 형식대로 `.png/.jpg/.gif/.webp`, 원본 권한과 상관없이 0600).
+  이름은 `YYYYMMDD-HHMMSS-xxxx.ext`(지역 시각, `getrandom` 16비트), `O_EXCL`로 만들고 겹치면 다른 값으로 다시.
+  폴더는 `paths::image_dir`(`$XDG_CACHE_HOME/lmp/images`), 없으면 0700으로 만들고 권한이 넓으면 0700으로 고친다.
+  복사 대상 형식은 PNG·JPEG·GIF·WebP (그 밖은 "이미지 파일만 넣을 수 있어요" 경고 알림).
+- **넣는 자리**: 요청한 때의 커서(끌어다 놓기는 놓은 자리)에 텍스트 마크를 만들어 두고, 저장이 끝나면 그 자리에
+  넣는다. 썸네일이 보이도록 링크가 한 줄을 차지하게 한다: 커서 앞에 글자가 있으면 앞에 줄바꿈, 뒤에 글자가 있으면 뒤에
+  줄바꿈 (`images::insertion`, 결정). 커서는 링크 끝 → 그 줄은 원문 링크로 보이고 Enter를 치면 썸네일이 된다 (시안 ImagePaste).
+  여러 파일이면 한 줄에 하나씩. 설명은 `이미지 N` (`images::next_number`: 문서 안 이미지 수와 기존 `이미지 N`의 최댓값 중 큰 값 + 1).
+- 링크는 절대 경로. 경로에 공백·괄호·`<>`가 있으면 `<...>`로 감싸고 안의 `<`·`>`·`\`는 역슬래시로 (pulldown-cmark로 되읽어 확인하는 단위 테스트).
+- **실행 취소**: 넣기는 `begin_user_action`/`end_user_action` 하나 → `Ctrl+Z` 한 번에 링크(와 붙인 줄바꿈)만 지워진다.
+  파일은 남는다 (IMG-7 정리 때). 버퍼 `undo` 신호에서 "되돌리기" 알림을 거둔다.
+  GTK 실행 취소 기록(`GtkTextHistory`)은 넣기 바로 뒤에 친 글자를 앞 넣기와 한 단계로 합친다 (그러면 `Ctrl+Z` 한 번에
+  링크와 친 글자가 같이 지워짐, 실측). 그래서 넣기를 "링크 + 공백 넣기 → 공백 지우기" 두 동작의 묶음으로 만들어 합쳐지지 않게 한다
+  (바이트 결과는 같다). 통합 테스트 `image_undo`가 붙여넣기 → `x` → `Ctrl+Z`에서 링크가 남는지 본다.
+- **안내 줄** (IMG-6): `HintBar::flash` — 우선순위는 12절 (오류 > 잠깐 알림 > 기록 패널 > 경고 > 정보 > 기본). 4초 뒤 `end_flash(세대)`.
+  저장: 파란색 + 체크 아이콘 "이미지를 저장하고 링크를 넣었어요 · W×H · 용량" + `Ctrl+Z` 되돌리기 칩.
+  여러 개면 "이미지 N개를 … · 합계 용량". 거절·실패는 노란색 경고 모양(칩 없음). 로그 "안내 줄 알림: …", 상태 이름 `notice`.
+  저장 알림이 보이는 동안 상단 바 이미지 버튼에 `lmp-active`(기록 버튼과 같은 색: 라이트 `#e3edfb` 바탕 + `#1a5fb4` 아이콘, 다크 `#263852`/`#99c1f1`,
+  시안 ImagePaste). `HintBar::set_done_watch`가 안내 줄 상태를 다시 정할 때마다 알린다 (거둘 때·Ctrl+Z·다른 알림이 덮을 때 함께 꺼짐).
+  통합 테스트 `image_paste`가 버튼 자리 픽셀로 확인한다 (F2).
+- **끌어다 놓기**: `GtkDropTarget`(타입 `GdkFileList`, `GdkTexture`, 캡처 단계, 복사). 글자 끌어다 놓기는 GTK 기본 그대로.
+  놓은 자리가 글자 위가 아니면 그 줄 끝 (왼쪽 여백이면 줄 처음). 로그 "놓은 자리: (x, y) → 줄:글자".
+- **이미지 버튼** (IMG-4): `GtkFileDialog::open_multiple`(PNG·JPEG·GIF·WebP 필터, 확인 단추 "넣기"). GTK 4.14는
+  포털을 쓸 수 있으면(샌드박스 안, 또는 `GDK_DEBUG=portals`) xdg-desktop-portal FileChooser를, 아니면 GTK 자체 대화상자를 띄운다.
+  어느 쪽이 뜨는지는 GTK가 정한다 (아래 "확인할 것").
+
+#### 썸네일 (IMG-5, MD-12) — 9절 "블록 대체"의 이미지 종류
+
+- **분석** (`preview.rs`): 문단 안에서 **줄 하나에 이미지 하나만** 있으면(앞뒤 공백만 허용) `UnitKind::Image` 단위(한 줄)가 되고
+  `Unit::block`이 `Analysis::images` 번호다 (`ImageRef { url, alt, key }`, `key` = url·설명 해시). 글 가운데 이미지,
+  인용 줄(`> ![]()`), 리스트 첫 줄(`- ![]()`), 한 줄에 둘, 표 칸, 코드 블록 안은 단위가 아니다 (원문 그대로).
+  `[![a](b)](c)` 같은 링크 안 이미지도 아니다. 원문 상태에서는 `![`·`](`·`)`를 기호 색(`Syntax`), 그 사이 경로를
+  `Style::LinkPath`(`Palette::link_path`: 라이트 `#3d3d45`, 다크 `#dcdce2`)로 칠한다 (`Builder::image_syntax`, 시안 ImagePaste, F2).
+  시안 Dark에는 이미지 줄이 없어 다크 값은 Dark의 본문(`#e9e9ec`)보다 한 단계 흐린 kbd 글자색으로 정했다.
+  커서 밖이면 줄 전체 `Hidden` + `Collapse` + `Deco::Block`.
+- **상태** (`ImageThumbs`): 경로마다 `Pending` → `Ready(텍스처)` / `Missing`. 처음 물으면 대기열에 넣는다.
+  디코딩은 **첫 그리기 뒤**(`Preview::paint` 첫 호출에서 LOW 우선순위 idle로 `start`) 하나씩 `gio::spawn_blocking`으로 한다
+  (메인 루프의 async 반복 하나가 대기열을 비운다). 그릴 때 보이는 이미지 줄은 `promote`로 대기열 맨 앞에.
+  끝나면 `on_ready(경로)` → `Preview::refresh_image`가 그 경로를 쓰는 이미지 줄만 `applied`를 비우고 다시 칠한다.
+  로그 "썸네일 디코딩 시작", "썸네일: 경로 W×H 형식 (ms)", "썸네일 없음: 경로 (이유)", "썸네일 반영: …".
+- **경로**: `images::local_path` — 절대 경로, `file://`(퍼센트 인코딩 풀기), `~/`, 상대 경로는 편집 중인 파일의 폴더 기준
+  (파이프 모드면 작업 폴더). `http:`·`data:` 등 스킴이 있으면 썸네일을 만들지 않는다(원문 링크만, 안내도 없음).
+  이미지 폴더 밖 경로도 읽기만 한다.
+- **디코딩** (`image_decode::decode`): 형식은 머리 바이트로 판별. gdk-pixbuf `file_info`로 크기를 보고 필요하면
+  `from_file_at_scale`로 바로 줄여 읽는다(JPEG는 축소 디코딩이 빠르다). EXIF 방향 적용. 크기는 높이 108 × 화면 배율(최대 3)까지.
+  - Ubuntu 24.04 gdk-pixbuf 2.42.10: PNG·JPEG 내장, GIF 로더 있음(첫 프레임). **WebP 로더는 기본 설치에 없다**
+    (`webp-pixbuf-loader` 꾸러미). 그래서 로더가 읽지 못하는 WebP는 `libwebp.so.7`을 `dlopen`해 `WebPDecodeRGBA`로 읽는다.
+    libwebp7은 GTK4(libtiff6)가 이미 끌어오므로 새 의존성이 아니다. 움직이는 WebP는 이 경로로는 못 읽는다("찾을 수 없음").
+    로더가 있으면 첫 프레임.
+  - 결과 텍스처는 `gdk::Texture::for_pixbuf`(작업 스레드에서 만들어 넘김, Texture는 Send).
+- **표시물** (`ImageBlock`): 그림 = `images::thumb_size(원본, 쓸 너비 − 2, 108)`(비율 유지, 키우지 않음) + 테두리 1px
+  (`table_border` 색, 시안 `#d9d9de`) + 모서리 6px(`push_rounded_clip` + `append_scaled_texture` 삼선형 필터) + 바탕 `table_head_bg`.
+  위·아래 여백 6/4px → 줄 자리 높이 = 그림 높이 + 2 + 10 (1280×720이면 120px). 그림 오른쪽 10px에 아래 맞춤 설명
+  "설명 · W×H"(본문 × 11/14, 보조 색, 자리가 60px 미만이면 생략). `hit` = (0, 0) → 누르면 그 줄 처음으로 커서(MD-R6), 줄은 원문이 된다.
+  캐시: (내용 값, 쓸 너비) → 표시물. 테마가 바뀌면 비운다. 창 너비가 바뀌면 다시 훑는다(넓은 그림).
+- **찾을 수 없음**: 파일이 없거나 못 읽으면 커서 밖에서도 원문 결과(`resolve(줄, true)`)로 칠하고, 줄에 `lmp-img-note`
+  태그(아래 여백 18px)를 붙여 그 자리에 "이미지를 찾을 수 없음"(11px 보조 색)을 쓴다. 커서 줄이어도 쓴다. 디코딩 중(`Pending`)에는
+  원문 링크만 (안내 없음). 없던 파일은 3초가 지난 뒤 그 줄을 다시 칠할 때 다시 확인한다(그사이 깜박이지 않게 "없음" 유지).
+- 버퍼는 건드리지 않는다 (U+FFFC 없음, 저장 바이트 그대로: 통합 테스트 `image_thumbnail`이 닫은 뒤 바이트 비교).
+
+#### 정리 (IMG-7)
+
+- 첫 프레임 뒤 `run_checks`(LOW idle)에서 `std::thread`로 `images::cleanup_with_protection`. 로그 "이미지 정리 (보관 N일): …".
+- 대상: 이미지 폴더의 **lmp가 만든 이름**(`YYYYMMDD-HHMMSS-xxxx.png|jpg|gif|webp`, `is_our_file_name`)인 일반 파일 중
+  수정 시각이 `images.keep_days`(기본 7일)보다 오래된 것. 다른 이름·폴더·심볼릭 링크는 건드리지 않는다 (결정).
+- 보호: ① 고정한 기록(`HistoryStore::list` → `pinned` → `read`)의 원문에서 뽑은 이미지 링크 + 메타데이터 `images`
+  (`pinned_history_images`, 기록 상대 경로는 그 기록 원래 파일의 폴더 기준), ② 지금 문서(정리 시작 때의 버퍼)가 참조하는 이미지.
+  이미지 폴더 안 이름으로 비교한다(`names_in_dir` → `name_in_dir`, 기록 메타데이터 `images`와 같은 판정). `history.rs`는 고치지 않았다.
+- 붙여넣은 뒤 `Ctrl+Z`로 링크를 지운 이미지는 그 실행에서는 최근 파일이라 남고, 보관 기간이 지난 뒤 다음 실행에서 지워진다.
+
+#### 테스트
+
+- 단위: `images::tests`(이름·링크·되읽기·순번·넣을 글·썸네일 크기·용량·형식·경로·정리 규칙·권한·고정 기록 보호),
+  `preview::tests::image_line_block`, `ui::image_decode::tests`(PNG 축소·JPEG·GIF·WebP·이미지 아님), `ui::image_input::tests`.
+- 통합 (`tests/integration.sh`, 9개): `image_paste`(xclip 그림 → 파일 이름·0700/0600·픽셀 같음·링크·안내 줄·4초 뒤 기본·순번 2),
+  `image_paste_text_first`(clip_offer 글자+그림 → 글자), `image_paste_uri_list`(한글·공백 경로 JPEG 복사, 이미지가 아닌 파일 거절),
+  `image_undo`, `image_thumbnail`(태그로 썸네일/원문 전환, 자리 높이, 첫 프레임 뒤 디코딩, 클릭 → 1:0, 바이트 그대로),
+  `image_missing`(없는 파일·깨진 파일 → 원문 + 안내, 나중에 생기면 썸네일), `image_cleanup`(오래된 것 삭제, 고정 기록·현재 문서·최근·
+  다른 이름은 남김, 보관 30일 설정), `image_button_dialog`(GTK 자체 파일 선택 창에 경로를 붙여 넣어 고름), `image_drop`(drag_source 창에서 XDND로 끌어다 놓기).
+  필요한 것: `xclip`, ImageMagick `convert`, python3 + PIL, `cargo build --release --example clip_offer --example drag_source`.
+- 성능: `PERF_IMAGES=30 tests/perf.sh`, `PERF_IMAGES=30 PERF_LINES=300 tests/perf.sh` (아래 표).
+
+- 측정 (이 컨테이너: Xvfb, GPU 없음, `GSK_RENDERER=cairo`, release; 다른 작업과 CPU를 나눠 써서 흔들림이 크다).
+  "키→프레임" 중앙 / p95 / 최대 ms · "다시 칠하기" p95 ms. 이미지는 1280×720 PNG(ImageMagick plasma, 압축이 잘 안 되는 그림).
+
+  | 동작 | 2,000줄 (이미지 없음) | 2,030줄 + 이미지 줄 30개 | 330줄 + 이미지 줄 30개 (화면마다 썸네일 2~3개) |
+  |---|---|---|---|
+  | 글자 입력 50회 | 12.3 / 17.4 / 19.3 · 3.1 | 9.4 / 17.3 / 19.9 · 6.4 | 8.9 / 16.8 / 17.9 · 1.0 |
+  | 백스페이스 30회 | 11.0 / 19.8 / 27.4 · 2.7 | 10.7 / 18.0 / 18.4 · 6.4 | 9.8 / 17.6 / 17.6 · 0.9 |
+  | 줄 이동 ↓↑ 30회 | 11.1 / 18.1 / 19.2 · 0.3 | 11.3 / 17.6 / 17.6 · 0.2 | 8.2 / 17.5 / 18.9 · 0.2 |
+  | Enter 10회 | 9.1 / 16.2 / 16.2 · 6.7 | 11.8 / 18.7 / 18.7 · 3.3 | 10.0 / 17.3 / 17.3 · 0.8 |
+  | 펜스 열고 닫기 | 10.6 / 15.3 / 15.3 · 4.5 | 6.3 / 7.5 / 7.5 · 4.8 | 8.4 / 10.2 / 10.2 · 1.6 |
+  | 이미지 드나들기 ↓ / ↑ 60회 (썸네일 ↔ 원문) | | 11.2 / 17.7 / 19.7 · 0.3, 9.2 / 18.6 / 19.5 · 0.3 | 9.9 / 18.0 / 18.7 · 0.2, 9.9 / 18.1 / 19.9 · 0.3 |
+
+  썸네일 디코딩(작업 스레드, 첫 프레임 뒤): 30개 합 1.3~1.7초, 하나 최대 48~81ms (이 그림이 PNG로 무거움. 스크린샷은 보통 5~15ms).
+  그동안 입력은 막히지 않는다 (위 표는 디코딩이 끝난 뒤 잰 값). 처음 칠하기(2,000줄)는 이미지 30개가 있어도 약 100~106ms로 같다.
+  시작 시간 (작은 문서 + 이미지 줄 하나, cairo, 4b 전 빌드와 번갈아 10번, main 기준 첫 프레임): 4b 전 105~167ms(중앙 126) /
+  4b 108~164ms(중앙 116). 차이는 흔들림 안이다. 디코딩·정리는 첫 프레임 뒤 로그에 찍힌다 (통합 테스트가 순서를 확인).
+
+#### 알려진 한계·확인할 것
+
+- 창보다 긴 원문 링크는 줄바꿈된다 (EDIT-5). 시안은 한 줄에서 잘라 보인다.
+- 움직이는 GIF·WebP는 첫 프레임만, 움직이는 WebP는 로더가 없으면 "찾을 수 없음".
+- 디코딩 중인 썸네일은 원문 링크로 보였다가 끝나면 바뀐다 (보통 수십 ms, 큰 PNG는 더). 바뀔 때 아래 줄이 밀린다.
+- 실기기(GNOME Wayland)에서 볼 것: 브라우저 "이미지 복사"·GNOME 스크린샷·오피스 표 복사 때 들어오는 형식(V7, 로그 "붙여넣기 형식"),
+  Nautilus 파일 복사/끌어다 놓기, 이미지 버튼이 포털 파일 선택 창을 쓰는지, HiDPI(배율 2)에서 썸네일 선명도, `webp-pixbuf-loader` 유무.
+- 에이전트가 `~/.cache` 밖 읽기를 막는지(V6)는 확인하지 않았다 (IMG-8 판단 자료).
+
+#### 기록 패널(4a)과 합친 부분
+
+- 상단 바 순서는 그대로 이미지 · 기록 · 설정 · ✕ (`TopbarButtons { history, image }`). 좌표도 그대로다.
+- `Preview::attach_with`의 `ViewOpts`에 `doc_dir`(이미지 상대 경로 기준)를 더했다. 편집 창은 파일 폴더, 기록 미리 보기는 `None`.
+- 안내 줄 우선순위는 12절 (잠깐 알림이 기록 패널 안내보다 위).
+- GTK에 줄 안 바이트 위치를 넘기는 새 코드는 이미지 쪽에 없다: 링크 넣기는 텍스트 마크와 글자 오프셋(`iter_at_offset`, 범위를 넘으면 끝으로 잘림),
+  놓은 자리는 `iter_at_location`, 안내·썸네일 자리는 줄 시작 iter만 쓴다.
 
 ## 설치·배포 (5단계: INS-1~6, D27)
 
@@ -836,18 +1031,15 @@ GPU가 있는 실제 기계의 값과는 다르다.
 
 ## 다음 단계가 알아야 할 것
 
-- **썸네일(IMG-5)**: 위 9번 "블록 대체"의 "IMG-5 붙이는 법". 실기기에서 MD-R5(ibus-hangul, §6.2 시나리오 7) 확인 (표 안 입력 포함).
+- 실기기에서 MD-R5(ibus-hangul, §6.2 시나리오 7) 확인 (표 안 입력 포함). 이미지 쪽 실기기 확인은 15절 끝.
 - **TBL-4(표 정렬 명령, P2)**: `table::raw_pads`가 열마다 필요한 너비를 이미 계산한다. 공백을 실제로 넣는 편집은 `begin_user_action`으로 묶어 실행 취소 한 번에.
-- **IMG-7(이미지 정리)**: 고정한 기록의 이미지는 `HistoryStore::list()`의 `pinned` 항목 `images`(이미지 폴더 아래 경로만, 6절)를 모으면 된다.
-  3단계까지 남긴 항목은 폴더 밖 경로도 담고 있을 수 있으니 정리 쪽에서도 폴더 아래만 볼 것.
-- **이미지 붙여넣기(IMG-1)와 기록 패널**: 패널이 열린 동안 `Ctrl+V`는 검색 창으로 간다. 미리 보기의 이미지 줄은 지금 원문이 렌더링 규칙대로
-  숨겨질 뿐 썸네일이 없다 (IMG-5를 넣으면 같은 렌더러라 미리 보기에도 썸네일이 보인다. 미리 보기 너비가 좁으니 크기 확인).
+- **기록 미리 보기의 이미지**: 같은 렌더러라 미리 보기에도 썸네일이 보인다 (미리 보기는 문서 폴더가 없어 상대 경로 이미지는 "찾을 수 없음").
 - **실기기 확인 (§6.2 시나리오 8)**: 검색 창 한글 조합, 조합 중 `↑`/`↓`·`Enter` (위 14절 "검색").
-- **상단 바 높이**: 이 컨테이너(창 관리자 없음)에서 찍은 화면의 상단 바가 34px가 아니라 약 46px로 보인다 (원인은 확인하지 않았다. GTK 기본 `.titlebar` 규칙으로 추정,
-  3단계 빌드도 같음). 통합 테스트 좌표가 이 값 기준이라 고치면 좌표를 다시 재야 한다. 실기기에서 확인할 것.
-- **이미지 보관 기간**: 설정 `images.keep_days`(`Config::image_keep_days`) 값만 있다. 정리 로직은 이미지 단계에서.
+- **상단 바 높이 (F2에서 고침)**: GTK 기본 테마가 `set_titlebar`의 `.titlebar`에 머리 막대 규칙(min-height 46px, 테두리·그림자)을 줘서 약 50px였다.
+  `WindowHandle`에 `lmp-titlebar` 클래스를 붙여 그 규칙을 지우고(`theme.rs`), 바는 `min-height: 33px` + 아래 테두리 1px = 34px (시안 Main, 버튼 28px·둥근 14px·
+  여백 0 4px 0 12px). 창 관리자가 없는 Xvfb에서는 GTK가 solid-csd 테두리(5px)를 두므로 찍은 화면에서 바는 y 5~38이다. 실기기(GNOME, 합성 있음)에서는 그림자 CSD.
+  스크린샷: 밝은·어두운 테마 (작업 기록의 f2 폴더).
 - **CFG-5 강조색**: 안 했다. `theme::Palette`가 `&'static str` 상수라 포털 `accent-color`를 받아 CSS를 다시 만드는 경로가 필요하다.
-- **이미지(IMG-*)**: `paths::image_dir`. 기록 메타데이터 `images`가 이미 채워진다.
 - **설정 창 좌표**: 통합 테스트의 설정 창 클릭은 창 기준 좌표다 (`tests/integration.sh`의 `sclick`). 설정 창 배치를 바꾸면 다시 잴 것.
 - **NFR-4 측정**: 아직 없다.
 - 커밋 메시지는 한국어, 요구사항 ID를 제목에 적는 관례.

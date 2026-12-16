@@ -302,6 +302,7 @@ impl HistoryPanel {
                 read_only: true,
                 font_scale: VIEW_SCALE,
                 compact: true,
+                doc_dir: None,
             },
         );
 
@@ -727,6 +728,11 @@ impl HistoryPanel {
         self.pin_btn.set_sensitive(has);
         self.replace_btn.set_sensitive(has && self.editable.get());
         self.insert_btn.set_sensitive(has && self.editable.get());
+    }
+
+    /// 검색 창에 조합 중인 글자가 있는가 (한글 입력기). 그동안 `Enter`는 입력기가 받아 확정한다.
+    pub fn composing(&self) -> bool {
+        !self.preedit.borrow().is_empty()
     }
 
     /// ↑/↓ (HIST-5). 끝에서는 멈춘다.

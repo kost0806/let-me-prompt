@@ -12,6 +12,7 @@ pub mod editing;
 pub mod fallback;
 pub mod history;
 pub mod history_index;
+pub mod images;
 pub mod install;
 pub mod logging;
 pub mod markdown;

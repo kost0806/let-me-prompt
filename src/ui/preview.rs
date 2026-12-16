@@ -11,6 +11,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::Instant;
 
@@ -19,13 +20,14 @@ use gtk::{gdk, glib, graphene, gsk};
 
 use crate::markdown::FileMode;
 use crate::preview::{
-    Analysis, Deco, LineRender, Style, analyze, analyze_with_lines, fit_offset, lines_from_lengths,
-    split_lines,
+    Analysis, Deco, LineRender, Style, UnitKind, analyze, analyze_with_lines, fit_offset,
+    lines_from_lengths, split_lines,
 };
 use crate::theme::Palette;
 
 use super::behavior::EditState;
 use super::blocks::{BlockCache, BlockColors, BlockView, FontBase};
+use super::image_thumbs::{self, ImageThumbs};
 use super::textview::LmpTextView;
 
 /// 본문 글자 크기 (CSS 14px) 기준 비율. §4.7: 제목 1 20px, 제목 2 15.5px, 코드 12.5px, 표 13px.
@@ -93,6 +95,7 @@ impl Colors {
                 text: rgba(p.text),
                 border: rgba(p.table_border),
                 head_bg: rgba(p.table_head_bg),
+                muted: rgba(p.muted),
             },
         }
     }
@@ -109,6 +112,8 @@ struct Painted {
     block_h: i32,
     /// 원문 상태 표 줄의 칸 맞춤 여백 (TBL-3): (글자 범위 시작, 끝, 글자마다 더할 px).
     pads: Pads,
+    /// 이미지 줄인데 파일을 찾을 수 없음: 줄 아래에 안내를 쓴다 (IMG-5).
+    note: bool,
 }
 
 struct Inner {
@@ -144,9 +149,16 @@ pub struct Preview {
     base_bottom: i32,
     /// 아래 여백을 늘린 뒤 맞출 스크롤 값 (값, 기다린 레이아웃 횟수).
     pending_scroll: Cell<Option<(f64, u8)>>,
+    /// 여백 접기(`fold_extras`)를 유휴 시간에 하기로 예약했다.
+    fold_scheduled: Cell<bool>,
     /// 블록 대체 표시물 캐시 (표 격자).
     blocks: RefCell<BlockCache>,
-    /// 원문 상태 표의 칸 여백 캐시 (표 원문 값 → 줄별 여백).
+    /// 이미지 썸네일 (MD-12, IMG-5): 디코딩 상태와 표시물.
+    images: Rc<ImageThumbs>,
+    /// "이미지를 찾을 수 없음" 자리 (줄 아래 여백).
+    note_tag: gtk::TextTag,
+    /// 원문 상태 표의 칸 여백 캐시 (`Table::key` → 줄별 여백). 여백은 줄 기준 바이트라 열쇠가 줄 앞 접두까지 가려야 한다
+    /// (`TableBuilder::finish`).
     raw_pads: RefCell<HashMap<u64, Rc<Vec<Pads>>>>,
     /// 높이·여백 값마다 하나씩 만드는 태그.
     height_tags: RefCell<HashMap<i32, gtk::TextTag>>,
@@ -177,16 +189,20 @@ pub struct ViewOpts {
     pub font_scale: f64,
     /// 제목을 작게, 빈 줄을 낮게 (기록 미리 보기, §4.7).
     pub compact: bool,
+    /// 편집 중인 파일의 폴더 (이미지 상대 경로 기준, IMG-5). 기록 미리 보기는 `None`.
+    pub doc_dir: Option<PathBuf>,
 }
 
 impl Preview {
     /// 버퍼에 처음 내용을 넣은 뒤, 다른 `insert-text` 처리기(behavior)보다 **먼저** 붙여야 한다.
     /// (리스트 이어쓰기가 insert-text 뒤에서 또 글을 넣을 때 줄 추적 순서가 맞도록.)
+    /// `doc_dir`: 편집 중인 파일의 폴더 (이미지 상대 경로 기준).
     pub fn attach(
         view: &LmpTextView,
         state: &Rc<EditState>,
         mode: FileMode,
         palette: &Palette,
+        doc_dir: Option<PathBuf>,
     ) -> Rc<Self> {
         Self::attach_with(
             view,
@@ -198,6 +214,7 @@ impl Preview {
                 read_only: false,
                 font_scale: 1.0,
                 compact: false,
+                doc_dir,
             },
         )
     }
@@ -230,6 +247,11 @@ impl Preview {
             buffer.tag_table().add(&t);
             t
         });
+        let note_tag = gtk::TextTag::new(Some("lmp-img-note"));
+        note_tag.set_pixels_below_lines(image_thumbs::NOTE_H);
+        buffer.tag_table().add(&note_tag);
+        let images = ImageThumbs::new(opts.doc_dir);
+        images.set_scale(view.scale_factor());
         let this = Rc::new_cyclic(|me| Self {
             view: view.clone().upcast(),
             state: state.clone(),
@@ -252,7 +274,10 @@ impl Preview {
             bottom_extra: Cell::new(0),
             base_bottom: view.bottom_margin(),
             pending_scroll: Cell::new(None),
+            fold_scheduled: Cell::new(false),
             blocks: RefCell::new(BlockCache::default()),
+            images: images.clone(),
+            note_tag,
             raw_pads: RefCell::new(HashMap::new()),
             height_tags: RefCell::new(HashMap::new()),
             pad_tags: RefCell::new(HashMap::new()),
@@ -269,6 +294,14 @@ impl Preview {
         });
         this.set_palette(palette);
         this.connect_buffer(&buffer);
+        {
+            let w = Rc::downgrade(&this);
+            images.set_on_ready(Box::new(move |path| {
+                if let Some(p) = w.upgrade() {
+                    p.refresh_image(path);
+                }
+            }));
+        }
 
         {
             let w = Rc::downgrade(&this);
@@ -313,11 +346,14 @@ impl Preview {
                 }
             });
             // 늘려 둔 여백은 화면 밖으로 나가면 접는다 (화면은 그대로).
+            // 신호 안에서 바로 접지 않는다: GtkTextView는 줄 높이를 다시 재는 도중(validate_onscreen)에도
+            // 스크롤 값을 바꾸는데, 그때 여백을 바꾸면 레이아웃 전체가 무효가 되어 GTK가
+            // `priv->onscreen_validated` 단언으로 abort한다 (실측, F2). 그래서 다음 유휴 시간에 접는다.
             if let Some(adj) = v.vadjustment() {
                 let w3 = w.clone();
                 adj.connect_value_changed(move |adj| {
                     if let Some(p) = w3.upgrade() {
-                        p.fold_extras(adj);
+                        p.schedule_fold(adj);
                     }
                 });
             }
@@ -332,6 +368,25 @@ impl Preview {
     fn set_bottom_extra(&self, v: i32) {
         self.bottom_extra.set(v.max(0));
         self.view.set_bottom_margin(self.base_bottom + v.max(0));
+    }
+
+    fn schedule_fold(&self, adj: &gtk::Adjustment) {
+        if (self.top_extra.get() == 0 && self.bottom_extra.get() == 0) || self.fold_scheduled.get()
+        {
+            return;
+        }
+        self.fold_scheduled.set(true);
+        let w = self.me.clone();
+        let adj = adj.downgrade();
+        glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
+            if let Some(p) = w.upgrade() {
+                p.fold_scheduled.set(false);
+                if let Some(adj) = adj.upgrade() {
+                    p.fold_extras(&adj);
+                }
+            }
+            glib::ControlFlow::Break
+        });
     }
 
     /// 위 여백: 그만큼 아래로 스크롤해 있으면 여백을 없애고 스크롤을 같은 만큼 줄인다.
@@ -399,7 +454,13 @@ impl Preview {
         let max = (adj.upper() - adj.page_size()).max(0.0);
         let mut bottom = self.bottom_extra.get();
         if want > max + 0.5 {
-            bottom += (want - max).ceil() as i32;
+            // 스크롤 범위(upper)는 max(화면 높이, 내용 높이 + 위·아래 여백)이다. 문서가 화면보다 짧으면
+            // upper가 화면 높이에 붙어 있어 모자란 만큼만 더해서는 늘지 않는다 (글꼴 구성에 따라 원문 줄이
+            // 격자 행보다 몇 px 높아 아래로 밀릴 때 실제로 그랬다, F2). 그래서 내용 높이에서 바로 계산한다:
+            // upper가 want + 화면 높이가 되게 하는 아래 여백.
+            let (ey, eh) = v.line_yrange(&v.buffer().end_iter());
+            let content = (ey + eh + self.base_top + top + self.base_bottom) as f64;
+            bottom = bottom.max((want + adj.page_size() - content).ceil() as i32);
         }
         crate::logging::log(&format!(
             "커서 줄 위치 고정: 줄 {line} {delta}px (스크롤 {:.0} → {want:.0}, 위 여백 +{top}, 아래 여백 +{bottom})",
@@ -744,7 +805,7 @@ impl Preview {
 
     /// 순수 모듈 결과에 GTK 계층이 재는 값(블록 높이, 원문 표 칸 여백)을 더한다.
     fn compute(&self, inner: &Inner, line: usize, raw: bool) -> Painted {
-        let r = inner.analysis.resolve(line, raw);
+        let mut r = inner.analysis.resolve(line, raw);
         let mut block_h = 0;
         for d in &r.decos {
             if let Deco::Block { unit, .. } = d
@@ -753,12 +814,86 @@ impl Preview {
                 block_h = b.height();
             }
         }
+        // 이미지 줄 (IMG-5): 썸네일이 아직 없으면(디코딩 중·찾을 수 없음) 원문 링크로 보인다.
+        let mut note = false;
+        if let Some(path) = self.image_path(&inner.analysis, line) {
+            note = matches!(self.images.status(&path), image_thumbs::Status::Missing);
+            if !raw && block_h == 0 {
+                r = inner.analysis.resolve(line, true);
+                r.raw = false;
+            }
+        }
         let pads = if raw {
             self.raw_table_pads(&inner.analysis, line)
         } else {
             Vec::new()
         };
-        Painted { r, block_h, pads }
+        Painted {
+            r,
+            block_h,
+            pads,
+            note,
+        }
+    }
+
+    /// 이미지 줄이면 읽을 파일 경로.
+    fn image_path(&self, analysis: &Analysis, line: usize) -> Option<PathBuf> {
+        let unit = analysis.unit_of(line)?;
+        if unit.kind != UnitKind::Image {
+            return None;
+        }
+        self.images.path_of(&analysis.image(unit)?.url)
+    }
+
+    /// 썸네일 디코딩이 끝났다: 그 이미지를 쓰는 줄만 다시 칠한다 (IMG-5).
+    fn refresh_image(&self, path: &Path) {
+        let Ok(mut inner) = self.inner.try_borrow_mut() else {
+            // 칠하는 중이면 잠시 뒤에.
+            let w = self.me.clone();
+            let path = path.to_path_buf();
+            glib::idle_add_local_once(move || {
+                if let Some(p) = w.upgrade() {
+                    p.refresh_image(&path);
+                }
+            });
+            return;
+        };
+        if inner.text_dirty {
+            // 곧 render가 다시 칠한다 (applied를 비워 바뀐 상태를 반영하게).
+            return;
+        }
+        let lines: Vec<usize> = inner
+            .analysis
+            .units
+            .iter()
+            .filter(|u| u.kind == UnitKind::Image)
+            .filter(|u| {
+                inner
+                    .analysis
+                    .image(u)
+                    .and_then(|i| self.images.path_of(&i.url))
+                    .is_some_and(|p| p == path)
+            })
+            .map(|u| u.lines.start)
+            .collect();
+        let buffer = self.view.buffer();
+        let raw = inner.raw.clone();
+        let mut painted = 0;
+        for l in lines {
+            if l < inner.applied.len() {
+                inner.applied[l] = None;
+                painted += self.paint_line(&buffer, &mut inner, l, &raw) as usize;
+            }
+        }
+        drop(inner);
+        if painted > 0 {
+            self.view.queue_draw();
+            self.log_tags(&buffer);
+        }
+        crate::logging::log(&format!(
+            "썸네일 반영: {} (다시 칠한 줄 {painted})",
+            path.display()
+        ));
     }
 
     fn font_base(&self) -> Rc<FontBase> {
@@ -788,6 +923,14 @@ impl Preview {
         let w = self.view.width();
         let avail = (w > 0).then(|| w - left_margin(r, self.margin) - self.margin);
         let base = self.font_base();
+        if unit.kind == UnitKind::Image {
+            return self.images.block(
+                analysis.image(unit)?,
+                &self.view.pango_context(),
+                &base,
+                avail,
+            );
+        }
         let accent = self.colors.borrow().accent;
         self.blocks.borrow_mut().get(
             analysis,
@@ -949,6 +1092,9 @@ impl Preview {
             };
             buffer.apply_tag(tag, &at(s.start), &at(s.end));
         }
+        if p.note {
+            buffer.apply_tag(&self.note_tag, &start, &end);
+        }
         if p.block_h > 0 {
             let tag = self.pool_tag(&self.height_tags, p.block_h, "lmp-blockh", |t, v| {
                 t.set_pixels_above_lines(v);
@@ -986,12 +1132,14 @@ impl Preview {
         *self.colors.borrow_mut() = Colors::new(p);
         // 표 격자의 링크 색은 레이아웃에 들어 있다: 다시 만든다.
         self.blocks.borrow_mut().clear();
+        self.images.clear_blocks();
         let fg = |s: Style, c: &str| {
             if let Some(t) = self.tags.get(&s) {
                 t.set_foreground_rgba(Some(&rgba(c)));
             }
         };
         fg(Style::Syntax, p.syntax);
+        fg(Style::LinkPath, p.link_path);
         fg(Style::Muted, p.muted);
         fg(Style::CodeFence, p.syntax);
         fg(Style::Link, p.accent);
@@ -1022,9 +1170,20 @@ impl Preview {
             // 너비가 바뀌면 블록(넓은 표의 줄바꿈) 크기가 달라질 수 있다: 다시 훑는다.
             self.last_width.set(view.width());
             // 처음 너비를 알게 됐을 때도 (창을 띄우기 전에는 너비 제한 없이 쟀다).
-            if self.blocks.borrow().len() > 0 {
+            if self.blocks.borrow().len() > 0 || self.images.has_blocks() {
                 self.resweep();
             }
+        }
+        if !self.images.started() {
+            // 첫 프레임을 그린 뒤 썸네일 디코딩을 시작한다 (NFR-2).
+            let w = self.me.clone();
+            glib::idle_add_local_full(glib::Priority::LOW, move || {
+                if let Some(p) = w.upgrade() {
+                    p.images.set_scale(p.view.scale_factor());
+                    p.images.start();
+                }
+                glib::ControlFlow::Break
+            });
         }
         let bg_x = self.margin as f32 - BG_OUTSET;
         let bg_w = (width - 2.0 * bg_x).max(0.0);
@@ -1033,6 +1192,7 @@ impl Preview {
 
         // 보이는 줄을 훑으며 코드 블록 배경 구간과 장식을 모은다.
         let mut decos: Vec<(gtk::TextIter, i32, i32, Deco)> = Vec::new();
+        let mut notes: Vec<(f32, f32)> = Vec::new();
         let mut code_runs: Vec<(i32, i32)> = Vec::new();
         let mut run: Option<(i32, i32)> = None;
         let (mut it, _) = view.line_at_y(vis.y());
@@ -1044,6 +1204,14 @@ impl Preview {
             }
             let mut code = false;
             if let Some(Some(p)) = inner.applied.get(line) {
+                if let Some(path) = self.image_path(&inner.analysis, line) {
+                    // 보이는 이미지를 먼저 디코딩한다.
+                    self.images.promote(&path);
+                    if p.note {
+                        let x = view.iter_location(&it).x() as f32;
+                        notes.push((x, (y + h - image_thumbs::NOTE_H) as f32));
+                    }
+                }
                 for d in &p.r.decos {
                     match d {
                         Deco::CodeBg => code = true,
@@ -1091,6 +1259,14 @@ impl Preview {
                     let h = (y1 + h1 - y0) as f32;
                     fill_rounded(snap, bg_x, y0 as f32, bg_w, h, 4.0, &c.raw_bg);
                 }
+            }
+        }
+
+        if !notes.is_empty() {
+            let base = self.font_base();
+            let ctx = view.pango_context();
+            for (x, y) in notes {
+                image_thumbs::draw_missing(snap, &ctx, &base, x, y, &c.muted);
             }
         }
 
@@ -1617,6 +1793,7 @@ fn create_tags(
         t.set_scale(CODE_SCALE);
     });
     add(Style::Syntax, &|_| {});
+    add(Style::LinkPath, &|_| {});
     add(Style::Conceal, &|t| {
         t.set_foreground_rgba(Some(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.001)));
     });
