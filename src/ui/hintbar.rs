@@ -38,6 +38,8 @@ pub struct HintBar {
     flash_warn: gtk::DrawingArea,
     flash_label: gtk::Label,
     flash_undo: gtk::Box,
+    /// 잠깐 알림의 동작 버튼 (FILE-4 "경로만 넣기"). 누르면 할 일은 부르는 쪽이 붙인다.
+    pub flash_action: gtk::Button,
     flash: RefCell<Option<Flash>>,
     flash_gen: Cell<u32>,
     /// 저장 알림([`FlashKind::Done`])이 보이는지가 바뀔 수 있을 때 부른다 (상단 바 이미지 버튼 강조, 시안 ImagePaste).
@@ -64,6 +66,8 @@ struct Flash {
     message: String,
     /// `Ctrl+Z 되돌리기` 칩을 보이는가.
     undo: bool,
+    /// 동작 버튼 글자 (없으면 숨김).
+    action: Option<String>,
 }
 
 fn kbd(text: &str) -> gtk::Label {
@@ -207,6 +211,13 @@ impl HintBar {
         flash_undo.append(&kbd("Ctrl+Z"));
         flash_undo.append(&gtk::Label::new(Some("되돌리기")));
         flash_box.append(&flash_undo);
+        let flash_action = gtk::Button::with_label("");
+        flash_action.add_css_class("lmp-flash-btn");
+        flash_action.set_valign(gtk::Align::Center);
+        flash_action.set_focus_on_click(false);
+        flash_action.set_can_focus(false);
+        flash_action.set_visible(false);
+        flash_box.append(&flash_action);
         flash_box.set_visible(false);
         root.append(&flash_box);
 
@@ -233,6 +244,7 @@ impl HintBar {
             flash_warn,
             flash_label,
             flash_undo,
+            flash_action,
             flash: RefCell::new(None),
             flash_gen: Cell::new(0),
             done_watch: RefCell::new(None),
@@ -301,11 +313,23 @@ impl HintBar {
 
     /// 잠깐 알림을 보인다. 돌려주는 값을 [`Self::end_flash`]에 넘기면 (그사이 새 알림이 없을 때만) 거둔다.
     pub fn flash(&self, kind: FlashKind, message: &str, undo: bool) -> u32 {
+        self.flash_with_action(kind, message, undo, None)
+    }
+
+    /// 동작 버튼이 있는 잠깐 알림 (FILE-4 [경로만 넣기]). 버튼 처리는 [`Self::flash_action`]에 붙인다.
+    pub fn flash_with_action(
+        &self,
+        kind: FlashKind,
+        message: &str,
+        undo: bool,
+        action: Option<&str>,
+    ) -> u32 {
         crate::logging::log(&format!("안내 줄 알림: {message}"));
         *self.flash.borrow_mut() = Some(Flash {
             kind,
             message: message.to_string(),
             undo,
+            action: action.map(str::to_string),
         });
         let g = self.flash_gen.get().wrapping_add(1);
         self.flash_gen.set(g);
@@ -396,6 +420,13 @@ impl HintBar {
                     // 패널이 열린 동안 Ctrl+Z는 검색 칸으로 가므로 되돌리기 칩을 보이지 않는다.
                     self.flash_undo
                         .set_visible(f.undo && self.panel.borrow().is_none());
+                    match &f.action {
+                        Some(a) => {
+                            self.flash_action.set_label(a);
+                            self.flash_action.set_visible(true);
+                        }
+                        None => self.flash_action.set_visible(false),
+                    }
                 }
             }
             _ => {}

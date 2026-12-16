@@ -10,6 +10,7 @@ pub mod document;
 pub mod draft;
 pub mod editing;
 pub mod fallback;
+pub mod files;
 pub mod history;
 pub mod history_index;
 pub mod images;

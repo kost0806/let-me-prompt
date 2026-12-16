@@ -24,6 +24,8 @@ pub enum Icon {
     App,
     /// 이미지 넣기, 14px.
     Image,
+    /// 파일 넣기 (접힌 귀퉁이 문서 + 글줄), 14px (FILE-1). 시안에 없어 이미지 아이콘과 같은 선 굵기로 그림.
+    File,
     /// 기록 (시계), 14px.
     History,
     /// 설정 (슬라이더), 14px.
@@ -91,6 +93,7 @@ fn draw(icon: Icon, fg: &gdk::RGBA, cr: &cairo::Context) {
     let _ = match icon {
         Icon::App => draw_app(cr),
         Icon::Image => draw_image(cr),
+        Icon::File => draw_file(cr),
         Icon::History => draw_history(cr),
         Icon::Settings => draw_settings(cr),
         Icon::Close => draw_close(cr),
@@ -157,6 +160,34 @@ fn draw_image(cr: &cairo::Context) -> Result<(), cairo::Error> {
     cr.stroke()?;
     cr.arc(9.3, 5.3, 0.9, 0.0, 2.0 * PI);
     cr.fill()
+}
+
+fn draw_file(cr: &cairo::Context) -> Result<(), cairo::Error> {
+    // M3.8 1.5h4.9l3 3v7.3a1.2 1.2 0 0 1-1.2 1.2H3.8a1.2 1.2 0 0 1-1.2-1.2V2.7a1.2 1.2 0 0 1 1.2-1.2z, 귀퉁이 M8.5 1.7v2.9h2.9
+    cr.set_line_width(1.4);
+    cr.new_path();
+    cr.move_to(3.8, 1.5);
+    cr.line_to(8.7, 1.5);
+    cr.line_to(11.7, 4.5);
+    cr.line_to(11.7, 11.8);
+    cr.arc(10.5, 11.8, 1.2, 0.0, PI / 2.0);
+    cr.line_to(3.8, 13.0);
+    cr.arc(3.8, 11.8, 1.2, PI / 2.0, PI);
+    cr.line_to(2.6, 2.7);
+    cr.arc(3.8, 2.7, 1.2, PI, 1.5 * PI);
+    cr.close_path();
+    cr.stroke()?;
+    cr.set_line_width(1.2);
+    cr.move_to(8.5, 1.8);
+    cr.line_to(8.5, 4.7);
+    cr.line_to(11.4, 4.7);
+    cr.stroke()?;
+    cr.set_line_width(1.3);
+    cr.move_to(4.8, 7.6);
+    cr.line_to(9.5, 7.6);
+    cr.move_to(4.8, 10.2);
+    cr.line_to(8.2, 10.2);
+    cr.stroke()
 }
 
 fn draw_history(cr: &cairo::Context) -> Result<(), cairo::Error> {
