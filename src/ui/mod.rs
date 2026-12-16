@@ -80,6 +80,7 @@ pub fn run(
         cfg.font_size,
     ));
     crate::logging::log(&format!("글꼴: {:?}", theme::fonts()));
+    crate::syntax::set_enabled(cfg.syntax_highlight); // SYN-3
 
     // HIST-2: 이미지 폴더 아래를 가리키는 이미지 링크만 메타데이터에 남긴다.
     let history = paths::history_dir(&paths::real_env).map(|d| {

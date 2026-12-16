@@ -116,6 +116,14 @@ pub struct Palette {
     pub primary_bg: &'static str,
     pub primary_border: &'static str,
     pub primary_fg: &'static str,
+    // 코드 블록 문법 강조 (SYN-3): 채도 낮은 6색. 본문 배경·코드 배경·원문 줄 배경 위에서 대비 4.5:1 이상 (테스트 `syntax_contrast`).
+    pub syn_keyword: &'static str,
+    pub syn_string: &'static str,
+    pub syn_comment: &'static str,
+    /// 숫자·상수, diff의 뺀 줄.
+    pub syn_number: &'static str,
+    pub syn_type: &'static str,
+    pub syn_func: &'static str,
 }
 
 pub const LIGHT: Palette = Palette {
@@ -187,6 +195,12 @@ pub const LIGHT: Palette = Palette {
     primary_bg: "#1c71d8",
     primary_border: "#1a5fb4",
     primary_fg: "#ffffff",
+    syn_keyword: "#8b3a7e",
+    syn_string: "#2f7034",
+    syn_comment: "#62626b",
+    syn_number: "#a1461a",
+    syn_type: "#1f6b80",
+    syn_func: "#2d5bb0",
 };
 
 /// 다크 값. 시안(Dark.dc.html)에 없는 오류 상태 색은 여기서 정했다 (§4.7 "구현 단계에서 정함").
@@ -261,6 +275,12 @@ pub const DARK: Palette = Palette {
     primary_bg: "#1c71d8",
     primary_border: "#3584e4",
     primary_fg: "#ffffff",
+    syn_keyword: "#dd9fd3",
+    syn_string: "#9ccc8c",
+    syn_comment: "#b0b0b9",
+    syn_number: "#ecae86",
+    syn_type: "#82c6d4",
+    syn_func: "#9cbcf0",
 };
 
 pub fn palette(s: Scheme) -> &'static Palette {
@@ -1105,6 +1125,76 @@ mod tests {
         assert!(c.contains("min-height: 33px; /* + 아래 테두리 1px = 34px"));
         let d = css(&DARK);
         assert!(d.contains("#1e1e22"));
+    }
+
+    /// `#rrggbb` 또는 `rgba(r,g,b,a)` → (r, g, b, a).
+    fn parse_color(c: &str) -> (f64, f64, f64, f64) {
+        if let Some(h) = c.strip_prefix('#') {
+            let v = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).unwrap() as f64;
+            return (v(0), v(2), v(4), 1.0);
+        }
+        let inner = c.trim_start_matches("rgba(").trim_end_matches(')');
+        let p: Vec<f64> = inner
+            .split(',')
+            .map(|x| x.trim().parse().unwrap())
+            .collect();
+        (p[0], p[1], p[2], p[3])
+    }
+
+    fn over(bg: (f64, f64, f64), fg: (f64, f64, f64, f64)) -> (f64, f64, f64) {
+        let a = fg.3;
+        (
+            bg.0 * (1.0 - a) + fg.0 * a,
+            bg.1 * (1.0 - a) + fg.1 * a,
+            bg.2 * (1.0 - a) + fg.2 * a,
+        )
+    }
+
+    /// WCAG 2 대비.
+    fn contrast(a: (f64, f64, f64), b: (f64, f64, f64)) -> f64 {
+        let lum = |c: (f64, f64, f64)| {
+            let l = |v: f64| {
+                let v = v / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * l(c.0) + 0.7152 * l(c.1) + 0.0722 * l(c.2)
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn syntax_contrast() {
+        // SYN-3: 강조 색은 본문 배경, 코드 블록 배경, 코드 배경 위 원문 줄 배경(커서가 블록 안) 모두에서 4.5:1 이상.
+        for p in [&LIGHT, &DARK] {
+            let rgb = |c: &str| {
+                let (r, g, b, _) = parse_color(c);
+                (r, g, b)
+            };
+            let code = rgb(p.code_bg);
+            let bgs = [
+                rgb(p.editor_bg),
+                code,
+                over(code, parse_color(p.raw_line_bg)),
+            ];
+            for c in [
+                p.syn_keyword,
+                p.syn_string,
+                p.syn_comment,
+                p.syn_number,
+                p.syn_type,
+                p.syn_func,
+            ] {
+                for bg in bgs {
+                    let r = contrast(rgb(c), bg);
+                    assert!(r >= 4.5, "{c} / {bg:?}: {r:.2}");
+                }
+            }
+        }
     }
 
     #[test]

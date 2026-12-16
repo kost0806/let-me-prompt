@@ -147,6 +147,10 @@ lmp --help                   # 도움말
 | `Ctrl+V` | 클립보드의 이미지를 PNG로 저장하고 그 경로를 마크다운 링크로 넣기 |
 | `Tab` | 들여쓰기 |
 
+코드 블록은 펜스 언어(` ```rust `, ` ```py `, ` ```sh ` 등: Rust, Python, JavaScript·TypeScript, JSON, TOML, YAML, 셸, Go,
+C·C++, Java, SQL, HTML·CSS, diff)에 따라 키워드·문자열·주석·숫자·타입·함수 이름을 색으로 구분합니다
+(설정 창 일반 › 모양, 또는 `[appearance] syntax_highlight = false`로 끔).
+
 저장·닫기·기록 단축키는 설정 창에서 바꿀 수 있습니다. 편집 중에는 터미널에 아무것도 출력하지 않습니다
 (에이전트 화면이 깨지지 않게). 디버그 로그가 필요하면 `LMP_LOG=/tmp/lmp.log`를 지정하세요.
 

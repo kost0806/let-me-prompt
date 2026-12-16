@@ -849,7 +849,9 @@ EOF
   grep -q '테마 적용: Dark' "$T/slog" || { echo "  설정 창에 다크가 바로 적용되지 않음"; return 1; }
   sclick 540 276                       # 글자 크기 +
   cfg_has 'font_size = 15  # 글자' || return 1
-  sclick 531 424                       # 마지막 크기 기억 끄기
+  sclick 531 327                       # 코드 블록 문법 강조 끄기 (SYN-3)
+  cfg_has 'syntax_highlight = false' || return 1
+  sclick 531 475                       # 마지막 크기 기억 끄기
   cfg_has 'remember_size = false' || return 1
   sclick 302 27                        # 편집 페이지
   shot settings_edit
@@ -2576,6 +2578,123 @@ t_image_cleanup_drafts() {   # D33 (L1): 이미지 정리는 복구 초안·방�
   key ctrl+Return; wait_exit; expect_rc 0
 }
 
+# --- M4-A 코드 블록 문법 강조 (MD-11, SYN-1~4) ---
+# 찍은 화면의 띠(창 기준 y0..y1, x0..x1)에서 색 #rrggbb에 가까운(거리 < 32) 픽셀 수. 글자 획 가운데는 그 색 그대로다.
+color_px() {   # color_px <png> <y0> <y1> <#rrggbb> [x0 x1]
+  python3 - "$@" <<'PY'
+import sys
+from PIL import Image
+f, y0, y1, h = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+im = Image.open(f).convert("RGB"); W, H = im.size
+x0 = int(sys.argv[5]) if len(sys.argv) > 5 else 0
+x1 = int(sys.argv[6]) if len(sys.argv) > 6 else W
+t = tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
+n = 0
+for y in range(max(0, y0), min(H, y1)):
+    for x in range(max(0, x0), min(W, x1)):
+        p = im.getpixel((x, y))
+        if sum((a - b) ** 2 for a, b in zip(p, t)) < 32 ** 2:
+            n += 1
+print(n)
+PY
+}
+SYN_KW_LIGHT='#8b3a7e'   # theme::LIGHT.syn_keyword
+SYN_KW_DARK='#dd9fd3'    # theme::DARK.syn_keyword
+SYN_TEXT_LIGHT='#24242a' # 본문 글자색
+
+# 줄 $1 띠의 색 $2 픽셀 수 (지금 화면, LMP_LOG_LINE_Y에 그 줄이 있어야 함).
+line_color_px() {
+  local y; y=$(line_y "$1")
+  import -window "$WID" "$T/s.png" 2>/dev/null
+  color_px "$T/s.png" $(( WIN_Y0 + y )) $(( WIN_Y0 + y + 17 )) "$2" 20 590
+}
+
+t_syntax_highlight() {   # SYN-1: 펜스 언어로 키워드를 칠하고, 커서가 블록 안이어도·블록 안을 고쳐도 강조가 남는다
+  new_case syntax_highlight
+  printf '```rust\nfn main() { let x = 1; } // 주석\n```\n\n끝\n' >"$T/p.md"
+  export LMP_LOG_LINE_Y=1 LMP_LOG_TAGS=1
+  start --theme light "$T/p.md" || return 1
+  key ctrl+End; sleep 0.3
+  local n; n=$(line_color_px 1 "$SYN_KW_LIGHT")
+  [[ -n "${SHOT_DIR:-}" ]] && cp "$T/s.png" "$SHOT_DIR/syntax_light.png"
+  (( n >= 8 )) || { echo "  키워드 색 픽셀 $n개 (강조 안 됨)"; return 1; }
+  local t; t=$(tags_at 1:0)
+  [[ "$t" == *'lmp-Syn(Keyword)'* ]] || { echo "  fn에 키워드 태그 없음: $t"; return 1; }
+  # 블록 안을 누르면 블록 전체가 원문 (MD-R2) — 강조는 그대로.
+  click_at 200 $(( WIN_Y0 + $(line_y 1) + 8 ))
+  sleep 0.3
+  n=$(line_color_px 1 "$SYN_KW_LIGHT")
+  (( n >= 8 )) || { echo "  커서가 블록 안일 때 강조가 사라짐 ($n)"; return 1; }
+  # 블록 안에서 고치기: 줄 앞에 `pub `을 치면 그 낱말도 키워드 색.
+  key Home; typ 'pub '; sleep 0.3
+  t=$(tags_at 1:0)
+  [[ "$t" == *'lmp-Syn(Keyword)'* ]] || { echo "  고친 뒤 pub에 키워드 태그 없음: $t"; return 1; }
+  local n2; n2=$(line_color_px 1 "$SYN_KW_LIGHT")
+  (( n2 > n )) || { echo "  고친 뒤 키워드 색이 늘지 않음 ($n → $n2)"; return 1; }
+  ! grep -aq '줄 안 위치 보정' "$T/log" || { echo "  위치 보정 로그"; grep -a '줄 안 위치 보정' "$T/log" | head -3; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '```rust\npub fn main() { let x = 1; } // 주석\n```\n\n끝\n'
+}
+
+t_syntax_off() {   # SYN-3: `[appearance] syntax_highlight = false`면 코드는 기본 색
+  new_case syntax_off
+  write_config <<'EOF'
+[appearance]
+syntax_highlight = false
+EOF
+  printf '```rust\nfn main() { let x = 1; } // 주석\n```\n\n끝\n' >"$T/p.md"
+  export LMP_LOG_LINE_Y=1 LMP_LOG_TAGS=1
+  start --theme light "$T/p.md" || return 1
+  key ctrl+End; sleep 0.3
+  local n t; n=$(line_color_px 1 "$SYN_KW_LIGHT"); t=$(line_color_px 1 "$SYN_TEXT_LIGHT")
+  (( n == 0 && t >= 20 )) || { echo "  끔인데 키워드 색 $n개 / 본문 색 $t개"; return 1; }
+  ! grep -aq 'lmp-Syn' "$T/log" || { echo "  끔인데 강조 태그가 있음"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0
+}
+
+t_syntax_fence_lang() {   # SYN-1: 펜스 언어를 바꾸면 블록을 다시 칠한다 (모르는 언어 → 색 없음, 다크 테마 색)
+  new_case syntax_fence_lang
+  printf '```text\ndef f(): return None\n```\n\n끝\n' >"$T/p.md"
+  export LMP_LOG_LINE_Y=1 LMP_LOG_TAGS=1
+  start --theme dark "$T/p.md" || return 1
+  key ctrl+End; sleep 0.3
+  local n; n=$(line_color_px 1 "$SYN_KW_DARK")
+  (( n == 0 )) || { echo "  모르는 언어인데 키워드 색 $n개"; return 1; }
+  key ctrl+Home End BackSpace BackSpace BackSpace BackSpace
+  typ 'py'; key ctrl+End; sleep 0.4
+  n=$(line_color_px 1 "$SYN_KW_DARK")
+  [[ -n "${SHOT_DIR:-}" ]] && cp "$T/s.png" "$SHOT_DIR/syntax_dark.png"
+  (( n >= 8 )) || { echo "  py로 바꿨는데 키워드 색 $n개"; return 1; }
+  # 다시 모르는 언어로: 색이 빠진다.
+  key ctrl+Home End BackSpace BackSpace; typ 'nope'; key ctrl+End; sleep 0.4
+  n=$(line_color_px 1 "$SYN_KW_DARK")
+  (( n == 0 )) || { echo "  nope로 바꿨는데 키워드 색 $n개"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '```nope\ndef f(): return None\n```\n\n끝\n'
+}
+
+t_syntax_long_block() {   # SYN-4: 긴 블록은 보이는 곳만 먼저 칠하고 나머지는 유휴 시간에 — 결과는 같아야 한다
+  new_case syntax_long_block
+  long_doc() { echo '```c'; local i; for i in $(seq 300); do printf 'int v%d = %d; // 줄 %d\n' "$i" "$i" "$i"; done; echo '```'; }
+  long_doc >"$T/p.md"
+  export LMP_LOG_TAGS=1
+  start "$T/p.md" || return 1
+  sleep 0.5
+  # 첫 칠하기에서 미룬 화면 밖 줄도 창이 뜬 뒤 칠해진다.
+  local t; t=$(tags_at 300:0)
+  [[ "$t" == *'lmp-Syn(Type)'* ]] || { echo "  끝 줄(int)이 칠해지지 않음: $t"; return 1; }
+  # 블록 맨 위에서 블록 주석을 열면 아래 끝까지 주석 (화면 밖은 유휴 시간에), 지우면 돌아온다.
+  key ctrl+Home Down Home; typ '/*'; sleep 0.6
+  t=$(tags_at 300:0)
+  [[ "$t" == *'lmp-Syn(Comment)'* && "$t" != *'lmp-Syn(Type)'* ]] || { echo "  주석을 열었는데 끝 줄이 주석이 아님: $t"; return 1; }
+  key BackSpace BackSpace; sleep 0.6
+  t=$(tags_at 300:0)
+  [[ "$t" == *'lmp-Syn(Type)'* ]] || { echo "  주석을 지웠는데 끝 줄이 돌아오지 않음: $t"; return 1; }
+  ! grep -aq '줄 안 위치 보정' "$T/log" || { echo "  위치 보정 로그"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && cmp -s "$T/p.md" <(long_doc) || { echo "  내용 다름"; return 1; }
+}
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
@@ -2597,7 +2716,8 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   image_cleanup image_button_dialog image_drop
   table_indent_first_line table_twin_prefix table_quoted lone_cr_paste
   hist_search_preedit_enter hist_paste_in_panel
-  image_close_wait image_panel_defer image_doc_replaced image_cleanup_drafts)
+  image_close_wait image_panel_defer image_doc_replaced image_cleanup_drafts
+  syntax_highlight syntax_off syntax_fence_lang syntax_long_block)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")

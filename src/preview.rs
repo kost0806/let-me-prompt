@@ -18,7 +18,9 @@ use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 
+use crate::lang::Lang;
 use crate::markdown::{FileMode, parser_options};
+use crate::syntax::{LineTokens, Tok};
 use crate::table::{Table, TableBuilder};
 
 /// 버퍼 줄 하나. `start..end`가 내용, `end..next`가 줄 끝 문자(없을 수 있음).
@@ -153,6 +155,9 @@ pub enum Style {
     RawMarker,
     /// git 메시지 주석 줄 (INT-11).
     Comment,
+    /// 코드 블록 문법 강조 (MD-11, SYN-1). 분석([`Analysis::resolve`])은 만들지 않고, GTK 계층이
+    /// [`Analysis::code_line`]·[`Analysis::syntax_spans`]로 토큰을 더한다 (블록별 캐시).
+    Syn(Tok),
 }
 
 /// 줄 위에 따로 그리는 것 (TextView `snapshot_layer`).
@@ -262,7 +267,27 @@ struct LineInfo {
     quote: u8,
     comment: bool,
     unit: Option<u32>,
+    /// 강조할 코드 블록 안 내용 줄이면 (블록 번호, 줄 안 내용 시작 바이트) (SYN-1).
+    code: Option<(u32, u32)>,
     marks: Vec<(u32, u32, Mark)>,
+}
+
+/// 문법 강조할 코드 블록 (MD-11, SYN-1): 펜스 언어를 아는 블록만.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeBlock {
+    pub lang: Lang,
+    /// 내용 줄 (펜스 줄 제외).
+    pub lines: Range<usize>,
+    /// 언어 + 내용 줄 글자의 해시. 토큰 캐시 열쇠 (줄 번호·줄 앞 접두는 넣지 않음: 토큰은 내용 시작 기준).
+    pub key: u64,
+}
+
+/// 분석 중인 코드 블록: 줄마다 내용이 시작하는 줄 안 바이트 (인용 `> `·목록 들여쓰기 뒤).
+struct CodeOpen {
+    lang: Option<Lang>,
+    fenced: bool,
+    lines: Range<usize>,
+    starts: Vec<u32>,
 }
 
 /// 문서 분석 결과.
@@ -273,6 +298,8 @@ pub struct Analysis {
     pub units: Vec<Unit>,
     tables: Vec<Table>,
     images: Vec<ImageRef>,
+    /// 문법 강조할 코드 블록 (SYN-1).
+    pub code: Vec<CodeBlock>,
 }
 
 enum FrameKind {
@@ -303,6 +330,8 @@ struct Builder<'a> {
     units: Vec<Unit>,
     tables: Vec<Table>,
     images: Vec<ImageRef>,
+    code: Vec<CodeBlock>,
+    code_open: Option<CodeOpen>,
 }
 
 impl Builder<'_> {
@@ -379,6 +408,62 @@ impl Builder<'_> {
         }
     }
 
+    /// 코드 블록 안 글자 조각: 줄마다 내용 시작(가장 앞 조각)을 기억한다 (SYN-1).
+    fn code_text(&mut self, r: &Range<usize>) {
+        let Some(c) = self.code_open.as_ref() else {
+            return;
+        };
+        if r.start >= r.end {
+            return;
+        }
+        let first = c.lines.start;
+        let ls = self.lines_of(r);
+        for li in ls {
+            let l = self.lines[li];
+            let st = (r.start.max(l.start) - l.start).min(l.end - l.start) as u32;
+            if let Some(c) = self.code_open.as_mut()
+                && let Some(slot) = c.starts.get_mut(li.wrapping_sub(first))
+            {
+                *slot = (*slot).min(st);
+            }
+        }
+    }
+
+    /// 코드 블록 끝: 언어를 알면 강조 블록으로 (내용 줄 = 펜스 줄을 뺀 줄).
+    fn code_end(&mut self) {
+        let Some(c) = self.code_open.take() else {
+            return;
+        };
+        let Some(lang) = c.lang else { return };
+        if !c.fenced {
+            return;
+        }
+        let mut lines = c.lines.start + 1..c.lines.end;
+        if lines.end > lines.start && self.info[lines.end - 1].block == Some(LineBlock::CodeFence) {
+            lines.end -= 1;
+        }
+        if lines.is_empty() {
+            return;
+        }
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        lang.hash(&mut h);
+        let id = self.code.len() as u32;
+        for li in lines.clone() {
+            let l = self.lines[li];
+            let len = (l.end - l.start) as u32;
+            // 조각이 없는 줄(빈 줄, 접두만 있는 줄)은 내용 없음.
+            let st = c.starts[li - c.lines.start].min(len);
+            self.info[li].code = Some((id, st));
+            self.text[l.start + st as usize..l.end].hash(&mut h);
+        }
+        self.code.push(CodeBlock {
+            lang,
+            lines,
+            key: h.finish(),
+        });
+    }
+
     /// 이미지 하나만 있는 줄의 기호: [`Self::syntax_gaps`]와 같되 마지막 틈 `](경로)`의 경로를 따로 칠한다.
     fn image_syntax(&mut self, r: &Range<usize>, children: &[Range<usize>]) {
         let tail = children.last().map_or(r.start, |c| c.end.max(r.start));
@@ -411,6 +496,8 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
         units: Vec::new(),
         tables: Vec::new(),
         images: Vec::new(),
+        code: Vec::new(),
+        code_open: None,
     };
 
     // INT-11: git 메시지의 `#` 줄은 주석. 같은 길이의 공백으로 바꾼 사본을 파싱해 위치를 유지한다.
@@ -454,6 +541,9 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
         if let (Event::Text(t) | Event::Code(t), Some((_, alt))) = (&ev, image_open.last_mut()) {
             alt.push_str(t);
         }
+        if let Event::Text(_) = ev {
+            b.code_text(&r);
+        }
         match ev {
             Event::Start(tag) => {
                 if let Some(p) = stack.last_mut() {
@@ -491,6 +581,18 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
                     }
                     Tag::CodeBlock(ref k) => {
                         let lines = b.lines_of(&r);
+                        let (lang, fenced) = match k {
+                            CodeBlockKind::Fenced(info) => {
+                                (crate::lang::from_fence_info(info), true)
+                            }
+                            CodeBlockKind::Indented => (None, false),
+                        };
+                        b.code_open = Some(CodeOpen {
+                            lang,
+                            fenced,
+                            starts: vec![u32::MAX; lines.len()],
+                            lines: lines.clone(),
+                        });
                         if let CodeBlockKind::Fenced(_) = k {
                             b.set_block(lines.clone(), LineBlock::CodeBlock);
                             b.info[lines.start].block = Some(LineBlock::CodeFence);
@@ -517,6 +619,9 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
                 });
             }
             Event::End(end) => {
+                if let TagEnd::CodeBlock = end {
+                    b.code_end();
+                }
                 let Some(f) = stack.pop() else { continue };
                 match (f.kind, end) {
                     (FrameKind::Inline(m), _) => {
@@ -750,6 +855,7 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
         units: b.units,
         tables: b.tables,
         images: b.images,
+        code: b.code,
     }
 }
 
@@ -790,6 +896,46 @@ impl Analysis {
     pub fn block_unit_of(&self, line: usize) -> Option<u32> {
         let id = self.info.get(line)?.unit?;
         self.units[id as usize].block.map(|_| id)
+    }
+
+    /// 강조할 코드 블록의 내용 줄이면 (블록, 블록 안 몇째 줄, 줄 안 내용 시작 바이트) (SYN-1).
+    pub fn code_line(&self, line: usize) -> Option<(&CodeBlock, usize, u32)> {
+        let (id, st) = self.info.get(line)?.code?;
+        let cb = &self.code[id as usize];
+        Some((cb, line - cb.lines.start, st))
+    }
+
+    /// 코드 블록 내용 줄의 글자 (줄 끝 문자·인용 접두 제외). `text`는 분석한 원문.
+    pub fn code_texts<'a>(
+        &'a self,
+        cb: &CodeBlock,
+        text: &'a str,
+    ) -> impl Iterator<Item = &'a str> {
+        cb.lines.clone().map(move |li| {
+            let l = self.lines[li];
+            let st = self.info[li].code.map_or(l.end - l.start, |c| c.1 as usize);
+            text.get(l.start + st..l.end).unwrap_or("")
+        })
+    }
+
+    /// 줄 하나의 토큰(내용 시작 기준)을 줄 기준 스타일 구간으로. 줄 내용 끝을 넘지 않는다.
+    pub fn syntax_spans(&self, line: usize, tokens: &LineTokens) -> Vec<Span> {
+        let Some((_, _, st)) = self.code_line(line) else {
+            return Vec::new();
+        };
+        let l = self.lines[line];
+        let len = (l.end - l.start) as u32;
+        tokens
+            .iter()
+            .filter_map(|&(a, b, t)| {
+                let (a, b) = ((st + a).min(len), (st + b).min(len));
+                (a < b).then_some(Span {
+                    start: a,
+                    end: b,
+                    style: Style::Syn(t),
+                })
+            })
+            .collect()
     }
 
     /// 원문으로 보일 줄 범위 (MD-R2): 커서·선택이 걸친 줄 `first..=last`에,
@@ -1233,6 +1379,125 @@ mod tests {
         // 들여쓰기 코드 블록.
         let p = pieces("    code\n", false);
         assert!(has(&p[0], Style::CodeBlock, "    code\n"));
+    }
+
+    /// 코드 블록 강조 (SYN-1): 줄마다 (토큰 글자, 종류). GTK 계층과 같은 경로(code_texts → highlight → syntax_spans).
+    fn syn(text: &str, lines: Option<Vec<Line>>) -> Vec<Vec<(String, Tok)>> {
+        let a = match lines {
+            Some(l) => analyze_with_lines(text, FileMode::Markdown, l),
+            None => analyze(text, FileMode::Markdown),
+        };
+        let mut per_block = std::collections::HashMap::new();
+        for cb in &a.code {
+            per_block.insert(
+                cb.key,
+                crate::syntax::highlight_lines(cb.lang, a.code_texts(cb, text)),
+            );
+        }
+        (0..a.line_count())
+            .map(|i| {
+                let l = a.lines[i];
+                let Some((cb, idx, _)) = a.code_line(i) else {
+                    return Vec::new();
+                };
+                a.syntax_spans(i, &per_block[&cb.key][idx])
+                    .iter()
+                    .map(|s| {
+                        assert!(s.end as usize <= l.end - l.start);
+                        let Style::Syn(t) = s.style else {
+                            unreachable!()
+                        };
+                        let line = &text[l.start..l.end];
+                        assert!(line.is_char_boundary(s.start as usize));
+                        assert!(line.is_char_boundary(s.end as usize));
+                        (line[s.start as usize..s.end as usize].to_string(), t)
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn code_highlight_fence_lang() {
+        let t = "앞 `fn`\n```rust\nfn main() { let s = \"한글\"; } // 주석\n```\n뒤 fn";
+        let v = syn(t, None);
+        assert!(
+            v[0].is_empty() && v[1].is_empty(),
+            "펜스 줄·바깥은 칠하지 않음"
+        );
+        assert!(v[2].contains(&("fn".into(), Tok::Keyword)));
+        assert!(v[2].contains(&("main".into(), Tok::Func)));
+        assert!(v[2].contains(&("\"한글\"".into(), Tok::Str)));
+        assert!(v[2].contains(&("// 주석".into(), Tok::Comment)));
+        assert!(v[3].is_empty() && v[4].is_empty());
+        // 모르는 언어·언어 없음·들여쓴 코드는 강조하지 않는다 (SYN-1).
+        for t in [
+            "```\nfn x\n```",
+            "```mermaid\nfn x\n```",
+            "    fn x\n",
+            "~~~\nfn x\n~~~",
+        ] {
+            assert!(syn(t, None).iter().all(|l| l.is_empty()), "{t:?}");
+            assert!(analyze(t, FileMode::Markdown).code.is_empty());
+        }
+        // 물결 펜스·별칭.
+        let v = syn("~~~py\ndef f(): pass\n~~~", None);
+        assert!(v[1].contains(&("def".into(), Tok::Keyword)));
+        // 닫히지 않은 펜스는 문서 끝까지.
+        let v = syn("```sh\necho $HOME\nif x", None);
+        assert!(v[1].contains(&("$HOME".into(), Tok::Type)));
+        assert!(v[2].contains(&("if".into(), Tok::Keyword)));
+    }
+
+    #[test]
+    fn code_highlight_in_quote_and_list() {
+        // 인용·목록 안 코드 블록: 토큰은 `> `·들여쓰기 뒤 내용 기준.
+        let t = "> ```js\n> const a = 1; // 주석\n>\n> let b\n> ```\n\n- 항목\n  ```go\n  func F() {}\n  ```";
+        let v = syn(t, None);
+        assert!(v[1].contains(&("const".into(), Tok::Keyword)), "{:?}", v[1]);
+        assert!(v[1].contains(&("1".into(), Tok::Num)));
+        assert!(v[1].contains(&("// 주석".into(), Tok::Comment)));
+        assert!(v[1].iter().all(|(s, _)| !s.contains('>')));
+        assert!(v[2].is_empty());
+        assert!(v[3].contains(&("let".into(), Tok::Keyword)));
+        assert!(v[8].contains(&("func".into(), Tok::Keyword)), "{:?}", v[8]);
+        assert!(v[8].contains(&("F".into(), Tok::Func)));
+    }
+
+    #[test]
+    fn code_highlight_multiline_and_key() {
+        let t = "```python\nx = \"\"\"첫\n둘 def\n\"\"\" + 1\n```";
+        let v = syn(t, None);
+        assert_eq!(v[2], vec![("둘 def".into(), Tok::Str)]);
+        assert!(v[3].contains(&("1".into(), Tok::Num)));
+        // 열쇠: 언어나 내용이 바뀌면 바뀌고, 위쪽 줄이 늘어도(줄 번호) 그대로다.
+        let k = |t: &str| analyze(t, FileMode::Markdown).code[0].key;
+        assert_eq!(k("```rust\nfn a\n```"), k("위\n\n```rust\nfn a\n```"));
+        assert_ne!(k("```rust\nfn a\n```"), k("```go\nfn a\n```"));
+        assert_ne!(k("```rust\nfn a\n```"), k("```rust\nfn b\n```"));
+    }
+
+    #[test]
+    fn code_highlight_crlf_and_lone_cr() {
+        // CRLF: 토큰이 `\r`을 덮지 않는다.
+        let t = "```rust\r\nlet s = \"가\"; // 끝\r\n```\r\n";
+        let v = syn(t, None);
+        assert!(v[1].contains(&("// 끝".into(), Tok::Comment)), "{:?}", v[1]);
+        assert!(v[1].contains(&("\"가\"".into(), Tok::Str)));
+        // 단독 `\r` 줄 끝 (GTK가 끊은 줄 경계를 받는다).
+        // (pulldown-cmark는 단독 `\r`을 줄 끝으로 보지 않아 펜스 줄은 `\n`으로 끝나야 블록이 된다.)
+        let t = "```c\nint x; /* 블록\r끝 */ int y;\n```";
+        let v = syn(t, None);
+        assert!(v[1].contains(&("int".into(), Tok::Type)), "{v:?}");
+        assert!(v[1].contains(&("/* 블록".into(), Tok::Comment)));
+        assert!(v[2].contains(&("끝 */".into(), Tok::Comment)));
+        assert!(v[2].contains(&("int".into(), Tok::Type)));
+        // GTK에서 `\r` 뒤에 나중에 `\n`이 들어와 문자열은 `\r\n`이지만 두 줄인 경우.
+        let t = "```sh\necho 가\r\nfi\n```";
+        let lens = [6, 9, 1, 3, 3];
+        let lines = lines_from_lengths(t, &lens).unwrap();
+        let v = syn(t, Some(lines));
+        assert!(v[3].contains(&("fi".into(), Tok::Keyword)), "{v:?}");
     }
 
     #[test]
