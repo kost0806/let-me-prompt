@@ -368,12 +368,19 @@ fn swap_path(l: &Layout) -> PathBuf {
     cargo_link_target(l).unwrap_or_else(|| l.bin.clone())
 }
 
+/// 설치 자리(`~/.local/bin/lmp`)가 다른 도구(stow·home-manager 등)가 만든 링크인가: 링크인데 cargo가 설치한 lmp를
+/// 가리키지 않는다 (D42 ⑥, D44 ③). `lmp update`가 거절하는 규칙 그대로이고, 편집 창의 새 버전 알림도 이것으로
+/// 문구를 고른다 (D47).
+pub fn is_foreign_link(l: &Layout) -> bool {
+    fs::symlink_metadata(&l.bin).is_ok_and(|m| m.file_type().is_symlink())
+        && cargo_link_target(l).is_none()
+}
+
 /// D42 ⑥ (리뷰 L8): `lmp --install`은 링크를 만들지 않는다(실행 파일을 복사함). 설치 자리가 링크면 다른 도구
 /// (stow·home-manager 등)가 만든 것이라 일반 파일로 바꿔 버리지 않는다. cargo가 설치한 lmp를 가리키는 링크는
 /// 예외: 그 대상을 바꾼다 (cargo 방식 업데이트·되돌리기, D44 ③).
 fn foreign_link(env: EnvFn, l: &Layout) -> Option<String> {
-    let m = fs::symlink_metadata(&l.bin).ok()?;
-    if !m.file_type().is_symlink() || cargo_link_target(l).is_some() {
+    if !is_foreign_link(l) {
         return None;
     }
     let target = fs::read_link(&l.bin)
@@ -1009,6 +1016,7 @@ mod tests {
         let l = Layout::from_env(&env).unwrap();
         // cargo가 설치한 lmp를 가리키는 링크: 외부 링크가 아니고, 그 대상을 바꾼다 (D44 ③).
         assert!(foreign_link(&env, &l).is_none());
+        assert!(!is_foreign_link(&l));
         let real = fs::canonicalize(d.join("root/bin/lmp")).unwrap();
         assert_eq!(swap_path(&l), real);
         assert_eq!(
@@ -1019,10 +1027,16 @@ mod tests {
         fs::remove_file(&l.bin).unwrap();
         symlink(d.join("root/other/lmp"), &l.bin).unwrap();
         assert!(foreign_link(&env, &l).unwrap().contains("링크"));
+        assert!(is_foreign_link(&l));
         assert_eq!(swap_path(&l), l.bin);
+        // 없는 곳을 가리키는 링크도 외부 링크 (lmp update가 거절한다).
+        fs::remove_file(&l.bin).unwrap();
+        symlink(d.join("없음/lmp"), &l.bin).unwrap();
+        assert!(is_foreign_link(&l) && foreign_link(&env, &l).is_some());
         fs::remove_file(&l.bin).unwrap();
         fs::write(&l.bin, b"x").unwrap();
         assert!(foreign_link(&env, &l).is_none());
+        assert!(!is_foreign_link(&l));
         assert_eq!(swap_path(&l), l.bin);
         // 설치한 lmp가 cargo 것이 아니면 (그리고 시험 실행 파일도 아님) 기본 폴더.
         assert_eq!(

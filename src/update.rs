@@ -1244,6 +1244,32 @@ pub fn background_check(env: EnvFn, now: i64) -> Option<Version> {
     out
 }
 
+/// 새 버전 알림의 명령 (UPD-5): [명령 복사]가 복사한다.
+pub const UPDATE_COMMAND: &str = "lmp update";
+
+/// 편집 창 새 버전 알림의 문구와 [명령 복사]의 명령 (UPD-5, D47). `foreign_link`는 설치 자리가 다른 도구가 만든
+/// 링크인가([`crate::update_cli::is_foreign_link`], `lmp update`가 거절하는 규칙)이고, 그러면 거절될 명령을 권하지 않고
+/// 명령도 없다 (버튼을 숨김).
+pub fn notice(v: &Version, foreign_link: bool) -> (String, Option<&'static str>) {
+    if foreign_link {
+        (
+            format!("새 버전 {v}가 있어요 · 설치한 도구(stow 등)로 업데이트하세요"),
+            None,
+        )
+    } else {
+        (format!("새 버전 {v}가 있어요"), Some(UPDATE_COMMAND))
+    }
+}
+
+/// 편집 창 알림의 판단 전체 (D47): 설치 자리(`$HOME/.local/bin/lmp`)가 외부 링크인지 보고 [`notice`]로 문구를 고른다.
+/// 링크를 끝까지 따라가 정규화하고 cargo 설치 기록(`.crates.toml`·`.crates2.json`)을 읽으므로 작업 스레드에서 부른다.
+/// HOME이 없으면 외부 링크가 아닌 것으로 본다.
+pub fn notice_for(env: EnvFn, v: &Version) -> (String, Option<&'static str>) {
+    let foreign = crate::install::Layout::from_env(env)
+        .is_some_and(|l| crate::update_cli::is_foreign_link(&l));
+    notice(v, foreign)
+}
+
 /// 실행 파일을 받는 곳의 앞부분: `https://github.com`. 시험용 `LMP_UPDATE_URL`이 loopback이면 그 주소의
 /// `http://127.0.0.1:<포트>` (가짜 서버가 같은 경로 모양으로 준다).
 pub fn download_origin(latest: &str, test: bool) -> String {
@@ -1289,6 +1315,100 @@ mod tests {
 
     fn v(s: &str) -> Version {
         Version::parse(s).unwrap()
+    }
+
+    #[test]
+    fn notice_text() {
+        assert_eq!(
+            notice(&v("1.2.3"), false),
+            ("새 버전 1.2.3가 있어요".to_string(), Some("lmp update"))
+        );
+        assert_eq!(
+            notice(&v("1.2.3"), true),
+            (
+                "새 버전 1.2.3가 있어요 · 설치한 도구(stow 등)로 업데이트하세요".to_string(),
+                None
+            )
+        );
+    }
+
+    #[test]
+    fn notice_for_layouts() {
+        use std::os::unix::fs::symlink;
+        let d = std::env::temp_dir().join(format!("lmp-notice-for-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let home = d.join("home");
+        let bin = home.join(".local/bin/lmp");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        let lmp_line = "\"lmp 0.1.0 (git+https://github.com/kost0806/popup-editor?tag=v0.1.0#ab)\"";
+        // cargo 설치 폴더 둘: .crates.toml만, .crates2.json만.
+        fs::create_dir_all(home.join(".cargo/bin")).unwrap();
+        fs::write(home.join(".cargo/bin/lmp"), b"x").unwrap();
+        fs::write(
+            home.join(".cargo/.crates.toml"),
+            format!("[v1]\n{lmp_line} = [\"lmp\"]\n"),
+        )
+        .unwrap();
+        fs::create_dir_all(d.join("c2/bin")).unwrap();
+        fs::write(d.join("c2/bin/lmp"), b"x").unwrap();
+        fs::write(
+            d.join("c2/.crates2.json"),
+            format!("{{\"installs\":{{{lmp_line}:{{}}}}}}"),
+        )
+        .unwrap();
+        // stow 패키지 (cargo 폴더 아님).
+        fs::create_dir_all(home.join("stow/lmp/bin")).unwrap();
+        fs::write(home.join("stow/lmp/bin/lmp"), b"x").unwrap();
+        let h = home.clone();
+        let env = move |k: &str| match k {
+            "HOME" => Some(h.clone().into_os_string()),
+            _ => None,
+        };
+        let ver = v("9.9.9");
+        let plain = ("새 버전 9.9.9가 있어요".to_string(), Some(UPDATE_COMMAND));
+        let foreign = (
+            "새 버전 9.9.9가 있어요 · 설치한 도구(stow 등)로 업데이트하세요".to_string(),
+            None,
+        );
+        let set = |target: Option<&Path>| {
+            let _ = fs::remove_file(&bin);
+            match target {
+                Some(t) => symlink(t, &bin).unwrap(),
+                None => fs::write(&bin, b"x").unwrap(),
+            }
+        };
+        // 설치 자리가 없음: lmp update가 다른 이유로 거절하더라도 D47 대상이 아님.
+        assert_eq!(notice_for(&env, &ver), plain);
+        // 일반 파일.
+        set(None);
+        assert_eq!(notice_for(&env, &ver), plain, "일반 파일");
+        // cargo 링크: 절대, 상대, 사슬, .crates2.json만 있는 폴더.
+        set(Some(&home.join(".cargo/bin/lmp")));
+        assert_eq!(notice_for(&env, &ver), plain, "cargo 절대 링크");
+        set(Some(Path::new("../../.cargo/bin/lmp")));
+        assert_eq!(notice_for(&env, &ver), plain, "cargo 상대 링크");
+        symlink(home.join(".cargo/bin/lmp"), d.join("mid")).unwrap();
+        set(Some(&d.join("mid")));
+        assert_eq!(notice_for(&env, &ver), plain, "cargo 링크 사슬");
+        set(Some(&d.join("c2/bin/lmp")));
+        assert_eq!(notice_for(&env, &ver), plain, ".crates2.json만");
+        // 외부 링크: 절대, 상대, 사슬, 없는 곳, 사슬 끝이 없는 곳.
+        set(Some(&home.join("stow/lmp/bin/lmp")));
+        assert_eq!(notice_for(&env, &ver), foreign, "stow 절대 링크");
+        set(Some(Path::new("../../stow/lmp/bin/lmp")));
+        assert_eq!(notice_for(&env, &ver), foreign, "stow 상대 링크");
+        symlink(home.join("stow/lmp/bin/lmp"), d.join("mid2")).unwrap();
+        set(Some(&d.join("mid2")));
+        assert_eq!(notice_for(&env, &ver), foreign, "외부 링크 사슬");
+        set(Some(&d.join("없음/lmp")));
+        assert_eq!(notice_for(&env, &ver), foreign, "없는 곳 링크");
+        symlink(d.join("없음/lmp"), d.join("mid3")).unwrap();
+        set(Some(&d.join("mid3")));
+        assert_eq!(notice_for(&env, &ver), foreign, "끝이 없는 사슬");
+        // HOME이 없음.
+        let none = |_: &str| None;
+        assert_eq!(notice_for(&none, &ver), plain);
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -25,6 +25,8 @@ pub struct HintBar {
     warn_box: gtk::Box,
     warn_label: gtk::Label,
     info_box: gtk::Box,
+    /// 정보 상태의 첫 줄 (아이콘 · 문구 · [명령 복사]). 시험이 버튼 자리를 여기서 구한다.
+    info_line: gtk::Box,
     info_label: gtk::Label,
     info_cmd: gtk::Label,
     pub copy: gtk::Button,
@@ -46,7 +48,8 @@ pub struct HintBar {
     done_watch: RefCell<Option<DoneWatch>>,
     error: RefCell<Option<String>>,
     warnings: RefCell<Vec<String>>,
-    info: RefCell<Option<(String, String)>>,
+    /// 정보 상태의 문구와 명령. 명령이 없으면 명령 줄과 [명령 복사]를 숨긴다 (D47).
+    info: RefCell<Option<(String, Option<String>)>>,
 }
 
 /// [`HintBar::set_done_watch`]에 넘기는 것.
@@ -236,6 +239,7 @@ impl HintBar {
             warn_box,
             warn_label,
             info_box,
+            info_line: line1,
             info_label,
             info_cmd,
             copy,
@@ -305,15 +309,15 @@ impl HintBar {
         self.refresh();
     }
 
-    /// 정보 상태(파란색, 2줄).
-    pub fn show_info(&self, message: &str, command: &str) {
-        *self.info.borrow_mut() = Some((message.to_string(), command.to_string()));
+    /// 정보 상태(파란색, 명령이 있으면 2줄 + [명령 복사], 없으면 문구 1줄).
+    pub fn show_info(&self, message: &str, command: Option<&str>) {
+        *self.info.borrow_mut() = Some((message.to_string(), command.map(str::to_string)));
         self.refresh();
     }
 
-    /// 지금 정보 상태의 명령 ([명령 복사]가 복사할 것). 정보 상태가 없으면 `None`.
+    /// 지금 정보 상태의 명령 ([명령 복사]가 복사할 것). 정보 상태나 명령이 없으면 `None`.
     pub fn info_command(&self) -> Option<String> {
-        self.info.borrow().as_ref().map(|(_, c)| c.clone())
+        self.info.borrow().as_ref().and_then(|(_, c)| c.clone())
     }
 
     /// 잠깐 알림을 보인다. 돌려주는 값을 [`Self::end_flash`]에 넘기면 (그사이 새 알림이 없을 때만) 거둔다.
@@ -375,6 +379,39 @@ impl HintBar {
         )
     }
 
+    /// 정보 상태가 배치된 뒤(다음다음 프레임) 실제 모습을 로그로 남긴다 (로그·테스트용):
+    /// "안내 줄 정보: 명령 복사 버튼 보임|숨김, 첫 줄 x,y,w,h" (창 기준). 버튼은 첫 줄 오른쪽 끝, 세로 가운데에 있다.
+    fn log_info_layout(&self) {
+        let line = self.info_line.clone();
+        let copy = self.copy.clone();
+        let ticks = Cell::new(0u8);
+        self.root.add_tick_callback(move |_, _| {
+            ticks.set(ticks.get() + 1);
+            if ticks.get() < 2 {
+                return gtk::glib::ControlFlow::Continue;
+            }
+            let shown = copy.is_mapped() && copy.width() > 0;
+            let bounds = line
+                .root()
+                .and_then(|r| line.compute_bounds(&r))
+                .map(|b| {
+                    format!(
+                        "{:.0},{:.0},{:.0},{:.0}",
+                        b.x(),
+                        b.y(),
+                        b.width(),
+                        b.height()
+                    )
+                })
+                .unwrap_or_else(|| "없음".into());
+            crate::logging::log(&format!(
+                "안내 줄 정보: 명령 복사 버튼 {}, 첫 줄 {bounds}",
+                if shown { "보임" } else { "숨김" }
+            ));
+            gtk::glib::ControlFlow::Break
+        });
+    }
+
     fn refresh(&self) {
         let state = self.state_name();
         for c in ["lmp-error", "lmp-warn", "lmp-info", "lmp-notice"] {
@@ -408,8 +445,12 @@ impl HintBar {
                 self.root.add_css_class("lmp-info");
                 if let Some((m, cmd)) = self.info.borrow().as_ref() {
                     self.info_label.set_text(m);
-                    self.info_cmd.set_text(cmd);
-                    self.info_cmd.set_tooltip_text(Some(cmd));
+                    let cmd = cmd.as_deref();
+                    self.info_cmd.set_text(cmd.unwrap_or(""));
+                    self.info_cmd.set_tooltip_text(cmd);
+                    self.info_cmd.set_visible(cmd.is_some());
+                    self.copy.set_visible(cmd.is_some());
+                    self.log_info_layout();
                 }
             }
             "notice" => {

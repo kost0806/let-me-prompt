@@ -892,7 +892,7 @@ impl Editor {
             if st == checks::CenterState::Off {
                 self.hint.show_info(
                     "창을 모니터 가운데 띄우려면 아래 설정을 한 번 켜 주세요.",
-                    checks::CENTER_COMMAND,
+                    Some(checks::CENTER_COMMAND),
                 );
             }
         }
@@ -919,16 +919,22 @@ impl Editor {
         crate::logging::log("업데이트 확인 시작");
         let w = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
+            // 새 버전이 있을 때만, 같은 작업 스레드에서 설치 자리가 외부 링크인지 본다 (D47, `update::notice_for`:
+            // 링크를 끝까지 따라가 정규화하고 cargo 설치 기록 `.crates.toml`·`.crates2.json`을 읽는다).
             let found = gio::spawn_blocking(|| {
-                crate::update::background_check(&paths::real_env, crate::update::now_s())
+                let env = paths::real_env;
+                let v = crate::update::background_check(&env, crate::update::now_s())?;
+                Some(crate::update::notice_for(&env, &v))
             })
             .await
             .ok()
             .flatten();
-            if let (Some(v), Some(ed)) = (found, w.upgrade()) {
-                let msg = format!("새 버전 {v}가 있어요");
-                crate::logging::log(&format!("업데이트 알림: {msg}"));
-                ed.hint.show_info(&msg, UPDATE_COMMAND);
+            if let (Some((msg, cmd)), Some(ed)) = (found, w.upgrade()) {
+                crate::logging::log(&format!(
+                    "업데이트 알림: {msg} (명령 {})",
+                    cmd.unwrap_or("없음")
+                ));
+                ed.hint.show_info(&msg, cmd);
             }
         });
     }
@@ -1392,18 +1398,17 @@ fn history_tip(open: bool, shortcut: &str) -> String {
     }
 }
 
-/// 새 버전 알림의 명령 (UPD-5).
-const UPDATE_COMMAND: &str = "lmp update";
-
 /// [명령 복사]: 클립보드에 지금 정보 상태의 명령(WIN-11 gsettings, UPD-5 `lmp update`)을 넣고
 /// 잠깐 "복사했어요"로 바꾼다.
 fn buttons_copy(ed: &Rc<Editor>) {
     let w = Rc::downgrade(ed);
     ed.hint.copy.connect_clicked(move |b| {
-        let cmd = w
-            .upgrade()
-            .and_then(|ed| ed.hint.info_command())
-            .unwrap_or_else(|| checks::CENTER_COMMAND.to_string());
+        // 명령이 없는 정보 상태(외부 링크 설치의 업데이트 알림, D47)에서는 아무것도 복사하지 않는다.
+        // (버튼은 그때 숨겨져 있어 눌릴 수 없다. 눌렸다면 로그로 알 수 있게 남긴다.)
+        let Some(cmd) = w.upgrade().and_then(|ed| ed.hint.info_command()) else {
+            crate::logging::log("명령 복사: 복사할 명령이 없음");
+            return;
+        };
         b.clipboard().set_text(&cmd);
         crate::logging::log("명령을 클립보드에 복사함");
         b.set_label("복사했어요");
