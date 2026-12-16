@@ -1,4 +1,4 @@
-# popup-editor 요구사항 (v0.4, 확정 후보)
+# Let Me Prompt (`lmp`) 요구사항 (v0.4, 확정 후보)
 
 > 상태: **확정 후보**. 사용자에게 물을 미결 사항은 없다. §10은 M0 스파이크에서 확인할 기술 검증 항목이다.
 > 우선순위: **P0** = MVP 필수 · **P1** = 1.0 릴리스 포함 · **P2** = 이후 검토
@@ -8,6 +8,8 @@
 ## 1. 개요
 
 ### 1.1 한 줄 정의
+**Let Me Prompt** — 실행 명령은 `lmp`.
+
 Claude Code, Codex CLI 같은 터미널 에이전트의 **외부 에디터(`$VISUAL`/`$EDITOR`)로 등록해서 쓰는, 마우스가 있는 모니터 가운데에 바로 뜨는 작은 마크다운 편집 창**. Linux 전용.
 
 ### 1.2 해결하려는 문제
@@ -32,10 +34,10 @@ Claude Code, Codex CLI 같은 터미널 에이전트의 **외부 에디터(`$VIS
 ## 2. 사용 시나리오
 
 1. 한 번만 설정
-   - `VISUAL`(또는 `EDITOR`) 환경 변수에 `popup-editor` 경로를 지정
+   - `VISUAL`(또는 `EDITOR`) 환경 변수에 `lmp` 경로를 지정
    - GNOME: `gsettings set org.gnome.mutter center-new-windows true`
 2. Claude Code / Codex 입력창에서 `Ctrl+G`
-3. CLI가 현재 입력 내용을 임시 파일(Claude Code는 `claude-prompt-*.md` 형태로 보고됨)에 쓰고 `popup-editor <경로>`를 실행한 뒤 **프로세스가 끝날 때까지 대기**
+3. CLI가 현재 입력 내용을 임시 파일(Claude Code는 `claude-prompt-*.md` 형태로 보고됨)에 쓰고 `lmp <경로>`를 실행한 뒤 **프로세스가 끝날 때까지 대기**
 4. **마우스 포인터가 있는 모니터의 가운데**에 작은 창이 뜨고, 기존 내용이 열려 있고, 커서는 문서 끝에 있음
 5. 마크다운 렌더링을 보면서 작성
 6. `Ctrl+Enter` / 창 닫기 → **저장 후 종료** (`Shift+Esc`는 변경 버리고 종료, `Esc`는 아무 동작 없음)
@@ -47,7 +49,7 @@ Claude Code, Codex CLI 같은 터미널 에이전트의 **외부 에디터(`$VIS
 
 | ID | 요구사항 | 우선순위 |
 |---|---|---|
-| INT-1 | `popup-editor <파일경로>` 형태로 실행된다. 첫 번째 위치 인자를 편집 대상 파일로 본다. | P0 |
+| INT-1 | `lmp <파일경로>` 형태로 실행된다. 첫 번째 위치 인자를 편집 대상 파일로 본다. | P0 |
 | INT-2 | **창이 닫힐 때까지 프로세스가 살아 있어야 한다.** fork·detach·백그라운드 전환 금지. 호출한 CLI는 프로세스 종료를 "편집 완료"로 판단한다. | P0 |
 | INT-3 | 정상 종료(저장 종료·버리고 종료 모두)는 종료 코드 `0`. 파일을 읽거나 쓰지 못했을 때만 0이 아닌 코드. | P0 |
 | INT-4 | 결과는 **같은 경로에 그대로 덮어쓴다** (inode·권한 유지). 호출자가 파일을 지우거나 옮기지 않는다고 가정하지 않는다. | P0 |
@@ -55,7 +57,7 @@ Claude Code, Codex CLI 같은 터미널 에이전트의 **외부 에디터(`$VIS
 | INT-6 | UTF-8. 원본의 줄바꿈 방식(LF/CRLF)과 끝 줄바꿈 유무를 유지한다. | P0 |
 | INT-7 | 파일이 없으면 빈 문서로 시작하고 저장할 때 만든다. | P0 |
 | INT-8 | **터미널(stdout/stderr)에 아무것도 출력하지 않는다.** CLI의 TUI 화면이 깨지는 걸 막기 위해서다. 로그는 옵션으로 파일에만 쓴다. | P0 |
-| INT-9 | `$EDITOR` 값에 인자가 붙어 와도 동작한다 (예: `popup-editor --theme dark`). 알 수 없는 옵션은 무시한다. | P1 |
+| INT-9 | `$EDITOR` 값에 인자가 붙어 와도 동작한다 (예: `lmp --theme dark`). 알 수 없는 옵션은 무시한다. | P1 |
 | INT-10 | 인자 없이 실행하면 빈 창을 띄우고, 종료 시 내용을 stdout으로 출력한다 (파이프용). | P2 |
 | INT-11 | 파일 이름으로 모드를 정한다. 예: `COMMIT_EDITMSG`는 `#` 줄을 제목이 아니라 주석으로 표시 (git 에디터로도 쓸 수 있게). | P2 |
 
@@ -74,7 +76,7 @@ Claude Code, Codex CLI 같은 터미널 에이전트의 **외부 에디터(`$VIS
 | WIN-5 | 항상 위(always-on-top): X11에서만 지원. GNOME Wayland는 앱이 설정할 수 없어 지원하지 않는다 (사용자가 `Alt+Space` 창 메뉴에서 직접 켤 수는 있음). | P2 |
 | WIN-6 | 크기 조절과 드래그 이동이 된다. GNOME은 서버 측 창 장식을 지원하지 않으므로, 앱이 직접 그린 상단 바로 드래그 이동하고, 창 가장자리로 크기를 조절한다. | P0 |
 | WIN-7 | 창 장식은 최소화한다 (얇은 상단 바 + 하단에 단축키 힌트 한 줄 정도). | P1 |
-| WIN-8 | 고정 `app_id`(Wayland) / `WM_CLASS`(X11) `popup-editor`를 쓴다. GNOME이 이 값으로 `.desktop` 파일(앱 이름·아이콘)과 연결한다. | P0 |
+| WIN-8 | 고정 `app_id`(Wayland) / `WM_CLASS`(X11) `lmp`를 쓴다. GNOME이 이 값으로 `lmp.desktop` 파일(앱 이름 "Let Me Prompt"·아이콘)과 연결한다. | P0 |
 | WIN-9 | 마지막으로 조절한 창 크기를 기억한다 (위치는 매번 WIN-1 규칙). | P1 |
 | WIN-10 | 종료 후 포커스가 원래 터미널로 돌아간다. | P0 |
 | WIN-11 | GNOME에서 `center-new-windows`가 꺼져 있으면 힌트 줄에 켜는 방법을 안내한다. 시작 속도(NFR-2)를 해치지 않는 방법으로만 확인한다. | P2 |
@@ -89,7 +91,7 @@ Claude Code, Codex CLI 같은 터미널 에이전트의 **외부 에디터(`$VIS
 | EXIT-4 | **변경 버리고 종료**: `Shift+Esc`. 원본 파일을 건드리지 않고 종료 코드 0으로 끝낸다. 실수로 눌러도 되살릴 수 있게 버린 내용도 백업(EXIT-7)에 남긴다. | P0 |
 | EXIT-5 | 포커스를 잃어도 창을 닫지 않는다. | P0 |
 | EXIT-6 | SIGTERM/SIGINT/SIGHUP을 받으면 저장 후 종료한다. | P1 |
-| EXIT-7 | **백업**: 종료할 때 마지막 내용을 `$XDG_CACHE_HOME/popup-editor/`에도 남긴다 (최근 N개). CLI 쪽 임시 파일이 사라져서 작성한 글을 잃는 사고 대비. | P1 |
+| EXIT-7 | **백업**: 종료할 때 마지막 내용을 `$XDG_CACHE_HOME/lmp/`에도 남긴다 (최근 N개). CLI 쪽 임시 파일이 사라져서 작성한 글을 잃는 사고 대비. | P1 |
 | EXIT-8 | 하단 힌트 줄에 종료 단축키(`Ctrl+Enter` 저장, `Shift+Esc` 버리기)를 표시한다. | P1 |
 | EXIT-9 | **조합 중에 저장 종료(`Ctrl+Enter`, 창 닫기)하면 조합 중인 글자도 확정해서 저장한다.** 마지막 한 글자가 빠지는 일이 없어야 한다. | P0 |
 
@@ -162,7 +164,7 @@ Claude Code, Codex CLI 같은 터미널 에이전트의 **외부 에디터(`$VIS
 | ID | 요구사항 | 우선순위 |
 |---|---|---|
 | CFG-1 | 설정 파일 없이도 기본값으로 바로 동작한다. | P0 |
-| CFG-2 | 선택적 설정 파일 `$XDG_CONFIG_HOME/popup-editor/config.toml`: 글꼴, 글자 크기, 창 크기, 테마, 단축키. | P1 |
+| CFG-2 | 선택적 설정 파일 `$XDG_CONFIG_HOME/lmp/config.toml`: 글꼴, 글자 크기, 창 크기, 테마, 단축키. | P1 |
 | CFG-3 | 테마: 시스템 라이트/다크 따라가기(freedesktop 색상 설정) + 강제 지정. | P1 |
 | CFG-4 | 글꼴: fontconfig로 시스템 한글 글꼴(Noto Sans CJK KR, 나눔고딕 등)을 자동으로 고른다. 설정으로 바꿀 수 있다. 한글 글꼴을 못 찾으면 힌트 줄에 안내를 띄운다. | P0 |
 
@@ -282,6 +284,7 @@ M0에서 ibus-hangul로 아래 시나리오를 반드시 검증한다.
 | D6 | 한글 글꼴: fontconfig로 시스템 글꼴 사용, 실행 파일에 내장하지 않음. | 기본값으로 결정. 가벼움 우선. |
 | D7 | GNOME Wayland에서는 앱이 위치를 지정하지 않고 Mutter `center-new-windows`에 맡긴다. | Mutter 소스 확인 (§6.2). 전역 설정 1회 필요. |
 | D8 | GNOME Shell 확장은 만들지 않는다. | 사용자 결정. 복잡도·유지보수 비용 대비 이득 작음. |
+| D9 | 이름: 프로젝트 **Let Me Prompt**, 실행 명령·`app_id`·설정/캐시 디렉터리 이름 **`lmp`**. | 사용자 결정. crates.io의 `lmp`·`let-me-prompt`는 비어 있음. 분자동역학 프로그램 LAMMPS의 실행 파일 이름도 `lmp`라서, LAMMPS를 설치한 환경에선 `VISUAL`에 절대 경로를 쓴다. |
 
 ---
 
