@@ -1202,6 +1202,400 @@ t_settings_button_once() {   # 설정 버튼을 여러 번 눌러도 설정 창�
   kill "$sp" 2>/dev/null; true
 }
 
+
+# --- 4a단계: 기록 패널 (HIST-3~6, HIST-8, HIST-9, D20, D24) ---------------------
+# 창 기준 좌표 (600×320, 창 관리자 없음, Noto Sans CJK KR에서 잰 값. 패널 배치를 바꾸면 다시 잴 것)
+HIST_BTN=(499 26)      # 상단 바 기록 버튼
+PIN_BTN=(286 255)      # [☆ 고정]
+REPLACE_BTN=(419 255)  # [전체 바꾸기]
+INSERT_BTN=(517 255)   # [커서 위치에 넣기]
+EMPTY_LINK=(315 214)   # 기록 꺼짐 빈 상태의 [설정 열기]
+wclick() { xdotool mousemove --window "$WID" "$1" "$2" click 1; sleep 0.35; }
+
+# seed_entry <id 꼬리 4자리> <ms> <closed_by> <pinned true|false> <본문>: 기록 항목을 직접 만든다.
+# id 사전순 = 시간순이므로 꼬리만 바꿔 순서를 정한다 (앞부분은 같은 날짜).
+seed_entry() {
+  local d="$T/data/lmp/history"; mkdir -p "$d"; chmod 700 "$d" "$T/data/lmp"
+  local id="20261216T0300${1}000Z-00${1:0:2}"
+  printf '{"format":1,"id":"%s","closed_at":"2026-12-16T03:00:00.000Z","closed_at_ms":%s,"file_name":"claude-prompt-%s.md","file_path":"/tmp/claude-prompt-%s.md","closed_by":"%s","trigger":"user","pinned":%s,"images":[],"bytes":%s}\n' \
+    "$id" "$2" "$1" "$1" "$3" "$4" "${#5}" >"$d/$id.entry"
+  printf '%s' "$5" >>"$d/$id.entry"
+  chmod 600 "$d/$id.entry"
+  echo "$d/$id.entry"
+}
+# 두 개: older(10) "first entry", newer(20) "second entry"
+seed_two() {
+  OLDER=$(seed_entry 10 1797390000000 saved false $'first entry\n')
+  NEWER=$(seed_entry 20 1797391000000 discarded false $'# second entry\nbody line\n')
+}
+panel_opened() { grep -ac '기록 패널 열기' "$T/log"; }
+panel_closed() { grep -ac '기록 패널 닫기' "$T/log"; }
+
+t_hist_open_close() {   # HIST-3, HIST-5: Ctrl+R·기록 버튼으로 열고 닫기, 버튼 눌림 표시, 안내 줄 상태
+  new_case hist_open_close
+  seed_two
+  printf 'doc\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  grep -aq '기록 패널 열기' "$T/log" && { echo "  시작할 때 기록을 읽음 (HIST-8)"; return 1; }
+  key ctrl+r
+  [[ "$(panel_opened)" = 1 ]] || { echo "  Ctrl+R로 열리지 않음"; return 1; }
+  grep -aq '기록 패널 열기: 2개' "$T/log" || { echo "  기록 수"; grep -a '기록 패널 열기' "$T/log"; return 1; }
+  grep -a '안내 줄 상태' "$T/log" | tail -1 | grep -q panel || { echo "  안내 줄이 패널 상태가 아님"; return 1; }
+  # 고정 없음 → 최신(second)이 먼저 골라진다.
+  grep -a '기록 고름' "$T/log" | tail -1 | grep -q 'second entry' || { echo "  처음 고른 항목"; grep -a '기록 고름' "$T/log" | tail -1; return 1; }
+  shot hist_open
+  key ctrl+r
+  [[ "$(panel_closed)" = 1 ]] || { echo "  Ctrl+R로 닫히지 않음"; return 1; }
+  grep -a '안내 줄 상태' "$T/log" | tail -1 | grep -q default || { echo "  안내 줄이 기본으로 돌아오지 않음"; return 1; }
+  wclick "${HIST_BTN[@]}"
+  [[ "$(panel_opened)" = 2 ]] || { echo "  기록 버튼으로 열리지 않음"; return 1; }
+  wclick "${HIST_BTN[@]}"
+  [[ "$(panel_closed)" = 2 ]] || { echo "  기록 버튼으로 닫히지 않음"; return 1; }
+  # 닫은 뒤 입력은 편집 영역으로.
+  typ 'x'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'doc\nx' && expect_quiet
+}
+
+t_hist_insert() {   # HIST-4·5: ↑↓로 고르고 Enter = 커서 위치에 넣기, 패널 닫힘, 저장된 파일 내용
+  new_case hist_insert
+  seed_two
+  printf 'start\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+r
+  key Down          # second → first
+  key Up Down       # 위로 갔다 다시 아래로 (끝에서 멈춤 확인은 아래)
+  key Down Down     # 마지막에서 더 내려가도 그대로
+  grep -a '기록 고름' "$T/log" | tail -1 | grep -q 'first entry' || { echo "  고른 항목"; grep -a '기록 고름' "$T/log" | tail -3; return 1; }
+  key Return
+  [[ "$(panel_closed)" = 1 ]] || { echo "  넣은 뒤 패널이 닫히지 않음"; return 1; }
+  typ 'Z'
+  key ctrl+Return
+  wait_exit
+  # 기록의 끝 줄바꿈도 그대로 들어가고, 그 뒤에 친 글자가 이어진다.
+  expect_rc 0 && expect_bytes "$T/p.md" 'start\nfirst entry\nZ' && expect_quiet
+}
+
+t_hist_insert_button() {   # HIST-4: [커서 위치에 넣기] 버튼, 선택 영역은 바뀐다, CRLF 문서에는 CRLF로 저장
+  new_case hist_insert_button
+  seed_two
+  printf 'a\r\nb\r\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home shift+End     # 'a' 선택
+  key ctrl+r
+  wclick "${INSERT_BTN[@]}"
+  [[ "$(panel_closed)" = 1 ]] || { echo "  넣은 뒤 패널이 닫히지 않음"; return 1; }
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '# second entry\r\nbody line\r\n\r\nb\r\n'
+}
+
+t_hist_replace_undo() {   # HIST-4: [전체 바꾸기], 실행 취소 한 번으로 원래대로
+  new_case hist_replace_undo
+  seed_two
+  printf 'orig\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ 'typed'
+  key ctrl+r
+  wclick "${REPLACE_BTN[@]}"
+  [[ "$(panel_closed)" = 1 ]] || { echo "  바꾼 뒤 패널이 닫히지 않음"; return 1; }
+  grep -aq '기록 넣기 ReplaceAll' "$T/log" || { echo "  전체 바꾸기 로그 없음"; return 1; }
+  key ctrl+z
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'orig\ntyped'
+}
+
+t_hist_insert_undo() {   # HIST-4: 커서 위치에 넣기도 실행 취소 한 번으로 (바로 앞에 친 글자는 남음)
+  new_case hist_insert_undo
+  seed_two
+  printf 'orig\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ 'ab'
+  key ctrl+r
+  key Return
+  key ctrl+z
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'orig\nab'
+}
+
+t_hist_replace_saved() {   # HIST-4: 전체 바꾸기 후 저장하면 파일 = 기록 내용
+  new_case hist_replace_saved
+  seed_two
+  printf 'orig\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+r Down
+  wclick "${REPLACE_BTN[@]}"
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'first entry\n'
+}
+
+t_hist_escape_noop() {   # HIST-5, EXIT-3: 패널에서도 Esc는 아무 기능이 없다 (닫지 않음, 검색어 그대로)
+  new_case hist_escape
+  seed_two
+  printf 'keep\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+r
+  typ 'first'
+  key Escape
+  sleep 0.5
+  key Escape Escape
+  alive || { echo "  Esc로 종료됨"; return 1; }
+  [[ "$(panel_closed)" = 0 ]] || { echo "  Esc로 패널이 닫힘"; return 1; }
+  grep -a '기록 검색' "$T/log" | tail -1 | grep -q '"first": 1/2' || { echo "  검색어가 바뀜"; grep -a '기록 검색' "$T/log" | tail -2; return 1; }
+  key Return
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'keep\nfirst entry\n'
+}
+
+t_hist_save_close_in_panel() {   # HIST-5: 패널이 열린 채 Ctrl+Enter = 편집 중인 문서 저장 후 종료
+  new_case hist_save_in_panel
+  seed_two
+  printf 'doc\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ 'edit'
+  key ctrl+r
+  typ 'sec'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'doc\nedit' && expect_quiet || return 1
+  [[ "$(hist_count)" = 3 ]] || { echo "  기록 수 $(hist_count)"; return 1; }
+  cmp -s <(hist_body "$(hist_latest)") "$T/p.md" || { echo "  기록 본문이 편집 문서가 아님"; return 1; }
+}
+
+t_hist_discard_in_panel() {   # HIST-5: 패널이 열린 채 Shift+Esc = 버리고 종료 (원본 그대로, 버린 내용은 기록)
+  new_case hist_discard_in_panel
+  seed_two
+  printf 'doc\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ 'lost'
+  key ctrl+r
+  key shift+Escape
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'doc\n' || return 1
+  grep -q '"closed_by":"discarded"' "$(hist_latest)" || { echo "  버림 기록 없음"; return 1; }
+  [[ "$(hist_body "$(hist_latest)")" = $'doc\nlost' ]] || { echo "  기록 본문 다름"; return 1; }
+}
+
+t_hist_window_close_in_panel() {   # HIST-5: 패널이 열린 채 ✕ = 저장하고 닫기
+  new_case hist_close_in_panel
+  seed_two
+  printf 'doc\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ 'w'
+  key ctrl+r
+  xdotool mousemove --window "$WID" 571 26 click 1
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'doc\nw'
+}
+
+t_hist_pin() {   # HIST-6: [☆ 고정] → 저장소에 바로 반영, 목록 맨 위로, 정리에서 빠짐
+  new_case hist_pin
+  seed_two
+  printf 'doc\n' >"$T/p.md"
+  write_config <<'EOF2'
+[history]
+limit = 10
+EOF2
+  start "$T/p.md" || return 1
+  key ctrl+r Down
+  wclick "${PIN_BTN[@]}"
+  grep -q '"pinned":true' "$OLDER" || { echo "  고정이 파일에 없음"; head -1 "$OLDER"; return 1; }
+  grep -q '"pinned":false' "$NEWER" || { echo "  다른 항목이 바뀜"; return 1; }
+  tail -n +2 "$OLDER" | cmp -s - <(printf 'first entry\n') || { echo "  본문이 바뀜"; return 1; }
+  # 고정 항목이 맨 위: 닫았다 다시 열면 처음 골라지는 것이 first.
+  key ctrl+r ctrl+r
+  grep -a '기록 고름' "$T/log" | tail -1 | grep -q 'first entry' || { echo "  고정 항목이 맨 위가 아님"; return 1; }
+  shot hist_pinned
+  # 다시 눌러 풀기.
+  wclick "${PIN_BTN[@]}"
+  grep -q '"pinned":false' "$OLDER" || { echo "  고정 풀기가 파일에 없음"; return 1; }
+  wclick "${PIN_BTN[@]}"   # 다시 고정해 두고 정리 확인
+  key ctrl+r
+  key shift+Escape; wait_exit; expect_rc 0 || return 1
+  # 보관 10개: 고정하지 않은 항목 12개를 더 남기면 second는 지워지고 고정한 first는 남는다.
+  local i; for i in $(seq 12); do
+    printf 'n%s' "$i" >"$T/q.md"; start "$T/q.md" || return 1; typ "$i"; key ctrl+Return; wait_exit
+  done
+  [[ -f "$OLDER" ]] || { echo "  고정 항목이 정리됨"; return 1; }
+  [[ ! -f "$NEWER" ]] || { echo "  고정 안 한 오래된 항목이 남음"; return 1; }
+  [[ "$(hist_count)" = 11 ]] || { echo "  기록 수 $(hist_count)"; return 1; }
+}
+
+t_hist_search() {   # HIST-3: 제목과 내용 검색, 대소문자 무시, 빈 결과, 결과에서 넣기
+  new_case hist_search
+  seed_two
+  seed_entry 30 1797392000000 saved false $'Third TOPIC\nalpha beta\n' >/dev/null
+  printf '' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+r
+  typ 'BODY'
+  grep -a '기록 검색' "$T/log" | tail -1 | grep -q '"BODY": 1/3' || { echo "  내용 검색"; grep -a '기록 검색' "$T/log" | tail -1; return 1; }
+  key ctrl+a BackSpace
+  typ 'topic alpha'
+  grep -a '기록 검색' "$T/log" | tail -1 | grep -q '"topic alpha": 1/3' || { echo "  여러 낱말 검색"; grep -a '기록 검색' "$T/log" | tail -1; return 1; }
+  typ 'zzz'
+  grep -a '기록 검색' "$T/log" | tail -1 | grep -q ': 0/3' || { echo "  빈 결과"; return 1; }
+  shot hist_noresult
+  key Return     # 결과가 없으면 아무것도 넣지 않고 패널도 그대로
+  [[ "$(panel_closed)" = 0 ]] || { echo "  빈 결과에서 Enter로 닫힘"; return 1; }
+  key BackSpace BackSpace BackSpace BackSpace   # "topic alpha"의 'a'까지 지움 → "topic alph"
+  key Return
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'Third TOPIC\nalpha beta\n'
+}
+
+t_hist_search_korean() {   # HIST-3: 검색 창에 한글 (xdotool 키심 입력. IME 조합은 §6.2 시나리오 8에서 실기기로)
+  new_case hist_search_ko
+  seed_two
+  seed_entry 30 1797392000000 saved false $'# 로그인 버그 수정\n세션 만료\n' >/dev/null
+  printf '' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+r
+  local ch; for ch in 세 션; do xdotool type -- "$ch"; sleep 0.3; done
+  grep -a '기록 검색' "$T/log" | tail -1 | grep -q '"세션": 1/3' || { echo "  한글 검색"; grep -a '기록 검색' "$T/log" | tail -2; return 1; }
+  key Return
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '# 로그인 버그 수정\n세션 만료\n'
+}
+
+t_hist_empty() {   # HIST-3: 기록이 없을 때 빈 상태, Enter는 아무것도 안 함
+  new_case hist_empty
+  printf 'doc' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+r
+  grep -aq '기록 패널 열기: 0개' "$T/log" || { echo "  열기 로그"; return 1; }
+  shot hist_empty
+  key Return Down Up
+  key ctrl+r
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'doc'
+}
+
+t_hist_disabled() {   # HIST-7, 4a: 기록을 꺼 두면 "기록이 꺼져 있습니다" + [설정 열기] (설정 창 실행 경로)
+  new_case hist_disabled
+  write_config <<'EOF2'
+[history]
+enabled = false
+EOF2
+  printf 'doc' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+r
+  grep -aq '기록 패널 열기: 0개' "$T/log" || { echo "  패널이 열리지 않음"; return 1; }
+  shot hist_disabled
+  wclick "${EMPTY_LINK[@]}"
+  local sp="" i
+  for i in $(seq 60); do sp=$(pgrep -f "^$BIN --settings" | head -1); [[ -n "$sp" ]] && break; sleep 0.05; done
+  [[ -n "$sp" ]] || { echo "  [설정 열기]로 설정 창이 뜨지 않음"; return 1; }
+  kill "$sp" 2>/dev/null
+  xdotool windowfocus --sync "$WID"; sleep 0.2
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'doc' || return 1
+  [[ "$(hist_count)" = 0 ]] || { echo "  기록이 꺼졌는데 남김"; return 1; }
+}
+
+t_hist_retry_marks_saved() {   # D20: 저장 실패 → [다시 시도] 성공 → 그 기록 항목의 닫은 방식이 "저장"
+  new_case hist_retry
+  printf 'ro\n' >"$T/p.md"
+  local as=""
+  if [[ "$(id -u)" = 0 ]]; then
+    chmod 644 "$T/p.md"; as="setpriv --reuid=65534 --regid=65534 --clear-groups"
+  else
+    chmod 444 "$T/p.md"
+  fi
+  AS_USER="$as" start "$T/p.md" || return 1
+  typ 'more'
+  key ctrl+Return
+  sleep 0.8
+  alive || { echo "  저장 실패인데 창이 닫힘"; return 1; }
+  local e; e=$(hist_latest)
+  grep -q '"closed_by":"save_failed"' "$e" || { echo "  실패 기록 없음"; return 1; }
+  chmod 666 "$T/p.md"
+  # [다시 시도] 버튼 (안내 줄 오른쪽).
+  local r; r=$(xdotool getwindowgeometry "$WID" | awk '/Geometry/ {split($2,g,"x"); print g[1]-45, g[2]-14}')
+  xdotool mousemove --window "$WID" $r click 1
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'ro\nmore' || return 1
+  [[ "$(hist_count)" = 1 ]] || { echo "  기록 수 $(hist_count)"; return 1; }
+  grep -q '"closed_by":"saved"' "$e" || { echo "  닫은 방식이 저장으로 바뀌지 않음"; head -1 "$e"; return 1; }
+  [[ "$(hist_body "$e")" = $'ro\nmore' ]] || { echo "  기록 본문이 바뀜"; return 1; }
+  [[ "$(stat -c %a "$e")" = 600 ]] || { echo "  파일 권한 $(stat -c %a "$e")"; return 1; }
+}
+
+t_hist_images_meta() {   # HIST-2: 이미지 폴더 아래를 가리키는 이미지 경로만 메타데이터에 (목록의 "이미지 N")
+  new_case hist_images
+  local img="$T/home/.cache/lmp/images"
+  printf '![a](%s/20261216-101010-ab12.png)\n![b](/tmp/other.png)\n![c](<%s/x y.png>)\n' "$img" "$img" >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ 'x'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 || return 1
+  local want; want=$(printf '"images":["%s/20261216-101010-ab12.png","%s/x y.png"]' "$img" "$img")
+  grep -qF "$want" "$(hist_latest)" || { echo "  images 메타데이터"; head -1 "$(hist_latest)"; return 1; }
+  # 목록 둘째 줄에 "이미지 2".
+  printf 'q' >"$T/q.md"
+  start "$T/q.md" || return 1
+  key ctrl+r
+  shot hist_images
+  key ctrl+r shift+Escape; wait_exit
+  true
+}
+
+t_hist_nav_alt() {   # HIST-9 (P2): Alt+↑/Alt+↓ 패널 없이 바로 이전/다음 기록, 끝까지 내려오면 처음 문서
+  new_case hist_nav
+  seed_two
+  printf 'orig\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key alt+Up          # second
+  key alt+Up          # first
+  key alt+Up          # 더 없음: 그대로
+  key alt+Down        # second
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '# second entry\nbody line\n' || return 1
+  printf 'orig\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key alt+Up alt+Down  # 처음 문서로
+  typ 'k'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'orig\nk' || return 1
+  printf 'orig\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  # 앞 실행이 남긴 기록: 최신 "orig\nk", 그다음 second. 두 번 올라간 뒤 실행 취소 한 번 = 한 단계 전.
+  key alt+Up alt+Up ctrl+z
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'orig\nk'
+}
+
+t_renderer_default() {   # D24: GSK_RENDERER가 없으면 cairo, 있으면 그대로 (편집 창·설정 창 모두)
+  new_case renderer
+  printf 'a' >"$T/p.md"
+  EXTRA_ENV="-u GSK_RENDERER GSK_DEBUG=renderer" start "$T/p.md" || return 1
+  grep -aq '렌더러: cairo (기본값 D24)' "$T/log" || { echo "  기본 렌더러 로그"; grep -a '렌더러' "$T/log"; return 1; }
+  grep -aq 'GskCairoRenderer' "$T/log" || { echo "  GTK가 cairo 렌더러를 쓰지 않음"; grep -ai 'renderer' "$T/log" | tail -3; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  : >"$T/log"
+  EXTRA_ENV="GSK_RENDERER=gl GSK_DEBUG=renderer" start "$T/p.md" || return 1
+  grep -aq '렌더러: gl (사용자 지정)' "$T/log" || { echo "  사용자 지정 렌더러 로그"; grep -a '렌더러' "$T/log"; return 1; }
+  grep -aq 'GskCairoRenderer' "$T/log" && { echo "  사용자 지정을 덮어씀"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  EXTRA_ENV="-u GSK_RENDERER" start_settings || return 1
+  grep -aq '렌더러: cairo (기본값 D24)' "$T/slog" || { echo "  설정 창 렌더러"; grep -a '렌더러' "$T/slog"; return 1; }
+  kill "$SPID"; wait "$SPID" 2>/dev/null
+  true
+}
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
@@ -1212,7 +1606,10 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   hint_no_korean_font hint_center_info hint_center_on settings_window settings_clear_all
   settings_button_detached settings_button_pipe
   table_grid_toggle table_click_cell table_bytes_unchanged table_wide_wraps strike_bold top_click_no_shift
-  fence_deferred raw_task_marker settings_single settings_button_once)
+  fence_deferred raw_task_marker settings_single settings_button_once
+  hist_open_close hist_insert hist_insert_button hist_replace_undo hist_insert_undo hist_replace_saved
+  hist_escape_noop hist_save_close_in_panel hist_discard_in_panel hist_window_close_in_panel hist_pin
+  hist_search hist_search_korean hist_empty hist_disabled hist_retry_marks_saved hist_images_meta hist_nav_alt renderer_default)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")
