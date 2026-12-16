@@ -31,19 +31,20 @@ cp "$BIN" "$WORK/lmp"
 chmod 755 "$WORK/lmp"
 BIN="$WORK/lmp"
 
-DISP=":$(( 90 + RANDOM % 400 ))"
-Xvfb "$DISP" -screen 0 1024x768x24 -ac -nolisten tcp >/dev/null 2>&1 &
-XVFB_PID=$!
 # shellcheck source=tests/fake_releases.sh
 . "$ROOT/tests/fake_releases.sh"
+# shellcheck source=tests/xvfb.sh
+. "$ROOT/tests/xvfb.sh"
+XVFB_PID=""
 cleanup() {
   fr_stop_all
   pkill -f "$WORK/lmp" 2>/dev/null
-  kill "$XVFB_PID" 2>/dev/null
+  [[ -n "$XVFB_PID" ]] && kill "$XVFB_PID" 2>/dev/null
   [[ -n "${KEEP:-}" ]] || rm -rf "$WORK"
 }
 trap cleanup EXIT
-for _ in $(seq 50); do DISPLAY=$DISP xdotool getdisplaygeometry >/dev/null 2>&1 && break; sleep 0.1; done
+# 빈 디스플레이 번호에 우리 Xvfb를 띄운다 (DISP·XVFB_PID). 못 띄우면 "[환경 오류]"로 종료 코드 3.
+xvfb_start "$WORK" 1024x768x24
 
 export LC_ALL=C.UTF-8
 export DISPLAY="$DISP" GDK_BACKEND=x11 GSK_RENDERER="${GSK_RENDERER:-cairo}" NO_AT_BRIDGE=1

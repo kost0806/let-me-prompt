@@ -113,6 +113,9 @@ cargo test --release -- --ignored --nocapture bench   # 분석 모듈만 (순수
 
 - `tests/integration.sh`는 스스로 Xvfb를 띄우고 `GDK_BACKEND=x11`로 실행한다. 창 관리자가 없으므로 `xdotool windowfocus`로 포커스를 준다.
   기본 렌더러는 `GSK_RENDERER=cairo`(빠름)이고, 환경 변수로 바꿀 수 있다 (`GSK_RENDERER=ngl tests/integration.sh`).
+- Xvfb는 `tests/xvfb.sh`(`integration.sh`·`perf.sh`·`theme_portal.sh` 공통)가 `Xvfb -displayfd`로 빈 디스플레이 번호에 띄운다.
+  그래서 여러 실행을 한 기계에서 동시에 돌려도 된다. 띄운 Xvfb가 죽었거나 그 번호의 X 소켓이 다른 프로세스 것이면
+  `[환경 오류]`를 찍고 종료 코드 3으로 끝난다 (테스트 실패는 1). `site/tools/shots.sh`는 아직 예전처럼 무작위 번호를 쓴다.
 - 저장 실패 테스트는 root로 돌리면 `setpriv`로 `nobody` 권한으로 실행해 쓰기 권한 없음을 만든다 (root는 0444 파일도 쓸 수 있으므로).
 - 각 테스트는 `/tmp/lmp-it.*` 아래 별도 `HOME`·`XDG_DATA_HOME`을 쓰고 끝나면 지운다.
 - **F1 테스트** (D30~D32): `draft_*`는 2초 무입력 뒤 `drafts/`에 초안이 생기는지(그래서 `sleep 2.8~3`), `kill -KILL` 뒤 다음 실행이
