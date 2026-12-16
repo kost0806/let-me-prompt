@@ -59,6 +59,9 @@ const HIDDEN_SCALE: f64 = 0.02;
 const BASE_TAGS: usize = 3;
 const NO_BASE: u8 = u8::MAX;
 
+/// 접은 줄 높이 캐시(`Preview::folded`)에 두는 블록 수 상한.
+const FOLDED_CACHE: usize = 256;
+
 /// 구조가 크게 바뀐 입력(펜스 열기 등) 뒤 바로 칠할 범위: 보이는 줄 위아래로 이만큼 (NFR-3).
 /// 나머지는 유휴 시간에 나눠 칠한다 ([`Preview::sweep_step`]).
 const NEAR_LINES: usize = 60;
@@ -66,8 +69,9 @@ const NEAR_LINES: usize = 60;
 const SWEEP_BUDGET_MS: f64 = 4.0;
 /// 화면에 보이는 줄(또는 격자 하나) 하나가 차지하는 최소 높이로 잡는 값 (px). 보이는 줄 범위의 끝을 이것으로 묶는다
 /// ([`Preview::near_lines`]). 본문 줄은 약 23px, 작은 글꼴(코드·원문 표·기록 미리 보기의 빈 줄)도 10px을 넘는다.
-/// 표 격자는 받침 줄의 `pixels-above`에 통째로 그리고 나머지 접힌 줄은 줄마다 2px 안팎이라, 격자 하나(받침 줄 + 접힌 줄)를
-/// 한 단위로 센다 (D45 ①: 200행 격자는 접힌 줄 199개가 400px쯤이라 줄로 세면 화면 안 줄을 빠뜨렸다).
+/// 표 격자는 받침 줄부터 그리고 그 자리를 표 줄마다 행 높이만큼 나눠 잡는다 (`blocks::fold_pixels`). 행 높이는 줄마다
+/// 다르고 접은 글자 높이(배율·글꼴에 따라 0~2px)만 남는 줄도 있어, 격자 하나(받침 줄 + 접힌 줄)를 한 단위로 센다
+/// (D45 ①: 200행 격자를 줄로 세면 화면 안 줄을 빠뜨렸다).
 /// 그보다 낮은 줄(숨긴 setext 밑줄·이미지 줄)은 한 줄씩이라 이 값이면 넉넉하다.
 const MIN_LINE_PX: i32 = 8;
 
@@ -108,15 +112,32 @@ impl Colors {
     }
 }
 
-/// 줄 하나에 칠한 것: 순수 모듈의 결과 + GTK 계층이 잰 값 (블록 자리 높이, 원문 표 칸 여백).
 /// 원문 표 줄의 칸 맞춤 여백: (시작 바이트, 끝 바이트, 늘릴 px).
 type Pads = Vec<(u32, u32, i32)>;
 
+/// 접은 줄 높이·격자 크기를 정하는 Pango 컨텍스트 상태 ([`Preview::metrics`]). 컨텍스트 `serial`은 높이와 상관없는 변경
+/// (창이 뜰 때 TextView 줄 배치 컨텍스트에 CSS 글꼴이 들어가는 것 등)에도 바뀌어, 그것만 보면 시작할 때마다 격자를 다시 만들었다.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Metrics {
+    font_maps: (usize, usize),
+    round: (bool, bool),
+    font: String,
+    /// 본문 글꼴 메트릭 (위젯 기본 컨텍스트: 격자를 잼).
+    body: [i32; 4],
+    /// 시험 글자 높이·너비 (Pango 단위): 줄 배치 컨텍스트의 0.02배·원래 크기, 위젯 기본 컨텍스트의 원래 크기.
+    probe: [i32; 5],
+}
+
+/// 줄 하나에 칠한 것: 순수 모듈의 결과 + GTK 계층이 잰 값 (블록 자리 높이, 원문 표 칸 여백).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Painted {
     r: LineRender,
     /// 블록 대체 받침 줄이면 잡은 높이 px (`pixels-above-lines`), 아니면 0.
     block_h: i32,
+    /// 격자로 접은 표의 받침 줄 아닌 줄이면 그 행 자리 px (`pixels-above-lines`, `fold_pixels`), 아니면 0.
+    fold_h: i32,
+    /// 격자 받침 줄이면 표 줄마다 잡은 자리 전체 (`fold_pixels`): 이것이 바뀌면 표의 다른 줄도 한꺼번에 다시 칠한다.
+    slots: Option<Rc<[i32]>>,
     /// 원문 상태 표 줄의 칸 맞춤 여백 (TBL-3): (글자 범위 시작, 끝, 글자마다 더할 px).
     pads: Pads,
     /// 이미지 줄인데 파일을 찾을 수 없음: 줄 아래에 안내를 쓴다 (IMG-5).
@@ -150,6 +171,8 @@ pub struct Preview {
     /// 원문↔렌더링 전환 전 커서 줄의 화면 위치 (줄, 보이는 영역 위에서부터의 y).
     /// 다음 레이아웃 뒤 같은 자리로 스크롤을 맞춘다 (MD-R3: 클릭 뒤 화면이 튀지 않게).
     anchor: Cell<Option<(i32, i32)>>,
+    /// 위치를 맞추기 전 위에서부터 지금 재게 할 첫 줄 (`restore_anchor`): 화면 위에서 높이가 바뀐 줄 (`remeasure`).
+    walk_from: Cell<Option<i32>>,
     /// 문서 맨 위에서 위로 스크롤할 수 없어 대신 늘린 위 여백 px (결함 B2). 스크롤로 접을 수 있으면 접는다.
     top_extra: Cell<i32>,
     base_top: i32,
@@ -169,8 +192,16 @@ pub struct Preview {
     raw_pads: RefCell<HashMap<u64, Rc<Vec<Pads>>>>,
     /// 높이·여백 값마다 하나씩 만드는 태그.
     height_tags: RefCell<HashMap<i32, gtk::TextTag>>,
+    fold_tags: RefCell<HashMap<i32, gtk::TextTag>>,
     pad_tags: RefCell<HashMap<i32, gtk::TextTag>>,
     font_base: RefCell<Option<Rc<FontBase>>>,
+    /// 블록 단위(열쇠: 표·이미지 `key`)의 줄마다 접은 높이 px ([`Self::folded_heights`]). 잰 Pango 컨텍스트가
+    /// 바뀌면(배율·글꼴 설정) 다시 잰다 ([`Self::remeasure`]).
+    folded: RefCell<HashMap<u64, Rc<[i32]>>>,
+    /// `folded`를 잰 Pango 컨텍스트 상태 ([`Self::context_serials`]; 없음: 아직 안 잼).
+    measured: RefCell<Option<([usize; 4], Metrics)>>,
+    /// 레이아웃 단계에서 본 편집 영역 너비 ([`Self::remeasure`]; 0: 아직 모름).
+    layout_width: Cell<i32>,
     /// 나머지 줄 칠하기: 다음에 볼 줄 (없으면 할 일 없음).
     sweep: Cell<Option<usize>>,
     /// 지금 훑기가 문서 맨 위(0)부터다: 끝나면 문서의 모든 블록을 한 번씩 본 것이라 캐시를 정리해도 된다.
@@ -288,6 +319,7 @@ impl Preview {
             scheduled: Cell::new(false),
             pending_edits: RefCell::new(Vec::new()),
             anchor: Cell::new(None),
+            walk_from: Cell::new(None),
             top_extra: Cell::new(0),
             base_top: view.top_margin(),
             bottom_extra: Cell::new(0),
@@ -298,8 +330,12 @@ impl Preview {
             note_tag,
             raw_pads: RefCell::new(HashMap::new()),
             height_tags: RefCell::new(HashMap::new()),
+            fold_tags: RefCell::new(HashMap::new()),
             pad_tags: RefCell::new(HashMap::new()),
             font_base: RefCell::new(None),
+            folded: RefCell::new(HashMap::new()),
+            measured: RefCell::new(None),
+            layout_width: Cell::new(0),
             sweep: Cell::new(None),
             sweep_full: Cell::new(false),
             sweep_scheduled: Cell::new(false),
@@ -379,7 +415,10 @@ impl Preview {
             let w2 = w.clone();
             clock.connect_local("layout", true, move |_| {
                 if let Some(p) = w2.upgrade() {
-                    p.restore_anchor();
+                    // 다시 칠했으면 위치 맞추기는 GTK가 바뀐 줄을 다시 잰 다음 레이아웃 단계에서 (`remeasure`가 요청).
+                    if !p.remeasure() {
+                        p.restore_anchor();
+                    }
                 }
                 None
             });
@@ -452,9 +491,49 @@ impl Preview {
         let Some(it) = v.buffer().iter_at_line(line) else {
             return;
         };
-        let (y, _) = v.line_yrange(&it);
-        let delta = (y - v.visible_rect().y()) - rel;
         let Some(adj) = v.vadjustment() else { return };
+        let measure = || (v.line_yrange(&it).0 - v.visible_rect().y()) - rel;
+        // 커서 줄이 든 표가 화면 위에서 시작하면, 표 첫 줄부터 커서 줄까지를 한 화면씩 스크롤하며 지금 재게 한다
+        // (위에서 아래로: 재는 줄이 늘 첫 문단 아래라 GTK의 화면 고정 보정이 끼지 않는다). 그 보정은 위 여백(`top_margin`)이
+        // 있으면 한 번에 그만큼 화면을 밀어(GTK 4.14 `changed_handler`가 `yoffset`을 스크롤 값으로 그대로 씀), 화면 위 표 줄이
+        // 나중에 재어질 때마다 맞춰 둔 커서 줄이 12px씩 밀렸다 (격자 표 아래쪽 행을 눌렀을 때, D45 ①).
+        // 접은 줄 높이를 다시 잰 뒤(`remeasure`)에는 높이가 바뀐 첫 줄(`walk_from`)부터.
+        // 한 걸음은 한 화면을 잰다. 줄 하나가 한 화면보다 높아도(칸이 아주 길게 감긴 원문 표 행) 걸음 두 번마다 줄을 하나 이상
+        // 지나므로(아래), 걸음 수를 그 사이 줄 수의 두 배로 묶어도 늘 커서 줄에 닿는다.
+        let unit_start = self.inner.try_borrow().ok().and_then(|inner| {
+            let u = inner
+                .analysis
+                .unit(inner.analysis.block_unit_of(line as usize)?)?;
+            Some(u.lines.start as i32)
+        });
+        let start = match (unit_start, self.walk_from.take()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        if let Some(start) = start.filter(|s| *s <= line)
+            && let Some(sit) = v.buffer().iter_at_line(start)
+            && v.line_yrange(&sit).0 < v.visible_rect().y()
+        {
+            let page = adj.page_size().max(1.0);
+            let mut y = v.line_yrange(&sit).0 as f64;
+            for _ in 0..=2 * (line - start) {
+                adj.set_value(y);
+                if y + page >= v.line_yrange(&it).0 as f64 || adj.value() < y - 0.5 {
+                    break;
+                }
+                // 다음 걸음은 화면 아래 끝에 걸친 줄의 시작으로 (그 위 줄은 이번에 다 쟀다). 그 줄이 화면을 통째로 덮으면
+                // (이번에 잰 줄) 그 끝으로. 걸음 두 번마다 줄을 하나 이상 지난다. 아직 안 잰 줄의 끝(추정 높이)으로는 가지 않는다:
+                // 그 사이 줄을 건너뛰면 나중에 재어지며 다시 밀린다.
+                let (bit, _) = v.line_at_y((y + page) as i32);
+                let (by, bh) = v.line_yrange(&bit);
+                y = if (by as f64) > y {
+                    by as f64
+                } else {
+                    (by + bh) as f64
+                };
+            }
+        }
+        let delta = measure();
         if delta == 0 {
             return;
         }
@@ -891,14 +970,26 @@ impl Preview {
         }
         // 원문/렌더링 표시(`raw`)만 바뀌었으면 태그는 그대로 둔다: 원문 줄 배경은 장식으로 그린다 (paint).
         // 커서가 긴 코드 블록에 드나들 때 블록 전체(강조 태그 포함)를 다시 붙이지 않게 (SYN-4).
+        // 이미 칠한 격자의 줄 자리가 바뀌면(편집 영역 너비 변경으로 행이 다시 감김, 배율·글꼴 변경) 그 표의 다른 줄 자리도
+        // 한꺼번에 다시 잡는다 (`fold_pixels`: 유휴 시간에 나눠 칠하면 그사이 프레임에서 격자와 줄 자리가 어긋난다).
+        // 받침 줄 자리(머리글 행)만 보면 본문 행이 다시 감길 때 놓친다: 자리 전체를 비교한다.
+        let regrid = p.slots.is_some()
+            && inner.applied[line]
+                .as_ref()
+                .is_some_and(|o| o.slots.is_some() && o.slots != p.slots);
         if let Some(old) = inner.applied[line].as_mut()
             && old.r.spans == p.r.spans
             && old.r.decos == p.r.decos
             && old.block_h == p.block_h
+            && old.fold_h == p.fold_h
             && old.pads == p.pads
             && old.note == p.note
         {
             old.r.raw = p.r.raw;
+            old.slots = p.slots;
+            if regrid {
+                self.regrid(buffer, inner, line, raw);
+            }
             return true;
         }
         let prev = if line > 0 {
@@ -915,18 +1006,64 @@ impl Preview {
         self.apply_line(buffer, line, &p, base, next_painted);
         inner.applied[line] = Some(p);
         inner.bases[line] = base;
+        if regrid {
+            self.regrid(buffer, inner, line, raw);
+        }
         true
+    }
+
+    /// 격자 받침 줄 `line`의 자리가 바뀐 뒤: 그 표의 이미 칠한 다른 줄을 지금 다시 칠한다 ([`Self::paint_line`]).
+    fn regrid(&self, buffer: &gtk::TextBuffer, inner: &mut Inner, line: usize, raw: &Range<usize>) {
+        if let Some(u) = inner
+            .analysis
+            .block_unit_of(line)
+            .and_then(|uid| inner.analysis.unit(uid))
+            .filter(|u| u.kind == UnitKind::Table && u.lines.start == line)
+        {
+            for l in u.lines.clone().skip(1) {
+                if inner.applied[l].is_some() {
+                    self.paint_line(buffer, inner, l, raw);
+                }
+            }
+        }
     }
 
     /// 순수 모듈 결과에 GTK 계층이 재는 값(블록 높이, 원문 표 칸 여백)을 더한다.
     fn compute(&self, inner: &Inner, line: usize, raw: bool) -> Painted {
         let mut r = inner.analysis.resolve(line, raw);
         let mut block_h = 0;
+        let mut slots = None;
         for d in &r.decos {
-            if let Deco::Block { unit, .. } = d
+            if let Deco::Block { unit, key } = d
                 && let Some(b) = self.block_for(&inner.analysis, *unit, &r)
+                && let Some(u) = inner.analysis.unit(*unit)
             {
-                block_h = b.height();
+                // 블록은 받침 줄 맨 위부터 그린다. 자리는 단위 줄마다 나눠 잡아 블록이 접은 줄까지 덮는다
+                // (`fold_pixels`: 받침 줄에만 잡으면 접은 줄이 블록 아래에 줄마다 약 2px씩 빈칸으로 남았다).
+                let px = b.fold_px(&self.folded_heights(inner, u.lines.clone(), *key));
+                block_h = px.first().map_or(1, |v| (*v).max(1));
+                slots = Some(px);
+            }
+        }
+        // 격자로 접은 표의 받침 줄 아닌 줄: 그 행 자리 (`fold_pixels`).
+        let mut fold_h = 0;
+        if block_h == 0
+            && !r.raw
+            && let Some(uid) = inner.analysis.block_unit_of(line)
+            && let Some(u) = inner.analysis.unit(uid)
+            && u.kind == UnitKind::Table
+            && line > u.lines.start
+        {
+            let ar = inner.analysis.resolve(u.lines.start, false);
+            if !ar.raw
+                && let Some(t) = inner.analysis.table(u)
+                && let Some(b) = self.block_for(&inner.analysis, uid, &ar)
+            {
+                fold_h = b
+                    .fold_px(&self.folded_heights(inner, u.lines.clone(), t.key))
+                    .get(line - u.lines.start)
+                    .copied()
+                    .unwrap_or(0);
             }
         }
         // 이미지 줄 (IMG-5): 썸네일이 아직 없으면(디코딩 중·찾을 수 없음) 원문 링크로 보인다.
@@ -976,6 +1113,8 @@ impl Preview {
         Painted {
             r,
             block_h,
+            fold_h,
+            slots,
             pads,
             note,
         }
@@ -1039,6 +1178,239 @@ impl Preview {
             "썸네일 반영: {} (다시 칠한 줄 {painted})",
             path.display()
         ));
+    }
+
+    /// 블록 단위 줄마다, 줄 전체를 접었을 때(`Hidden` + `Collapse`) GTK에서 그 줄이 글자만으로 차지하는 높이 px.
+    ///
+    /// GtkTextLayout은 줄 높이를 Pango 논리 높이의 **반올림**(`PANGO_PIXELS`, gtktextlayout.c `display->height`)으로 정한다.
+    /// 0.02배 글자의 논리 높이는 글꼴·대체 글꼴·화면 배율에 따라 소수 px이다 (배율 1: 2.00~2.01px, 배율 2: 0.32~0.40px).
+    /// 그래서 줄마다 같은 컨텍스트·속성으로 Pango 레이아웃을 만들어 같은 식으로 반올림한다 (올림인 `pixel_size`를 쓰던 첫
+    /// 구현은 한글 없는 본문 글꼴이나 배율 2에서 줄마다 1px 크게 잡아, 200행 표 뒤 글이 격자를 201px 덮었다).
+    /// 결과는 열쇠(`key`: 줄 글자 전체를 가린 표·이미지 열쇠)별로 캐시한다.
+    fn folded_heights(&self, inner: &Inner, lines: Range<usize>, key: u64) -> Rc<[i32]> {
+        if let Some(v) = self.folded.borrow().get(&key)
+            && v.len() == lines.len()
+        {
+            return v.clone();
+        }
+        // TextView가 줄 높이를 재는 바로 그 컨텍스트로 잰다. GTK 4.14 TextView는 화면 배율이 바뀌어도 이 컨텍스트를 바로 바꾸지
+        // 않아(스타일·시스템 설정이 바뀔 때만 `gtk_text_view_update_pango_contexts`) 위젯 기본 컨텍스트와 다를 수 있다.
+        // 글꼴은 위젯 기본 컨텍스트의 것(CSS 글꼴 = TextView 기본 글자 스타일): 창이 뜨기 전에는 줄 배치 컨텍스트에
+        // 아직 CSS 글꼴이 들어가 있지 않다 ("Sans"). 줄 배치는 그 컨텍스트가 아니라 기본 글자 스타일의 글꼴로 한다.
+        if self.measured.borrow().is_none() {
+            let m = (self.context_serials(), self.metrics());
+            *self.measured.borrow_mut() = Some(m);
+        }
+        let layout = gtk::pango::Layout::new(&self.view.ltr_context());
+        layout.set_font_description(self.view.pango_context().font_description().as_ref());
+        let attrs = gtk::pango::AttrList::new();
+        attrs.insert(gtk::pango::AttrFloat::new_scale(HIDDEN_SCALE));
+        attrs.insert(gtk::pango::AttrInt::new_letter_spacing(0));
+        layout.set_attributes(Some(&attrs));
+        let px = |h: i32| (h.max(0) + gtk::pango::SCALE / 2) / gtk::pango::SCALE;
+        let texts: Vec<&str> = lines
+            .map(|l| {
+                inner
+                    .analysis
+                    .lines
+                    .get(l)
+                    .and_then(|ln| inner.text.get(ln.start..ln.end))
+                    .unwrap_or("")
+            })
+            .collect();
+        // 줄마다 레이아웃을 만들면 표가 많은 문서에서 첫 칠하기가 눈에 띄게 늘었다: 표 하나를 줄바꿈으로 이어 한 번에 배치하고
+        // 줄(문단)마다 논리 높이를 읽는다 (너비 제한이 없어 문단 하나가 배치 줄 하나). 줄 수가 안 맞으면(줄 안의 다른 문단
+        // 구분 문자) 줄마다 잰다.
+        layout.set_text(&texts.join("\n"));
+        let mut v: Vec<i32> = Vec::with_capacity(texts.len());
+        let mut it = layout.iter();
+        loop {
+            v.push(px(it.line_extents().1.height()));
+            if !it.next_line() {
+                break;
+            }
+        }
+        if v.len() != texts.len() {
+            v = texts
+                .iter()
+                .map(|t| {
+                    layout.set_text(t);
+                    px(layout.extents().1.height())
+                })
+                .collect();
+        }
+        let v: Rc<[i32]> = v.into();
+        crate::logging::log(&format!(
+            "접은 줄 높이: {}줄 {:?}px",
+            v.len(),
+            v.iter().min().zip(v.iter().max())
+        ));
+        let mut cache = self.folded.borrow_mut();
+        // 표를 고칠 때마다 열쇠가 바뀐다: 지난 열쇠가 쌓이지 않게 넘치면 비운다 (다시 재는 값은 줄 수에 비례해 싸다).
+        if cache.len() >= FOLDED_CACHE {
+            cache.clear();
+        }
+        cache.insert(key, v.clone());
+        v
+    }
+
+    /// 접은 줄 높이·격자를 잰 Pango 컨텍스트(TextView 줄 배치용 `ltr_context`, 위젯 기본 컨텍스트)와 그 `serial`.
+    /// GTK가 컨텍스트를 바꿔 끼우면 `serial`이 같아도 다른 것이라 주소도 본다.
+    fn context_serials(&self) -> [usize; 4] {
+        let (l, d) = (self.view.ltr_context(), self.view.pango_context());
+        [
+            l.as_ptr() as usize,
+            l.serial() as usize,
+            d.as_ptr() as usize,
+            d.serial() as usize,
+        ]
+    }
+
+    /// 접은 줄 높이·격자 크기에 들어가는 컨텍스트 상태 ([`Metrics`]): 글꼴 맵, 글리프 위치 반올림, 본문 글꼴과 그 메트릭,
+    /// 시험 글자의 크기 (해상도·힌팅·메트릭 힌팅이 여기에 드러난다).
+    fn metrics(&self) -> Metrics {
+        let ltr = self.view.ltr_context();
+        let def = self.view.pango_context();
+        let desc = def.font_description().unwrap_or_default();
+        let m = def.metrics(Some(&desc), None);
+        let probe = |ctx: &gtk::pango::Context, scale: Option<f64>| {
+            let l = gtk::pango::Layout::new(ctx);
+            l.set_font_description(Some(&desc));
+            if let Some(sc) = scale {
+                let a = gtk::pango::AttrList::new();
+                a.insert(gtk::pango::AttrFloat::new_scale(sc));
+                l.set_attributes(Some(&a));
+            }
+            l.set_text("|가a😀");
+            let e = l.extents().1;
+            (e.width(), e.height())
+        };
+        let tiny = probe(&ltr, Some(HIDDEN_SCALE));
+        let full = probe(&ltr, None);
+        let grid = probe(&def, None);
+        let fm = |c: &gtk::pango::Context| c.font_map().map_or(0, |f| f.as_ptr() as usize);
+        Metrics {
+            font_maps: (fm(&ltr), fm(&def)),
+            round: (
+                ltr.is_round_glyph_positions(),
+                def.is_round_glyph_positions(),
+            ),
+            font: desc.to_string(),
+            body: [
+                m.ascent(),
+                m.descent(),
+                m.height(),
+                m.approximate_char_width(),
+            ],
+            probe: [tiny.1, full.0, full.1, grid.0, grid.1],
+        }
+    }
+
+    /// 레이아웃 단계마다 (`attach_anchor`, GTK가 스타일을 갱신하고 크기를 배정한 뒤, 그리기 전): 잰 뒤 Pango 컨텍스트가
+    /// 높이에 드러나게 바뀌었으면(화면 배율·글꼴·힌팅·DPI) 접은 줄 높이·격자·이미지 자리·원문 표 여백을 다시 재고, 이미 칠한
+    /// 블록 단위 줄 중 자리가 달라진 줄만 지금 다시 칠한 뒤 같은 프레임에서 다시 배정받게 한다 — 바뀐 컨텍스트로 그리는 첫
+    /// 프레임부터 자리가 맞다. 화면 맨 위 줄 위치는 다음 레이아웃 단계에서 되돌린다 (`restore_anchor`: 화면 위 줄 높이가 바뀌면
+    /// GTK의 화면 고정 보정이 줄마다 위 여백만큼 밀었다). 다시 칠했으면 `true` (docs/DEV.md 9절 "표 격자").
+    fn remeasure(&self) -> bool {
+        let t0 = Instant::now();
+        let now = self.context_serials();
+        let measured = self.measured.borrow().clone();
+        let metrics = match measured {
+            Some((serials, old)) if serials != now => {
+                let new = self.metrics();
+                if new == old {
+                    // 높이와 상관없는 변경 (창이 뜰 때 줄 배치 컨텍스트에 CSS 글꼴이 들어감 등).
+                    *self.measured.borrow_mut() = Some((now, new));
+                    false
+                } else {
+                    true
+                }
+            }
+            _ => false,
+        };
+        // 편집 영역 너비가 바뀌었으면(창이 처음 뜰 때 포함: 그 전 칠하기는 너비 제한 없이 쟀다) 화면에 보이는 블록 단위만 지금
+        // 다시 칠한다. 격자는 그릴 때 새 너비로 다시 만들어지므로, 유휴 시간의 다시 훑기(`resweep`)를 기다리면 그사이 프레임에서
+        // 격자와 줄 자리가 어긋났다. 나머지 줄은 그 다시 훑기가 칠한다.
+        let w = self.view.width();
+        let widened = w > 0 && self.layout_width.replace(w) != w;
+        if !metrics && !widened {
+            return false;
+        }
+        let Ok(mut inner) = self.inner.try_borrow_mut() else {
+            return false;
+        };
+        if metrics {
+            *self.measured.borrow_mut() = None;
+            self.folded.borrow_mut().clear();
+            self.blocks.borrow_mut().clear();
+            self.raw_pads.borrow_mut().clear();
+            self.images.clear_blocks();
+            *self.font_base.borrow_mut() = None;
+        }
+        if inner.text_dirty {
+            // 곧 render가 모두 다시 칠한다.
+            return false;
+        }
+        let near = if metrics {
+            0..inner.applied.len()
+        } else {
+            let raw = inner.raw.clone();
+            self.near_lines(&inner.analysis, &raw, inner.applied.len())
+        };
+        let v = &self.view;
+        let vis = v.visible_rect();
+        let (top_it, _) = v.line_at_y(vis.y());
+        let top = top_it.line();
+        let rel = v.line_yrange(&top_it).0 - vis.y();
+        let lines: Vec<usize> = inner
+            .analysis
+            .units
+            .iter()
+            .filter(|u| u.block.is_some() && u.lines.start < near.end && u.lines.end > near.start)
+            .flat_map(|u| u.lines.clone())
+            .filter(|l| inner.applied.get(*l).is_some_and(|a| a.is_some()))
+            .collect();
+        let buffer = v.buffer();
+        let raw = inner.raw.clone();
+        let mut painted = 0;
+        let mut first = None;
+        for l in lines {
+            if self.paint_line(&buffer, &mut inner, l, &raw) {
+                painted += 1;
+                first.get_or_insert(l as i32);
+            }
+        }
+        drop(inner);
+        if painted > 0 {
+            // 화면 맨 위 줄을 그 자리에 (커서 줄 고정이 걸려 있으면 그것을 따른다). 그 위에서 다시 칠한 첫 줄부터 위에서
+            // 아래로 지금 재게 한다(`restore_anchor`): 안 그러면 GTK가 그 줄들을 유휴 시간에 재는 동안 화면 위에서 시작한
+            // 격자가 아직 추정인 받침 줄 자리에 그려지고(너비 변경 뒤 1~3프레임), 잴 때마다 화면이 위 여백만큼 밀렸다.
+            if self.anchor.get().is_none() {
+                self.anchor.set(Some((top, rel)));
+            }
+            if let Some(f) = first.filter(|f| *f <= top) {
+                self.walk_from
+                    .set(Some(self.walk_from.get().map_or(f, |w| w.min(f))));
+            }
+            // 프레임 시계는 레이아웃 단계를 요청이 없어질 때까지(최대 4번) 되풀이한다: 이번 프레임 안에서 다시 잰다.
+            v.queue_allocate();
+            if let Some(c) = v.frame_clock() {
+                c.request_phase(gtk::gdk::FrameClockPhase::LAYOUT);
+            }
+        }
+        if metrics {
+            crate::logging::log(&format!(
+                "접은 줄 높이 다시 잼: 배율 {}, 다시 칠한 줄 {painted}, 화면 맨 위 줄 {top} ({:.2}ms)",
+                v.scale_factor(),
+                t0.elapsed().as_secs_f64() * 1000.0
+            ));
+        } else if painted > 0 {
+            crate::logging::log(&format!(
+                "너비 {w}: 보이는 블록 줄 {painted}개 다시 칠함 ({:.2}ms)",
+                t0.elapsed().as_secs_f64() * 1000.0
+            ));
+        }
+        painted > 0
     }
 
     fn font_base(&self) -> Rc<FontBase> {
@@ -1233,6 +1605,7 @@ impl Preview {
         if let Some(t) = &self.blank_tag
             && p.r.spans.is_empty()
             && p.block_h == 0
+            && p.fold_h == 0
             && lt.text.trim().is_empty()
         {
             buffer.apply_tag(t, &start, &end);
@@ -1249,6 +1622,12 @@ impl Preview {
         }
         if p.block_h > 0 {
             let tag = self.pool_tag(&self.height_tags, p.block_h, "lmp-blockh", |t, v| {
+                t.set_pixels_above_lines(v);
+            });
+            buffer.apply_tag(&tag, &start, &end);
+        }
+        if p.fold_h > 0 {
+            let tag = self.pool_tag(&self.fold_tags, p.fold_h, "lmp-foldh", |t, v| {
                 t.set_pixels_above_lines(v);
             });
             buffer.apply_tag(&tag, &start, &end);
@@ -1280,7 +1659,11 @@ impl Preview {
             return;
         }
         let on = start.tags();
-        let pools = [self.height_tags.borrow(), self.pad_tags.borrow()];
+        let pools = [
+            self.height_tags.borrow(),
+            self.fold_tags.borrow(),
+            self.pad_tags.borrow(),
+        ];
         let all = self
             .base_tags
             .iter()
@@ -1319,6 +1702,7 @@ impl Preview {
         *self.colors.borrow_mut() = Colors::new(p);
         // 표 격자의 링크 색은 레이아웃에 들어 있다: 다시 만든다.
         self.blocks.borrow_mut().clear();
+        self.folded.borrow_mut().clear();
         self.images.clear_blocks();
         let fg = |s: Style, c: &str| {
             if let Some(t) = self.tags.get(&s) {
@@ -1393,6 +1777,16 @@ impl Preview {
         let mut code_runs: Vec<(i32, i32)> = Vec::new();
         let mut run: Option<(i32, i32)> = None;
         let (mut it, _) = view.line_at_y(vis.y());
+        // 블록은 접은 줄까지 덮는다 (`compute`): 보이는 영역 맨 위가 접은 줄이면 받침 줄부터 훑어야 블록을 그린다.
+        if let Some(uid) = inner.analysis.block_unit_of(it.line().max(0) as usize)
+            && let Some(u) = inner.analysis.unit(uid)
+            && let Some(Some(p)) = inner.applied.get(u.lines.start)
+            && p.block_h > 0
+            && !p.r.raw
+            && let Some(a) = buffer.iter_at_line(u.lines.start as i32)
+        {
+            it = a;
+        }
         loop {
             let line = it.line().max(0) as usize;
             let (y, h) = view.line_yrange(&it);

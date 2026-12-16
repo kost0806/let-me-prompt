@@ -1,7 +1,7 @@
 //! 블록 대체 표시물 (docs/DEV.md 9절 "블록을 다른 표시물로 바꾸기").
 //!
-//! 커서 밖 여러 줄 단위(표, 다음 단계의 이미지 줄)는 원문 줄을 숨기고 접은 뒤, 단위 첫 줄(받침 줄)에
-//! "필요한 높이"만큼 자리를 잡고 그 자리에 [`BlockView`]를 직접 그린다. 버퍼는 건드리지 않는다
+//! 커서 밖 여러 줄 단위(표, 다음 단계의 이미지 줄)는 원문 줄을 숨기고 접은 뒤, 단위 줄들에 "필요한 높이"만큼
+//! 자리를 나눠 잡고([`fold_pixels`]) 단위 첫 줄(받침 줄) 맨 위부터 [`BlockView`]를 직접 그린다. 버퍼는 건드리지 않는다
 //! (INT-5: 저장 바이트·실행 취소·검색에 영향 없음).
 //!
 //! 블록 종류마다 할 일은 셋이다 — **크기 계산**([`BlockView::height`]), **그리기**([`BlockView::draw`]),
@@ -10,7 +10,7 @@
 //!
 //! 이 모듈은 위젯을 모른다: Pango 컨텍스트와 글꼴만 받는다 (단위 테스트는 pangocairo 컨텍스트로).
 
-use std::cell::Cell as StdCell;
+use std::cell::{Cell as StdCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -33,7 +33,7 @@ pub struct BlockColors {
 
 /// 블록 대체 표시물 하나. 좌표는 블록 왼쪽 위 기준 px.
 pub trait BlockView {
-    /// 받침 줄 위에 잡을 높이 (위·아래 여백 포함).
+    /// 블록 높이 (위·아래 여백 포함). 단위 줄들이 나눠 잡는다 ([`BlockView::fold_px`]).
     fn height(&self) -> i32;
     /// 그리기. `(x, y)`는 블록 왼쪽 위 (버퍼 좌표).
     fn draw(&self, snap: &gtk::Snapshot, x: f32, y: f32, c: &BlockColors);
@@ -41,6 +41,44 @@ pub trait BlockView {
     fn hit(&self, x: f64, y: f64) -> (usize, u32);
     /// 단위 안 줄(단위 첫 줄부터 센 번호)이 블록 안에서 보이는 y. 커서 줄 위치 고정에 쓴다.
     fn line_y(&self, rel_line: usize) -> Option<i32>;
+    /// 단위 줄마다 잡을 자리 px (`pixels-above-lines`, [`fold_pixels`]). `folded`: 단위 줄마다 접은 상태에서
+    /// 글자만으로 차지하는 높이 px.
+    fn fold_px(&self, folded: &[i32]) -> Rc<[i32]> {
+        fold_pixels(self.height(), folded, |r| self.line_y(r)).into()
+    }
+}
+
+/// 블록 단위 줄마다 잡을 자리 px (`pixels-above-lines`). 접은 줄(`Hidden` + `Collapse`)도 글자만으로 `folded[rel]`px
+/// (본문 14px·배율 1에서 2px, 배율 2에서 0px) 차지하므로, 자리를 받침 줄에만 두면 블록 아래에 그만큼 빈칸이 남는다
+/// (200행 표에서 약 400px).
+/// 그래서 줄 `rel`의 위가 블록 안 그 줄의 y(`line_y`; 첫 줄은 블록 맨 위)에 오게 줄마다 자리를 나눠 두고,
+/// 마지막 줄 끝이 블록 아래 끝(`height`)에 오게 한다. 블록 위 한 점을 GTK에 물으면(`line_at_y`) 그 행의 줄이
+/// 나오므로, 표가 원문으로 바뀔 때 GTK가 화면 맨 위 줄로 잡아 두는 줄(첫 문단)도 그 행이 된다 (D45 ①).
+/// docs/DEV.md 9절 "표 격자".
+pub fn fold_pixels(height: i32, folded: &[i32], line_y: impl Fn(usize) -> Option<i32>) -> Vec<i32> {
+    let lines = folded.len();
+    let mut tops: Vec<i32> = Vec::with_capacity(lines + 1);
+    // 줄 `rel`부터 끝까지의 접은 높이 합 (아래 줄들이 들어갈 자리를 남긴다).
+    let mut rest: i32 = folded.iter().sum();
+    for rel in 0..lines {
+        let want = if rel == 0 {
+            0
+        } else {
+            line_y(rel).unwrap_or(0)
+        };
+        let min = tops.last().map_or(0, |p| p + folded[rel - 1]);
+        tops.push(want.min(height - rest).max(min));
+        rest -= folded[rel];
+    }
+    let end = match tops.last() {
+        Some(p) => (p + folded[lines - 1]).max(height),
+        None => height,
+    };
+    tops.push(end);
+    tops.windows(2)
+        .zip(folded)
+        .map(|(w, h)| (w[1] - w[0] - h).max(0))
+        .collect()
 }
 
 /// 글꼴 바탕: 편집 영역의 Pango 컨텍스트 글꼴(CSS 본문 글꼴·크기)과 고정폭 글꼴 이름.
@@ -93,7 +131,12 @@ pub struct TableBlock {
     natural_width: f64,
     strike_y: f64,
     strike_h: f64,
+    /// [`BlockView::fold_px`] 캐시.
+    fold: RefCell<Option<FoldCache>>,
 }
+
+/// [`BlockView::fold_px`] 캐시: (줄마다 접은 높이, 줄마다 자리).
+type FoldCache = (Rc<[i32]>, Rc<[i32]>);
 
 impl TableBlock {
     /// `avail`: 표에 쓸 수 있는 너비 px (`None`이면 제한 없음: 창 크기를 아직 모를 때).
@@ -201,6 +244,7 @@ impl TableBlock {
             natural_width,
             strike_y,
             strike_h,
+            fold: RefCell::new(None),
         }
     }
 
@@ -344,6 +388,17 @@ impl BlockView for TableBlock {
         };
         let y = g.row_y.get(ri).copied().unwrap_or(0.0);
         Some((self.margin_top + y).round() as i32)
+    }
+
+    fn fold_px(&self, folded: &[i32]) -> Rc<[i32]> {
+        if let Some((f, v)) = self.fold.borrow().as_ref()
+            && **f == *folded
+        {
+            return v.clone();
+        }
+        let v: Rc<[i32]> = fold_pixels(self.height(), folded, |r| self.line_y(r)).into();
+        *self.fold.borrow_mut() = Some((folded.into(), v.clone()));
+        v
     }
 }
 
@@ -588,5 +643,35 @@ mod tests {
         // 줄 위치.
         assert_eq!(b.line_y(0), Some(b.margin_top as i32));
         assert!(b.line_y(2).unwrap() > b.line_y(0).unwrap());
+    }
+
+    #[test]
+    fn fold_pixels_cover_block() {
+        // 접은 줄 높이 h0를 빼고 나눈 자리 + 줄마다 h0 = 블록 높이: 블록 바로 아래에서 다음 줄이 시작한다.
+        let t = "| 환경 | 결과 |\n|:-|-:|\n| Chrome 131 | 재현됨 |\n| Firefox | 정상 |\n";
+        let b = block(t, None);
+        let px = b.fold_px(&[2, 2, 2, 2]);
+        assert_eq!(px.len(), 4);
+        assert_eq!(px.iter().sum::<i32>() + 4 * 2, b.height());
+        // 줄 위 = 격자 안 그 행의 y (구분 줄은 머리글 아래 경계, 그 다음 행은 h0만큼 밀림).
+        let top = |rel: usize| px[..rel].iter().sum::<i32>() + rel as i32 * 2;
+        assert_eq!(top(1), b.line_y(1).unwrap());
+        assert_eq!(top(2), b.line_y(2).unwrap() + 2);
+        assert_eq!(top(3), b.line_y(3).unwrap());
+        // 줄마다 접은 높이가 달라도(대체 글꼴, 배율 2에서 0px) 합은 블록 높이: 줄 위는 그 행 y.
+        let f = [3, 0, 2, 1];
+        let px = b.fold_px(&f);
+        assert_eq!(px.iter().sum::<i32>() + f.iter().sum::<i32>(), b.height());
+        let top = |rel: usize| px[..rel].iter().sum::<i32>() + f[..rel].iter().sum::<i32>();
+        assert_eq!(top(1), b.line_y(1).unwrap());
+        assert_eq!(top(3), b.line_y(3).unwrap());
+        // 줄 하나(이미지)는 받침 줄에 전부.
+        assert_eq!(fold_pixels(100, &[2], |_| Some(6)), vec![98]);
+        // 블록이 접은 높이 합보다 낮아도 음수 자리는 없다.
+        assert_eq!(
+            fold_pixels(3, &[2, 2, 2], |r| Some(r as i32)),
+            vec![0, 0, 0]
+        );
+        assert!(fold_pixels(10, &[], |_| None).is_empty());
     }
 }

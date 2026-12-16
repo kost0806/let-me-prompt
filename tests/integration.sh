@@ -1326,6 +1326,220 @@ t_table_click_big() {   # MD-R6 + G3, D45 ①: 허용하는 가장 큰 격자 �
   return 0
 }
 
+t_table_grid_gap() {   # TBL-1·2: 격자 바로 아래(아래 바깥 여백 4px 뒤)에서 다음 줄이 시작한다 — 접은 줄이 빈칸으로 남거나 격자를 덮지 않음 (200행·2행 표; 배율 2, 한글 없는 본문 글꼴)
+  new_case table_grid_gap
+  local R i after y2 ya h gap dark v sc font
+  # 변형: "배율 글꼴". 접은 줄 높이는 배율·대체 글꼴에 따라 줄마다 다르다 (배율 2는 0px, DejaVu Sans 본문의 한글 줄은 대체 글꼴 높이).
+  # 높이를 올림으로 잡던 빌드는 배율 2·DejaVu Sans에서 200행 표 뒤 글이 격자를 약 200px 덮었다.
+  for v in "1 " "2 " "1 DejaVu Sans"; do
+    sc=${v%% *}; font=${v#* }
+    rm -rf "$T/home/.config"
+    [[ -n "$font" ]] && printf '[appearance]\nfont = "%s"\n' "$font" | write_config
+    for R in 199 2; do
+      { printf '머리\n\n| 번호 | 값 |\n|---|---|\n'; for i in $(seq "$R"); do printf '| r%d 가 | 값 %d 😀 |\n' "$i" "$i"; done; printf '\n끝\n'; } >"$T/p$R.md"
+      after=$(( 4 + R ))   # 표 바로 다음 빈 줄
+      export LMP_LOG_LINE_Y="2,$after"
+      local n0; n0=$(cat "$T/log" 2>/dev/null | wc -l)
+      EXTRA_ENV="GDK_SCALE=$sc" start "$T/p$R.md" || return 1
+      # 2행 표는 다음 줄이 첫 화면 안: 처음 그린 프레임부터 자리가 맞아야 한다 (배율·글꼴을 창이 뜬 뒤 알고 다시 재면
+      # 그 전 프레임이 틀린 자리로 그려진다). 200행 표의 다음 줄은 첫 화면 밖이라 GTK가 아직 재지 않은 추정 자리다.
+      if (( R == 2 )); then
+        local first fh f2 fa
+        first=$(tail -n +$(( n0 + 1 )) "$T/log" | grep -a '줄 위치 ' | head -1)
+        fh=$(tail -n +$(( n0 + 1 )) "$T/log" | grep -a '표 격자: 줄 2 ' | tail -1 | sed 's/.* 높이 \([0-9]*\) .*/\1/')
+        f2=$(grep -o " 2=[-0-9]*" <<<"$first" | cut -d= -f2); fa=$(grep -o " $after=[-0-9]*" <<<"$first" | cut -d= -f2)
+        [[ "$fh" =~ ^[0-9]+$ && "$f2" =~ ^-?[0-9]+$ && "$fa" =~ ^-?[0-9]+$ ]] || { echo "  배율 $sc '$font': 첫 프레임 위치 로그 없음 ($first, 높이 $fh)"; return 1; }
+        gap=$(( fa - (f2 - 6) - fh ))
+        (( gap >= -1 && gap <= 2 )) || { echo "  배율 $sc '$font': 처음 그린 프레임에서 격자 아래와 다음 줄 사이 ${gap}px ($first, 높이 $fh)"; return 1; }
+      fi
+      key ctrl+End
+      sleep 0.6
+      h=$(grep -a '표 격자: 줄 2 ' "$T/log" | tail -1 | sed 's/.* 높이 \([0-9]*\) .*/\1/')
+      y2=$(line_y 2); ya=$(line_y "$after")
+      [[ "$h" =~ ^[0-9]+$ && "$y2" =~ ^-?[0-9]+$ && "$ya" =~ ^-?[0-9]+$ ]] || { echo "  배율 $sc '$font' $R행: 위치 로그 없음 (높이 $h, $(grep -a '줄 위치 ' "$T/log" | tail -1))"; return 1; }
+      # 창이 뜰 때 아무것도 바뀌지 않았으면 격자를 다시 만들지 않는다 (NFR-2: 표가 많은 문서의 첫 프레임).
+      ! tail -n +$(( n0 + 1 )) "$T/log" | grep -aq '다시 잼' || { echo "  배율 $sc '$font' $R행: 시작할 때 접은 줄 높이를 다시 잼: $(tail -n +$(( n0 + 1 )) "$T/log" | grep -a '다시 잼' | head -1)"; return 1; }
+      # 격자 위 = 첫 행 y − 위 바깥 여백 6px. 격자 아래 = 격자 위 + 높이(바깥 여백 포함).
+      gap=$(( ya - (y2 - 6) - h ))
+      (( gap >= -1 && gap <= 2 )) || { echo "  배율 $sc '$font' $R행: 격자 아래와 다음 줄 사이 ${gap}px (격자 첫 행 $y2, 높이 $h, 다음 줄 $ya)"; return 1; }
+      # 격자 아래쪽(접은 줄이 있는 자리)도 그려졌는가: 다음 줄 바로 위 40px 띠에 셀 글자(어두운 점)가 있다. 스크린샷은 장치 px.
+      import -window "$WID" "$T/g$R.png" 2>/dev/null
+      [[ -n "${SHOT_DIR:-}" ]] && cp "$T/g$R.png" "$SHOT_DIR/table_grid_gap_${sc}_${font// /}_$R.png"
+      dark=$(python3 - "$T/g$R.png" $(( (WIN_X0 + 20) * sc )) $(( (WIN_Y0 + ya - 40) * sc )) $(( (WIN_Y0 + ya - 6) * sc )) $(( 300 * sc )) <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("L")
+x0, y0, y1, w = int(sys.argv[2]), max(0, int(sys.argv[3])), int(sys.argv[4]), int(sys.argv[5])
+print(sum(1 for y in range(y0, y1) for x in range(x0, min(im.width, x0 + w)) if im.getpixel((x, y)) < 110))
+PY
+)
+      (( dark > 20 )) || { echo "  배율 $sc '$font' $R행: 다음 줄 바로 위에 격자가 안 보임 (어두운 점 $dark)"; return 1; }
+      key ctrl+Return; wait_exit
+      expect_rc 0 || return 1
+    done
+  done
+  unset LMP_LOG_LINE_Y
+  expect_quiet
+}
+
+t_table_grid_scale_live() {   # TBL-1·2: 창이 뜬 뒤 화면 배율이 바뀌어도(XSETTINGS Gdk/WindowScalingFactor 1 → 2 → 1) 그 뒤 그린 모든 프레임에서 격자 아래 빈칸·겹침 없음, 화면 위에 격자가 있어도 화면이 밀리지 않음
+  command -v xsettingsd >/dev/null || { echo "  (xsettingsd가 없어 건너뜀)"; return 77; }
+  new_case table_grid_scale_live
+  printf 'Gdk/WindowScalingFactor 1\n' >"$T/xs.conf"
+  xsettingsd -c "$T/xs.conf" >"$T/xs.log" 2>&1 &
+  local xs=$!
+  sleep 0.5
+  { printf '머리\n\n| 번호 | 값 |\n|---|---|\n'; printf '| r%d 가 | 값 %d 😀 |\n' 1 1 2 2; printf '\n끝\n'; } >"$T/p.md"
+  export LMP_LOG_LINE_Y="2,6"
+  start "$T/p.md" || { kill "$xs"; return 1; }
+  sleep 0.8
+  local sc n0 bad w0 w1
+  w0=$(xdotool getwindowgeometry "$WID" | sed -n 's/.*Geometry: \([0-9]*\)x.*/\1/p')
+  for sc in 2 1; do
+    n0=$(wc -l <"$T/log")
+    printf 'Gdk/WindowScalingFactor %d\n' "$sc" >"$T/xs.conf"; kill -HUP "$xs"
+    sleep 1.5
+    # 창(장치 px)이 커지고(화면 너비에서 멈춤) 다시 작아졌는가.
+    w1=$(xdotool getwindowgeometry "$WID" | sed -n 's/.*Geometry: \([0-9]*\)x.*/\1/p')
+    [[ "$w1" =~ ^[0-9]+$ && "$w0" =~ ^[0-9]+$ ]] && (( sc == 1 ? w1 < w0 : w1 > w0 )) || { echo "  배율 $sc로 바뀌지 않음 (창 너비 $w0 → $w1)"; kill "$xs"; return 1; }
+    w0=$w1
+    # 바뀐 뒤 프레임마다: 그때까지(바뀌기 전 포함) 마지막 격자 높이로 다음 줄 위 − 격자 아래.
+    bad=$(awk -v n0="$n0" '
+      /표 격자: 줄 2 / { if (match($0, /높이 [0-9]+/)) h = substr($0, RSTART + 6, RLENGTH - 6) + 0 }
+      /줄 위치 / && NR > n0 { n++; if (h == 0) { print "격자 높이 로그 없음"; exit }; a = b = ""
+        for (i = 1; i <= NF; i++) { if ($i ~ /^2=/) a = substr($i, 3) + 0; if ($i ~ /^6=/) b = substr($i, 3) + 0 }
+        g = b - (a - 6) - h; if (g < -1 || g > 2) { print "프레임 " n ": 빈칸 " g "px (" $0 ")"; exit } }
+      END { if (n == 0) print "프레임 없음" }' "$T/log")
+    [[ -z "$bad" ]] || { echo "  배율 $sc: $bad"; kill "$xs"; return 1; }
+  done
+  key ctrl+Return; wait_exit
+  expect_rc 0 || { kill "$xs"; return 1; }
+  # 화면 위에 200행 격자가 있을 때: 배율이 바뀌어 격자 행 자리를 다시 잡아도 화면이 밀리지 않는다 (화면 맨 위 글 줄이 프레임마다
+  # 그 자리 ±2px). 화면 위 줄을 GTK가 나중에 다시 잴 때마다 위 여백(12px)만큼 미는 보정 탓에, 맞추지 않던 빌드는 바꿀 때마다 36px 밀렸다.
+  printf 'Gdk/WindowScalingFactor 1\n' >"$T/xs.conf"; kill -HUP "$xs"; sleep 0.5
+  local i k target=$(( 199 + 5 + 40 )) yt y0 f
+  { printf '머리\n\n| 번호 | 값 |\n|---|---|\n'; for i in $(seq 199); do printf '| r%d 가 | 값 %d |\n' "$i" "$i"; done; printf '\n'; for i in $(seq 150); do printf '뒤 문단 %d\n' "$i"; done; } >"$T/q.md"
+  export LMP_LOG_LINE_Y="$target"
+  start "$T/q.md" || { kill "$xs"; return 1; }
+  for k in $(seq 1 200); do
+    xdotool mousemove --window "$WID" 300 150 click 5; sleep 0.06
+    yt=$(line_y "$target")
+    [[ "$yt" =~ ^-?[0-9]+$ ]] && (( yt < 60 )) && break
+  done
+  sleep 0.6
+  for sc in 2 1; do
+    y0=$(line_y "$target")
+    n0=$(wc -l <"$T/log")
+    printf 'Gdk/WindowScalingFactor %d\n' "$sc" >"$T/xs.conf"; kill -HUP "$xs"
+    sleep 1.5
+    grep -aq '다시 잼' <(tail -n +$(( n0 + 1 )) "$T/log") || { echo "  화면 위 격자: 배율 $sc에서 다시 재지 않음"; kill "$xs"; return 1; }
+    for f in $(tail -n +$(( n0 + 1 )) "$T/log" | grep -a '줄 위치 ' | grep -o " $target=[-0-9]*" | cut -d= -f2 | uniq); do
+      (( f - y0 <= 2 && y0 - f <= 2 )) || { echo "  화면 위 격자: 배율 $sc에서 화면 맨 위 줄 $target이 $y0 → $f"; kill "$xs"; return 1; }
+    done
+  done
+  kill "$xs"
+  unset LMP_LOG_LINE_Y
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet
+}
+
+t_table_grid_resize() {   # TBL-1·2, EDIT-5: 편집 영역 너비가 바뀌어 격자 행이 다시 감겨도, 바뀐 뒤 그린 모든 프레임에서 격자 아래 빈칸 없고 화면 맨 위 글 줄이 그 자리
+  new_case table_grid_resize
+  local long='셀 내용 조금 긴 칸 이 칸은 좁은 창에서 줄바꿈된다 셀 내용 조금 긴 칸 이 칸은 좁은 창에서 줄바꿈된다 셀 내용'
+  local R=120 i k w n0 bad
+  local after=$(( 4 + R )) target=$(( R + 5 + 40 ))
+  { printf '머리\n\n| 번호 | 값 |\n|---|---|\n'; for i in $(seq $R); do printf '| r%d | %s %d |\n' "$i" "$long" "$i"; done; printf '\n'; for i in $(seq 150); do printf '뒤 문단 %d\n' "$i"; done; } >"$T/p.md"
+  # 1) 표 끝이 화면 안: 다음 줄 위 − 격자 아래가 프레임마다 −1~2px.
+  export LMP_LOG_LINE_Y="2,$after"
+  start "$T/p.md" || return 1
+  key ctrl+Home
+  for k in $(seq 1 200); do
+    xdotool mousemove --window "$WID" 300 150 click 5; sleep 0.05
+    local ya; ya=$(line_y "$after")
+    [[ "$ya" =~ ^-?[0-9]+$ ]] && (( ya < 200 )) && break
+  done
+  sleep 0.6
+  for w in 420 900 500; do
+    n0=$(wc -l <"$T/log")
+    xdotool windowsize "$WID" $w 320; sleep 1.2
+    bad=$(awk -v n0="$n0" -v A="$after" '
+      /표 격자: 줄 2 / { if (match($0, /높이 [0-9]+/)) h = substr($0, RSTART + 6, RLENGTH - 6) + 0 }
+      /\] 줄 위치 / && NR > n0 { n++; a = b = ""
+        for (i = 1; i <= NF; i++) { if ($i ~ /^2=/) a = substr($i, 3) + 0; if ($i ~ ("^" A "=")) b = substr($i, length(A) + 2) + 0 }
+        g = b - (a - 6) - h; if (g < -1 || g > 2) { print "프레임 " n ": 빈칸 " g "px (" $0 ")"; exit } }
+      END { if (n == 0) print "프레임 없음" }' "$T/log")
+    [[ -z "$bad" ]] || { echo "  너비 $w: $bad"; return 1; }
+  done
+  kill_case
+  # 2) 표가 화면 위: 화면 맨 위 글 줄이 너비를 바꿀 때마다 그 자리 ±2px (전에는 바꿀 때마다 12px씩 밀렸다).
+  export LMP_LOG_LINE_Y="$target"
+  start "$T/p.md" || return 1
+  for k in $(seq 1 300); do
+    xdotool mousemove --window "$WID" 300 150 click 5; sleep 0.05
+    local yt; yt=$(line_y "$target")
+    [[ "$yt" =~ ^-?[0-9]+$ ]] && (( yt < 60 )) && break
+  done
+  sleep 0.6
+  local y0 y1
+  for w in 420 900 600; do
+    y0=$(line_y "$target")
+    xdotool windowsize "$WID" $w 320; sleep 1.2
+    y1=$(line_y "$target")
+    [[ "$y0" =~ ^-?[0-9]+$ && "$y1" =~ ^-?[0-9]+$ ]] && (( y1 - y0 <= 2 && y0 - y1 <= 2 )) || { echo "  너비 $w: 화면 맨 위 줄 $target이 $y0 → $y1"; return 1; }
+  done
+  unset LMP_LOG_LINE_Y
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet
+}
+
+t_table_click_tall() {   # MD-R6 + G3, D45 ①: 칸이 여러 줄로 감겨 원문이 아주 긴 200행 표의 아래쪽 행을 표 끝이 화면 위쪽에 있을 때 눌러도 누른 행은 그대로
+  # 커서 줄 고정은 표 첫 줄부터 커서 줄까지 한 화면씩 재는데, 걸음 수를 64번으로 묶던 빌드는 여기서 끝까지 닿지 못해 누른 행이 80px쯤 밀렸다.
+  # 150단어 칸은 원문 행 하나가 한 화면보다 높다: 한 화면씩만 걷던 빌드는 걸음이 모자라 누른 행이 100px쯤 밀렸다.
+  new_case table_click_tall
+  local R=199 i long words
+  local last=$(( 3 + R )) lines="" k
+  for k in $(seq 1 6); do lines+="$(( last - k + 1 )),"; done
+  export LMP_LOG_LINE_Y="${lines%,}"
+  local try step ly pick y yy ln after f
+  for words in 70 150; do
+  long=$(printf 'word%d ' $(seq "$words"))
+  { printf '머리\n\n| 번호 | 값 |\n|---|---|\n'; for i in $(seq "$R"); do printf '| r%d | %s|\n' "$i" "$long"; done; printf '\n끝1\n끝2\n'; } >"$T/p.md"
+  for try in 1 2; do
+    start "$T/p.md" || return 1
+    # GTK가 화면 밖 줄을 유휴 시간에 다 잴 때까지 기다린다: 재기 전에는 줄 높이를 추정으로 써서 Ctrl+End가 문서 끝까지 가지 못한다
+    # (아주 긴 줄바꿈 문단과 같음).
+    (( words > 100 )) && sleep 2
+    key ctrl+End
+    sleep 0.6
+    for step in $(seq 1 40); do
+      xdotool mousemove --window "$WID" 300 150 click 4; sleep 0.15
+      ly=$(line_y "$last")
+      [[ -n "$ly" && "$ly" != "?" ]] && (( ly > 20 )) && break
+    done
+    sleep 0.4
+    pick=""; y=""
+    for k in $(seq 1 6); do
+      ln=$(( last - k + 1 )); yy=$(line_y "$ln")
+      if [[ -n "$yy" && "$yy" != "?" ]] && (( yy > 10 && yy < 200 )); then pick=$ln; y=$yy; break; fi
+    done
+    [[ -n "$pick" ]] || { echo "  $try: 보이는 행 없음: $(grep -a '줄 위치 ' "$T/log" | tail -1)"; return 1; }
+    local n0; n0=$(grep -ac '줄 위치 ' "$T/log")
+    click_at $(( WIN_X0 + 35 )) $(( WIN_Y0 + y + 13 ))
+    grep -a '블록 클릭' "$T/log" | tail -1 | grep -q "→ $pick:" || { echo "  $try: 클릭 위치: $(grep -a '블록 클릭' "$T/log" | tail -1) (기대 줄 $pick)"; return 1; }
+    sleep 1.2
+    after=$(line_y "$pick")
+    (( after - y <= 2 && y - after <= 2 )) || { echo "  ${words}단어 $try: 누른 행 $pick이 화면에서 움직임: $y → $after"; return 1; }
+    # 누른 뒤 그린 프레임마다 (표가 원문으로 바뀐 뒤 줄 높이를 다시 재는 동안에도) 그 자리.
+    for f in $(grep -a '줄 위치 ' "$T/log" | tail -n +$(( n0 + 1 )) | grep -o " $pick=[-0-9]*" | cut -d= -f2 | uniq); do
+      (( f - y <= 2 && y - f <= 2 )) || { echo "  ${words}단어 $try: 누른 뒤 한 프레임에서 행 $pick이 $y → $f"; return 1; }
+    done
+    kill_case
+  done
+  done
+  unset LMP_LOG_LINE_Y
+  return 0
+}
+
 t_table_bytes_unchanged() {   # INT-5: 표가 있는 문서(CRLF, BOM)를 격자↔원문으로 오가고 눌러도 저장 바이트·수정 시각 그대로, 실행 취소도 안 건드림
   new_case table_bytes
   local doc='\xef\xbb\xbf앞 문단\r\n\r\n| 가 | 나 | 다 |\r\n|:-:|---|--:|\r\n| `a|b` | \\| | &amp; |\r\n| 아주 긴 셀 내용이 들어가서 창보다 넓어지는 표의 칸 아주 긴 셀 내용이 들어가서 창보다 넓어지는 표의 칸 | x | y |\r\n\r\n> | 인용 | 안 |\r\n> |---|---|\r\n> | 1 | 2 |\r\n\r\n끝'
@@ -3734,7 +3948,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   file_panel_defer file_close_wait file_settings syntax_inserted_file
   file_preedit_insert file_lone_cr file_unreadable file_drop_url file_replace_selection file_in_code_block
   preedit_late_commit file_request_during_settle file_in_code_closing
-  git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep table_click_big
+  git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep table_click_big table_click_tall table_grid_gap table_grid_scale_live table_grid_resize
 
   update_notice update_notice_foreign_link update_check_off update_no_notice update_state_corrupt)
 
