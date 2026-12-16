@@ -133,12 +133,9 @@ impl TableBlock {
                 let (_, logical) = layout.extents();
                 natural[ci] = natural[ci].max(px(logical.width()));
                 if !cell.text.is_empty() {
-                    // 줄일 수 있는 한계: 단어 단위로 줄바꿈했을 때 가장 넓은 단어 (상한 MIN_COL_EM).
-                    let probe = layout.copy();
-                    probe.set_wrap(pango::WrapMode::Word);
-                    probe.set_width(1);
-                    let (_, l) = probe.extents();
-                    minimum[ci] = minimum[ci].max(px(l.width()).min(min_cap));
+                    // 줄일 수 있는 한계: 공백으로 나눈 가장 넓은 단어 (상한 MIN_COL_EM).
+                    // Pango 줄바꿈 탐침은 한글 음절 사이마다 끊을 수 있어 "이름"이 "이/름"이 되므로 쓰지 않는다.
+                    minimum[ci] = minimum[ci].max(widest_word(&layout, &cell.text).min(min_cap));
                 }
                 let strikes = cell
                     .runs
@@ -383,6 +380,27 @@ struct Entry {
     used: StdCell<u32>,
 }
 
+/// 줄바꿈 없는 레이아웃에서 공백으로 나눈 단어 중 가장 넓은 것의 너비 (px).
+fn widest_word(layout: &pango::Layout, text: &str) -> f64 {
+    let x = |i: usize| layout.index_to_pos(i as i32).x() as f64 / pango::SCALE as f64;
+    let mut best = 0.0f64;
+    let mut start = None;
+    for (i, ch) in text
+        .char_indices()
+        .chain(std::iter::once((text.len(), ' ')))
+    {
+        match (ch.is_whitespace(), start) {
+            (false, None) => start = Some(i),
+            (true, Some(s)) => {
+                best = best.max((x(i) - x(s)).abs());
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    best.ceil()
+}
+
 /// 블록 표시물 캐시. 열쇠는 내용 값(`Table::key`)이라 위쪽 줄이 늘고 줄어도 다시 만들지 않는다
 /// (블록 안 줄 번호는 단위 첫 줄 기준이다).
 #[derive(Default)]
@@ -542,6 +560,8 @@ mod tests {
         assert!(fit.width() <= 400.0, "{}", fit.width());
         // 줄바꿈된 행은 더 높다.
         assert!(fit.row_heights()[1] > free.row_heights()[1] * 1.5);
+        // 짧은 한글 단어 열("이름")은 음절 사이에서 끊지 않는다: 머리글 행 높이 그대로.
+        assert_eq!(fit.row_heights()[0], free.row_heights()[0]);
     }
 
     #[test]
