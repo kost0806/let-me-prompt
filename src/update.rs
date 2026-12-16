@@ -637,24 +637,53 @@ impl Drop for TempDir {
     }
 }
 
-/// 남은 임시 파일·폴더 정리 (D42 ③): 이름이 `<접두어><pid>.<…>`이고, 지금 사용자 것이고, 그 pid의
-/// 프로세스가 없을 때만 지운다. 링크는 따라가지도 지우지도 않는다. 지운 개수.
-pub fn clean_stale(dir: &Path, prefixes: &[&str]) -> usize {
+/// 남은 임시 파일의 이름 모양 (D44 ⑤): 접두어 뒤에 `.`으로 나뉜 숫자 `fields`개(첫째가 pid), 그리고 종류.
+#[derive(Clone, Copy)]
+pub struct Stale {
+    pub prefix: &'static str,
+    pub fields: usize,
+    /// `true`면 0700 폴더([`TempDir`]), `false`면 일반 파일([`create_staged`]).
+    pub dir: bool,
+}
+
+/// [`create_staged`]가 `dir`에 만드는 `.{name}.lmp-tmp.<pid>.<n>`.
+const fn staged(prefix: &'static str) -> Stale {
+    Stale {
+        prefix,
+        fields: 2,
+        dir: false,
+    }
+}
+
+/// [`TempDir`]의 `lmp-update.<pid>.<ms>.<n>`.
+const TMP_STALE: Stale = Stale {
+    prefix: TMP_PREFIX,
+    fields: 3,
+    dir: true,
+};
+
+/// 이보다 새것은 지우지 않는다 (D44 ⑤: HOME을 여러 컴퓨터가 공유하면 pid만으로는 다른 컴퓨터의 진행 중인 것을 모른다).
+pub const STALE_AGE: Duration = Duration::from_secs(3600);
+
+/// 남은 임시 파일·폴더 정리 (D42 ③, D44 ⑤). 모두 맞을 때만 지운다: 이름이 `shapes` 중 하나와 정확히 같은 모양,
+/// 그 pid의 프로세스가 없음, 지금 사용자 것, 링크가 아님(따라가지도 않음), 종류가 맞음(폴더는 0700),
+/// 마지막으로 바뀐 지 [`STALE_AGE`] 이상. 지운 개수.
+pub fn clean_stale(dir: &Path, shapes: &[Stale]) -> usize {
     use std::os::unix::fs::MetadataExt;
     let Ok(rd) = fs::read_dir(dir) else {
         return 0;
     };
     // SAFETY: geteuid는 인자 없는 시스템 호출.
     let uid = unsafe { libc::geteuid() };
+    let now = std::time::SystemTime::now();
     let mut n = 0;
     for e in rd.flatten() {
         let name = e.file_name();
         let name = name.to_string_lossy();
-        let Some(pid) = prefixes
-            .iter()
-            .find_map(|p| name.strip_prefix(p))
-            .and_then(stale_pid)
-        else {
+        let Some((shape, pid)) = shapes.iter().find_map(|s| {
+            let rest = name.strip_prefix(s.prefix)?;
+            stale_pid(rest, s.fields).map(|pid| (s, pid))
+        }) else {
             continue;
         };
         if pid_alive(pid) {
@@ -664,28 +693,40 @@ pub fn clean_stale(dir: &Path, prefixes: &[&str]) -> usize {
         let Ok(m) = fs::symlink_metadata(&p) else {
             continue;
         };
-        if m.uid() != uid {
+        let kind_ok = if shape.dir {
+            m.is_dir() && m.mode() & 0o777 == 0o700
+        } else {
+            m.is_file()
+        };
+        let old = m
+            .modified()
+            .ok()
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age >= STALE_AGE);
+        if m.uid() != uid || !kind_ok || !old {
             continue;
         }
-        let removed = if m.is_dir() {
+        let removed = if shape.dir {
             fs::remove_dir_all(&p).is_ok()
-        } else if m.is_file() {
-            fs::remove_file(&p).is_ok()
         } else {
-            false
+            fs::remove_file(&p).is_ok()
         };
         n += usize::from(removed);
     }
     n
 }
 
-/// `<pid>.<나머지>`에서 pid (나머지가 비어 있으면 `None`).
-fn stale_pid(rest: &str) -> Option<i32> {
-    let (p, tail) = rest.split_once('.')?;
-    if p.is_empty() || tail.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+/// `<pid>.<숫자>…`(숫자 `fields`개, 모두 비어 있지 않은 십진수)에서 pid.
+fn stale_pid(rest: &str, fields: usize) -> Option<i32> {
+    let parts: Vec<&str> = rest.split('.').collect();
+    if parts.len() != fields
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+    {
         return None;
     }
-    p.parse::<i32>().ok().filter(|&p| p > 0)
+    parts[0].parse::<i32>().ok().filter(|&p| p > 0)
 }
 
 /// 그 pid의 프로세스가 있는가 (다른 사용자 것이라 신호를 못 보내도 있음으로 본다).
@@ -698,17 +739,34 @@ pub fn pid_alive(pid: i32) -> bool {
 }
 
 /// `lmp update`·편집 창 확인이 남길 수 있는 임시 파일 전부 (D42 ③, 리뷰 M2·L3): `$TMPDIR/lmp-update.*`(gh 확인용),
-/// 설치 폴더의 `.lmp.lmp-tmp.*`(교체 중), 데이터 폴더의 `lmp.prev`·`install.toml`, 상태 폴더의 확인 기록 임시 파일.
-pub fn clean_stale_all(env: EnvFn, bin_dir: Option<&Path>) -> usize {
-    let mut n = clean_stale(&std::env::temp_dir(), &[TMP_PREFIX]);
-    if let Some(d) = bin_dir {
-        n += clean_stale(d, &[".lmp.lmp-tmp."]);
+/// 설치 폴더의 `.lmp.lmp-tmp.*`(교체 중. `bin`이 링크면 그 대상 폴더도), 데이터 폴더의 `lmp.prev`·`install.toml`,
+/// 상태 폴더의 확인 기록 임시 파일.
+pub fn clean_stale_all(env: EnvFn, bin: Option<&Path>) -> usize {
+    let mut n = clean_stale(&std::env::temp_dir(), &[TMP_STALE]);
+    if let Some(b) = bin {
+        let mut dirs: Vec<PathBuf> = b.parent().map(Path::to_path_buf).into_iter().collect();
+        if let Some(r) = fs::canonicalize(b)
+            .ok()
+            .and_then(|r| r.parent().map(Path::to_path_buf))
+            && !dirs.contains(&r)
+        {
+            dirs.push(r);
+        }
+        for d in &dirs {
+            n += clean_stale(d, &[staged(".lmp.lmp-tmp.")]);
+        }
     }
     if let Some(d) = crate::paths::data_dir(env) {
-        n += clean_stale(&d, &[".lmp.prev.lmp-tmp.", ".install.toml.lmp-tmp."]);
+        n += clean_stale(
+            &d,
+            &[
+                staged(".lmp.prev.lmp-tmp."),
+                staged(".install.toml.lmp-tmp."),
+            ],
+        );
     }
     if let Some(d) = crate::paths::state_dir(env) {
-        n += clean_stale(&d, &[".update-check.toml.lmp-tmp."]);
+        n += clean_stale(&d, &[staged(".update-check.toml.lmp-tmp.")]);
     }
     n
 }
@@ -1138,7 +1196,7 @@ pub fn background_check(env: EnvFn, now: i64) -> Option<Version> {
     }
     // 지난번에 끝나지 못한 lmp가 남긴 임시 파일 (D42 ③). 하루 한 번, 이 작업 스레드에서.
     let bin = crate::install::Layout::from_env(env).map(|l| l.bin);
-    let cleaned = clean_stale_all(env, bin.as_deref().and_then(Path::parent));
+    let cleaned = clean_stale_all(env, bin.as_deref());
     if cleaned > 0 {
         log(&format!("업데이트 확인: 남은 임시 파일 {cleaned}개 지움"));
     }
@@ -1419,7 +1477,8 @@ mod tests {
 
     #[test]
     fn stale_temp_cleanup() {
-        use std::os::unix::fs::symlink;
+        use std::os::unix::fs::{DirBuilderExt as _, symlink};
+        use std::time::SystemTime;
         let dir = std::env::temp_dir().join(format!("lmp-upd-stale-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -1431,36 +1490,73 @@ mod tests {
         let me = std::process::id();
         assert!(pid_alive(me as i32));
         assert!(pid_alive(1)); // 다른 사용자(또는 init)라도 있음으로 본다
+        // 마지막으로 바뀐 때를 `secs`초 전으로 (D44 ⑤의 나이 시험).
+        let age = |n: &str, secs: u64| {
+            let t = SystemTime::now() - Duration::from_secs(secs);
+            fs::File::open(dir.join(n))
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        };
         let f = |n: String| {
             fs::write(dir.join(&n), b"x").unwrap();
+            age(&n, 2 * 3600);
+            n
+        };
+        let d = |n: String, mode: u32| {
+            fs::DirBuilder::new()
+                .mode(mode)
+                .create(dir.join(&n))
+                .unwrap();
+            fs::write(dir.join(&n).join("lmp-x86_64-linux"), b"x").unwrap();
+            age(&n, 2 * 3600);
             n
         };
         let dead_file = f(format!(".lmp.lmp-tmp.{dead}.0"));
-        let live_file = f(format!(".lmp.lmp-tmp.{me}.0"));
-        let other = f(format!(".other.lmp-tmp.{dead}.0"));
-        let no_tail = f(format!(".lmp.lmp-tmp.{dead}"));
-        let not_pid = f(".lmp.lmp-tmp.12a.0".into());
-        let dead_dir = format!("lmp-update.{dead}.123.0");
-        fs::create_dir(dir.join(&dead_dir)).unwrap();
-        fs::write(dir.join(&dead_dir).join("lmp-x86_64-linux"), b"x").unwrap();
-        // 링크는 따라가지도 지우지도 않는다.
+        let dead_dir = d(format!("lmp-update.{dead}.123.0"), 0o700);
+        // 지우지 않는 것: 살아 있는 pid, 다른 접두어, 모양이 다름(숫자 개수·숫자 아님·빈 칸), 폴더가 아니거나 0700이 아님,
+        // 1시간이 안 됨, 링크.
+        let keep = [
+            f(format!(".lmp.lmp-tmp.{me}.0")),
+            f(format!(".other.lmp-tmp.{dead}.0")),
+            f(format!(".lmp.lmp-tmp.{dead}")),
+            f(format!(".lmp.lmp-tmp.{dead}.0.1")),
+            f(format!(".lmp.lmp-tmp.{dead}.0x")),
+            f(format!(".lmp.lmp-tmp.{dead}..0")),
+            f(".lmp.lmp-tmp.12a.0".into()),
+            f(format!("lmp-update.{dead}.123")),
+            f(format!("lmp-update.{dead}.1.2.3")),
+            d(format!("lmp-update.{dead}.123.1"), 0o755),
+            d(format!(".lmp.lmp-tmp.{dead}.9"), 0o700),
+        ];
+        let fresh = f(format!(".lmp.lmp-tmp.{dead}.2"));
+        age(&fresh, 3500);
+        let fresh_dir = d(format!("lmp-update.{dead}.123.2"), 0o700);
+        age(&fresh_dir, 60);
         let target = f("target".into());
         let link = format!(".lmp.lmp-tmp.{dead}.1");
         symlink(dir.join(&target), dir.join(&link)).unwrap();
-        let n = clean_stale(&dir, &[".lmp.lmp-tmp.", "lmp-update."]);
-        assert_eq!(n, 2);
+        let shapes = [staged(".lmp.lmp-tmp."), TMP_STALE];
+        assert_eq!(clean_stale(&dir, &shapes), 2);
         assert!(!dir.join(&dead_file).exists());
         assert!(!dir.join(&dead_dir).exists());
-        for keep in [&live_file, &other, &no_tail, &not_pid, &target] {
-            assert!(dir.join(keep).exists(), "{keep}");
+        for k in keep.iter().chain([&fresh, &fresh_dir, &target]) {
+            assert!(dir.join(k).exists(), "{k}");
         }
         assert!(fs::symlink_metadata(dir.join(&link)).is_ok());
-        assert_eq!(stale_pid("123.0"), Some(123));
-        assert_eq!(stale_pid("123"), None);
-        assert_eq!(stale_pid("0.1"), None);
-        assert_eq!(stale_pid("-5.1"), None);
-        assert_eq!(stale_pid("99999999999.1"), None);
-        assert_eq!(clean_stale(&dir.join("없음"), &["x"]), 0);
+        // 1시간이 지나면 지운다.
+        age(&fresh, 3601);
+        age(&fresh_dir, 3601);
+        assert_eq!(clean_stale(&dir, &shapes), 2);
+        assert_eq!(stale_pid("123.0", 2), Some(123));
+        assert_eq!(stale_pid("123.4.5", 3), Some(123));
+        assert_eq!(stale_pid("123.4.5", 2), None);
+        assert_eq!(stale_pid("123", 2), None);
+        assert_eq!(stale_pid("0.1", 2), None);
+        assert_eq!(stale_pid("-5.1", 2), None);
+        assert_eq!(stale_pid("+5.1", 2), None);
+        assert_eq!(stale_pid("99999999999.1", 2), None);
+        assert_eq!(clean_stale(&dir.join("없음"), &shapes), 0);
         fs::remove_dir_all(&dir).unwrap();
     }
 
