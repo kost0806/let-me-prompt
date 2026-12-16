@@ -127,6 +127,8 @@ pub enum Style {
     CodeFence,
     /// 링크 텍스트.
     Link,
+    /// 원문 이미지 링크 줄의 경로 (`](`와 `)` 사이, 시안 ImagePaste).
+    LinkPath,
     /// 원문 기호를 보조 색으로 보인다 (원문 줄).
     Syntax,
     /// 숨김. 렌더링된 줄의 기호 (GTK에서는 아주 작은 투명 글자, ui/preview.rs 참고).
@@ -206,6 +208,8 @@ enum LineBlock {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mark {
     Syntax,
+    /// 이미지 링크의 경로 (원문에서 [`Style::LinkPath`]).
+    LinkPath,
     Strong,
     Emph,
     Strike,
@@ -373,6 +377,23 @@ impl Builder<'_> {
         for g in gaps {
             self.mark(g, Mark::Syntax);
         }
+    }
+
+    /// 이미지 하나만 있는 줄의 기호: [`Self::syntax_gaps`]와 같되 마지막 틈 `](경로)`의 경로를 따로 칠한다.
+    fn image_syntax(&mut self, r: &Range<usize>, children: &[Range<usize>]) {
+        let tail = children.last().map_or(r.start, |c| c.end.max(r.start));
+        let path = self.text[tail..r.end]
+            .find("](")
+            .map(|i| tail + i + 2)
+            .filter(|&s| s < r.end && self.text.as_bytes()[r.end - 1] == b')' && s < r.end - 1);
+        let Some(ps) = path else {
+            self.syntax_gaps(r, children);
+            return;
+        };
+        let pe = r.end - 1;
+        self.syntax_gaps(&(r.start..ps), children);
+        self.mark(ps..pe, Mark::LinkPath);
+        self.mark(pe..r.end, Mark::Syntax);
     }
 }
 
@@ -622,8 +643,8 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
                             continue;
                         }
                         b.set_block(lines.clone(), LineBlock::Image);
-                        // 원문 상태: `![`와 `](경로)`는 기호 색 (시안 ImagePaste).
-                        b.syntax_gaps(&f.range, &f.children);
+                        // 원문 상태: `![`, `](`, `)`는 기호 색, 경로는 그보다 진한 색 (시안 ImagePaste).
+                        b.image_syntax(&f.range, &f.children);
                         let id = b.add_unit(lines, UnitKind::Image);
                         let key = {
                             use std::hash::{Hash, Hasher};
@@ -879,6 +900,8 @@ impl Analysis {
                 Mark::Strike => span(&mut out, s, e, Style::Strike),
                 Mark::Code => span(&mut out, s, e, Style::Code),
                 Mark::Link => span(&mut out, s, e, Style::Link),
+                Mark::LinkPath if raw => span(&mut out, s, e, Style::LinkPath),
+                Mark::LinkPath => span(&mut out, s, e, Style::Hidden),
                 Mark::TaskDone => span(&mut out, s, e, Style::Muted),
                 Mark::Syntax if raw => span(&mut out, s, e, Style::Syntax),
                 Mark::Syntax => span(&mut out, s, e, Style::Hidden),
@@ -1343,10 +1366,27 @@ mod tests {
         let r = a.resolve(1, false);
         assert!(r.spans.iter().any(|s| s.style == Style::Collapse));
         assert!(matches!(r.decos[..], [Deco::Block { key, .. }] if key == img.key));
-        // 원문: `![`·`](경로)`만 기호 색, 설명은 그대로, 숨김 없음.
+        // 원문: `![`·`](`·`)`는 기호 색, 경로는 경로 색, 설명은 그대로, 숨김 없음 (시안 ImagePaste).
         let p = pieces(t, true);
         assert!(has(&p[1], Style::Syntax, "!["));
-        assert!(has(&p[1], Style::Syntax, "](/c/a.png)"));
+        assert!(has(&p[1], Style::Syntax, "]("));
+        assert!(has(&p[1], Style::LinkPath, "/c/a.png"));
+        assert!(has(&p[1], Style::Syntax, ")"));
+        assert!(has(&p[2], Style::LinkPath, "</c/b c.png>"));
+        assert!(
+            p[1].iter()
+                .chain(&p[2])
+                .all(|(s, x)| *s != Style::Syntax || !x.contains(".png"))
+        );
+        let e = pieces("![](/e.png)", true);
+        assert_eq!(
+            e[0],
+            vec![
+                (Style::Syntax, "![](".to_string()),
+                (Style::LinkPath, "/e.png".to_string()),
+                (Style::Syntax, ")".to_string())
+            ]
+        );
         assert!(p[1].iter().all(|(s, _)| *s != Style::Hidden));
         assert!(a.resolve(1, true).decos.is_empty());
         assert_eq!(a.raw_lines(1, 1), 1..2);

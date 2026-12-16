@@ -38,10 +38,15 @@ pub struct HintBar {
     flash_undo: gtk::Box,
     flash: RefCell<Option<Flash>>,
     flash_gen: Cell<u32>,
+    /// 저장 알림([`FlashKind::Done`])이 보이는지가 바뀔 수 있을 때 부른다 (상단 바 이미지 버튼 강조, 시안 ImagePaste).
+    done_watch: RefCell<Option<DoneWatch>>,
     error: RefCell<Option<String>>,
     warnings: RefCell<Vec<String>>,
     info: RefCell<Option<(String, String)>>,
 }
+
+/// [`HintBar::set_done_watch`]에 넘기는 것.
+type DoneWatch = Box<dyn Fn(bool)>;
 
 /// 잠깐 알림의 종류.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,6 +233,7 @@ impl HintBar {
             flash_undo,
             flash: RefCell::new(None),
             flash_gen: Cell::new(0),
+            done_watch: RefCell::new(None),
             error: RefCell::new(None),
             warnings: RefCell::new(Vec::new()),
             info: RefCell::new(None),
@@ -304,6 +310,11 @@ impl HintBar {
         self.refresh();
     }
 
+    /// 저장 알림이 보이는지 알려 줄 곳 ([`Self::flash`]·[`Self::end_flash`] 뒤 등 상태를 다시 정할 때마다 부른다).
+    pub fn set_done_watch(&self, f: DoneWatch) {
+        *self.done_watch.borrow_mut() = Some(f);
+    }
+
     /// 지금 `Ctrl+Z 되돌리기` 알림이 보이는가.
     pub fn flash_has_undo(&self) -> bool {
         self.flash.borrow().as_ref().is_some_and(|f| f.undo)
@@ -332,6 +343,15 @@ impl HintBar {
             self.root.remove_css_class(c);
         }
         self.flash_box.set_visible(state == "notice");
+        if let Some(f) = self.done_watch.borrow().as_ref() {
+            let done = state == "notice"
+                && self
+                    .flash
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|f| f.kind == FlashKind::Done);
+            f(done);
+        }
         self.default_box.set_visible(state == "default");
         self.panel_box.set_visible(state == "panel");
         self.error_box.set_visible(state == "error");

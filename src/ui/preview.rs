@@ -1139,6 +1139,7 @@ impl Preview {
             }
         };
         fg(Style::Syntax, p.syntax);
+        fg(Style::LinkPath, p.link_path);
         fg(Style::Muted, p.muted);
         fg(Style::CodeFence, p.syntax);
         fg(Style::Link, p.accent);
@@ -1792,6 +1793,7 @@ fn create_tags(
         t.set_scale(CODE_SCALE);
     });
     add(Style::Syntax, &|_| {});
+    add(Style::LinkPath, &|_| {});
     add(Style::Conceal, &|t| {
         t.set_foreground_rgba(Some(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.001)));
     });

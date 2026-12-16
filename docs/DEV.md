@@ -731,6 +731,9 @@ examples/drag_source.rs  테스트용: 파일을 끌어 오는 창 (파일 관�
 - **안내 줄** (IMG-6): `HintBar::flash` — 우선순위는 12절 (오류 > 잠깐 알림 > 기록 패널 > 경고 > 정보 > 기본). 4초 뒤 `end_flash(세대)`.
   저장: 파란색 + 체크 아이콘 "이미지를 저장하고 링크를 넣었어요 · W×H · 용량" + `Ctrl+Z` 되돌리기 칩.
   여러 개면 "이미지 N개를 … · 합계 용량". 거절·실패는 노란색 경고 모양(칩 없음). 로그 "안내 줄 알림: …", 상태 이름 `notice`.
+  저장 알림이 보이는 동안 상단 바 이미지 버튼에 `lmp-active`(기록 버튼과 같은 색: 라이트 `#e3edfb` 바탕 + `#1a5fb4` 아이콘, 다크 `#263852`/`#99c1f1`,
+  시안 ImagePaste). `HintBar::set_done_watch`가 안내 줄 상태를 다시 정할 때마다 알린다 (거둘 때·Ctrl+Z·다른 알림이 덮을 때 함께 꺼짐).
+  통합 테스트 `image_paste`가 버튼 자리 픽셀로 확인한다 (F2).
 - **끌어다 놓기**: `GtkDropTarget`(타입 `GdkFileList`, `GdkTexture`, 캡처 단계, 복사). 글자 끌어다 놓기는 GTK 기본 그대로.
   놓은 자리가 글자 위가 아니면 그 줄 끝 (왼쪽 여백이면 줄 처음). 로그 "놓은 자리: (x, y) → 줄:글자".
 - **이미지 버튼** (IMG-4): `GtkFileDialog::open_multiple`(PNG·JPEG·GIF·WebP 필터, 확인 단추 "넣기"). GTK 4.14는
@@ -742,7 +745,9 @@ examples/drag_source.rs  테스트용: 파일을 끌어 오는 창 (파일 관�
 - **분석** (`preview.rs`): 문단 안에서 **줄 하나에 이미지 하나만** 있으면(앞뒤 공백만 허용) `UnitKind::Image` 단위(한 줄)가 되고
   `Unit::block`이 `Analysis::images` 번호다 (`ImageRef { url, alt, key }`, `key` = url·설명 해시). 글 가운데 이미지,
   인용 줄(`> ![]()`), 리스트 첫 줄(`- ![]()`), 한 줄에 둘, 표 칸, 코드 블록 안은 단위가 아니다 (원문 그대로).
-  `[![a](b)](c)` 같은 링크 안 이미지도 아니다. 원문 상태에서는 `![`와 `](경로)`를 기호 색(`Syntax`)으로 둔다.
+  `[![a](b)](c)` 같은 링크 안 이미지도 아니다. 원문 상태에서는 `![`·`](`·`)`를 기호 색(`Syntax`), 그 사이 경로를
+  `Style::LinkPath`(`Palette::link_path`: 라이트 `#3d3d45`, 다크 `#dcdce2`)로 칠한다 (`Builder::image_syntax`, 시안 ImagePaste, F2).
+  시안 Dark에는 이미지 줄이 없어 다크 값은 Dark의 본문(`#e9e9ec`)보다 한 단계 흐린 kbd 글자색으로 정했다.
   커서 밖이면 줄 전체 `Hidden` + `Collapse` + `Deco::Block`.
 - **상태** (`ImageThumbs`): 경로마다 `Pending` → `Ready(텍스처)` / `Missing`. 처음 물으면 대기열에 넣는다.
   디코딩은 **첫 그리기 뒤**(`Preview::paint` 첫 호출에서 LOW 우선순위 idle로 `start`) 하나씩 `gio::spawn_blocking`으로 한다
@@ -810,7 +815,6 @@ examples/drag_source.rs  테스트용: 파일을 끌어 오는 창 (파일 관�
 
 #### 알려진 한계·확인할 것
 
-- 원문 링크의 경로는 기호 색 하나로 보인다 (시안은 경로를 본문보다 조금 옅은 `#3d3d45`로 따로 칠함).
 - 창보다 긴 원문 링크는 줄바꿈된다 (EDIT-5). 시안은 한 줄에서 잘라 보인다.
 - 움직이는 GIF·WebP는 첫 프레임만, 움직이는 WebP는 로더가 없으면 "찾을 수 없음".
 - 디코딩 중인 썸네일은 원문 링크로 보였다가 끝나면 바뀐다 (보통 수십 ms, 큰 PNG는 더). 바뀔 때 아래 줄이 밀린다.

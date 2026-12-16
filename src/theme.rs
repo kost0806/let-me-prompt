@@ -43,6 +43,8 @@ pub struct Palette {
     pub divider: &'static str,
     pub text: &'static str,
     pub syntax: &'static str,
+    /// 원문 이미지 링크 줄의 경로 (`](` `)` 사이). 기호 색보다 진하고 본문보다 조금 흐리다 (시안 ImagePaste).
+    pub link_path: &'static str,
     pub muted: &'static str,
     pub accent: &'static str,
     /// 원문 줄 배경 (강조색 8% / 12%).
@@ -122,6 +124,7 @@ pub const LIGHT: Palette = Palette {
     divider: "#e3e3e8",
     text: "#24242a",
     syntax: "#6e6e78",
+    link_path: "#3d3d45",
     muted: "#5c5c65",
     accent: "#1c71d8",
     raw_line_bg: "rgba(28,113,216,0.08)",
@@ -193,6 +196,8 @@ pub const DARK: Palette = Palette {
     divider: "#36363c",
     text: "#e9e9ec",
     syntax: "#9a9aa5",
+    // 시안 Dark에는 이미지 줄이 없다: Dark의 본문(#e9e9ec)보다 한 단계 흐린 kbd 글자색.
+    link_path: "#dcdce2",
     muted: "#a3a3ad",
     accent: "#78aeed",
     raw_line_bg: "rgba(120,174,237,0.12)",

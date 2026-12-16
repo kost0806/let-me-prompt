@@ -1752,6 +1752,11 @@ clip_multi() {
   for _ in $(seq 60); do grep -q ready "$T/clip.out" 2>/dev/null && break; sleep 0.05; done
   sleep 0.2
 }
+# win_px <x> <y>: 창 안 한 점의 색 (rrggbb)
+win_px() {
+  import -window "$WID" "$T/px.png" 2>/dev/null
+  python3 -c 'import sys; from PIL import Image; print("%02x%02x%02x" % Image.open(sys.argv[1]).convert("RGB").getpixel((int(sys.argv[2]), int(sys.argv[3]))))' "$T/px.png" "$1" "$2"
+}
 clip_stop() { [[ -n "$CLIP_PID" ]] && kill "$CLIP_PID" 2>/dev/null; wait "$CLIP_PID" 2>/dev/null; CLIP_PID=""; }
 wait_log() { local i; for i in $(seq "${2:-60}"); do grep -aq -- "$1" "$T/log" 2>/dev/null && return 0; sleep 0.05; done; echo "  로그에 '$1' 없음"; return 1; }
 # 저장된 문서가 이 줄을 갖는지
@@ -1779,9 +1784,14 @@ PY
   grep -aq '안내 줄 알림: 이미지를 저장하고 링크를 넣었어요 · 390×844 · ' "$T/log" || { echo "  안내 줄 알림 없음"; grep -a '알림' "$T/log"; return 1; }
   grep -aq '안내 줄 상태: notice' "$T/log" || { echo "  안내 줄 상태가 바뀌지 않음"; return 1; }
   shot image_paste
+  # 알림이 보이는 동안 이미지 버튼 강조 (시안 ImagePaste: #e3edfb 바탕).
+  local c; c=$(win_px $((IMG_BTN_X - 12)) "$BAR_Y")
+  [[ "$c" = e3edfb ]] || { echo "  이미지 버튼 강조 없음 ($c)"; return 1; }
   # 몇 초 뒤 기본 상태로.
   sleep 4.3
   grep -a '안내 줄 상태' "$T/log" | tail -1 | grep -q 'default' || { echo "  알림이 사라지지 않음"; return 1; }
+  c=$(win_px $((IMG_BTN_X - 12)) "$BAR_Y")
+  [[ "$c" = f6f6f8 ]] || { echo "  알림이 사라진 뒤에도 버튼 색 $c"; return 1; }
   key Return
   typ 'next'
   key ctrl+Return

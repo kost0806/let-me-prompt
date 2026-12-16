@@ -799,6 +799,17 @@ impl Editor {
                 ed.image_input.choose_files(ed.window.upcast_ref());
             }
         });
+        // 저장 알림이 보이는 동안 이미지 버튼을 강조한다 (시안 ImagePaste: `#e3edfb` 바탕 + `#1a5fb4` 아이콘, 기록 버튼의 `lmp-active`와 같은 색).
+        let b = button.downgrade();
+        self.hint.set_done_watch(Box::new(move |done| {
+            if let Some(b) = b.upgrade() {
+                if done {
+                    b.add_css_class("lmp-active");
+                } else {
+                    b.remove_css_class("lmp-active");
+                }
+            }
+        }));
         let w = Rc::downgrade(self);
         self.image_input.set_notify(Box::new(move |n| {
             let Some(ed) = w.upgrade() else { return };
