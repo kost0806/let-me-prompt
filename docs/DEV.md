@@ -85,12 +85,12 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (266개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (270개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (132개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 4개·M4 합치기 1개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (139개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 4개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -1145,25 +1145,63 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
   기록 패널이 열려 있으면 열지 않고 안내 "기록 패널에서는 파일을 넣을 수 없어요…".
 - 끌어다 놓기·`text/uri-list` 붙여넣기: 예전에는 이미지가 아닌 파일을 거절했다. 이제 파일마다 아래 순서로 가른다 (이미지와 텍스트를 섞으면 놓은 차례대로).
   로컬 경로가 하나도 없는 파일 목록(원격 URI 등)이면 예전처럼 글자를 붙여 넣는다.
+  끌어다 놓기도 같다 (D43 ⑧): 놓기 대상(`DropTarget`)이 끌어 오는 동안 값을 미리 읽고(`set_preload`) 로컬 경로가 하나도 없으면
+  `reject()` → 편집 영역 자체의 글자 놓기가 받는다 (브라우저 링크를 끌면 URL 글자). 미리 읽기 전에 놓아 버린 경우에도 `drop`에서 `false`.
+  순수 판정은 `image_input::local_paths` (단위 `drop_without_local_files_falls_through`), 통합 `file_drop_url`(`drag_source`가 `://` 인자를
+  URI로 받아 파일 목록 + 글자로 내보냄).
 - **가르는 순서** (작업 스레드, `images::open_regular`로 연 핸들 하나로): 일반 파일이 아님(폴더·FIFO·장치·없음) → 거절 "일반 파일만 넣을 수 있어요" →
   머리 바이트가 PNG·JPEG·GIF·WebP → 이미지(§4.9 그대로: 복사 + 링크, 넣는 방식과 상관없음) → 경로만 넣기 → `@/경로` →
   아니면 텍스트로 읽기(한도, NUL·잘못된 UTF-8은 거절 "UTF-8 텍스트나 이미지(PNG·JPEG·GIF·WebP) 파일만 넣을 수 있어요 · 이름").
   이미지 버튼으로 고른 것이 이미지가 아니면 예전 문구 "이미지 파일만 넣을 수 있어요 (PNG·JPEG·GIF·WebP)"(`images_only`).
   경로만 넣기는 내용을 읽지 않으므로 바이너리(PDF 등)도 경로로 넣는다 (일반 파일이기만 하면).
+  **경로만 넣기는 파일을 열어 일반 파일인지 보지 않는다** (D43 ⑤, `do_path`): `fs::metadata`(링크는 따라감)로 일반 파일인지만 보고,
+  이미지인지는 `open_regular` + 머리 읽기가 될 때만 본다(이미지면 §4.9). 못 열면(읽기 권한 없음, `chmod 000`) 그냥 `@/경로`.
+  FIFO·장치·폴더는 메타데이터에서 거절되어 열지 않는다.
 
 #### 넣는 모양 (FILE-2)
 
-- `files::content_block`: `` `/절대/경로/main.rs` `` + 줄 끝 + 펜스 + 언어 + 줄 끝 + 내용 (+ 줄 끝, 내용이 줄바꿈으로 끝나지 않으면) + 펜스.
+- `files::ContentBlock::new(path, 내용, eol)`(작업 스레드) → `render(outer)`(넣을 때, 메인 스레드): `` `/절대/경로/main.rs` `` + 줄 끝 + 펜스 + 언어
+  + 줄 끝 + 내용 (+ 줄 끝, 내용이 `\n`으로 끝나지 않으면) + 펜스. `content_block(path, 내용, eol)` = `render(None)`.
   언어는 `lang::from_path(&path).map(Lang::fence_name)` (모르면 언어 없이 ` ``` `).
+- **코드 블록 안에 넣기** (D43 ⑦): 넣는 블록이 시작하는 줄(커서 앞에 글자가 있으면 다음 줄)에서 펜스 코드 블록 안이면
+  (`markdown::open_fence`, `in_fenced_code`와 같은 줄 단위 규칙) 바깥과 다른 펜스 글자를 쓴다: 바깥이 백틱이면 물결
+  (내용 속 가장 긴 물결 줄기 + 1, 최소 3), 바깥이 물결이면 백틱. 그래서 넣은 블록의 펜스가 바깥 블록을 닫지 않고, 바깥 블록은 원래 닫는 펜스에서 닫힌다
+  (단위 `fence_inside_outer_block`이 pulldown-cmark로 확인, 통합 `file_in_code_block`). 로그 "코드 블록 안에 넣음: 바깥 펜스 Some('`')".
+  한계: 넣는 **내용** 속에 바깥 펜스를 닫을 수 있는 줄(바깥과 같은 글자로 바깥 길이 이상)이 있으면 바깥 블록이 거기서 닫힌다 (내용 바이트는 바꾸지 않으므로).
 - 펜스 = 내용 속 가장 긴 백틱 줄기가 3 이상이면 그보다 하나 긴 백틱, 아니면 ` ``` ` (`fence_for`). pulldown-cmark로 되읽어 블록 하나인지 단위 테스트.
 - 경로 줄은 CommonMark 코드 스팬: 경로 속 가장 긴 백틱 줄기 + 1개 백틱, 백틱으로 시작·끝나면 공백을 덧댐 (`code_span`, 되읽기 테스트).
   경로에 줄바꿈이 있으면 그 글자만 `U+FFFD`로 바꿔 보인다 (경로 줄은 보이기용, 한 줄을 지키려고. 결정).
 - 줄 끝 (D19): 시작 때 문서가 CRLF 전용(`document::detect_line_ending(initial_text) == Crlf`)이면 넣는 글 전체(경로 줄·펜스·조각 사이)를 `\r\n`,
-  아니면 `\n`. 파일 내용의 `\r\n`·`\n`도 그 줄 끝으로 바꾼다(`normalize_eol`). 단독 `\r`, 탭, 후행 공백, 그 밖의 바이트는 그대로.
+  아니면 `\n`. 파일 내용의 `\r\n`·`\n`·단독 `\r`을 그 줄 끝으로 바꾼다(`normalize_eol`, D43 ④: 단독 `\r`로만 줄이 끝나는 파일을 넣어도
+  닫는 펜스가 제 줄에 와서 뒤 글이 코드가 되지 않게. 통합 `file_lone_cr`). 탭, 후행 공백, 그 밖의 바이트는 그대로.
   UTF-8 BOM은 떼고 넣는다. 섞인 문서(Mixed)는 새 줄이 `\n`이라는 D19대로 `\n`.
 - 자리 (`files::compose`): 요청한 때의 커서(놓기는 놓은 자리). 커서 앞(같은 줄)에 글자가 있으면 새 줄에서 시작하고, 조각 사이 줄바꿈,
   **블록(파일 내용)이 마지막이면 늘 줄바꿈으로 끝내고** 커서를 그다음 줄 처음에 둔다 (닫는 펜스 뒤에 이어 치면 펜스가 깨지므로. 결정).
-  이미지 링크·`@/경로` 한 줄은 예전 이미지 규칙 그대로(뒤에 글자가 있을 때만 줄바꿈, 커서는 그 줄 끝 — 조각이 이미지뿐이면 `images::insertion`과 같은 결과, 단위 테스트).
+  이미지 링크 한 줄은 예전 이미지 규칙 그대로(뒤에 글자가 있을 때만 줄바꿈, 커서는 그 줄 끝 — 조각이 이미지뿐이면 `images::insertion`과 같은 결과, 단위 테스트).
+  **경로만 넣기(조각이 모두 `Piece::Path`)는 줄을 바꾸지 않고 커서 자리에 넣는다** (D43 ⑩): 커서 앞 글자가 공백이 아니면(줄 처음이 아니면) 앞에 공백 하나
+  (`(^|\s)@`가 지켜지게), 경로 여럿은 공백 하나로 잇는다. 뒤가 줄 끝이거나 공백이 아닌 글자면 경로 뒤에 공백 하나를 두고 커서를 그 뒤에 둔다
+  (D43 ⑤: `@/p/README.md참고`처럼 붙으면 Claude Code의 `@([^\s]+)`가 잘못 읽으므로). 뒤가 공백·탭이면 공백을 더하지 않고 커서는 경로 바로 뒤.
+  예: `이것|봐` → `이것 @/p/a.md 봐`. 내용 블록·이미지와 섞이면 조각마다 줄을 차지하는 규칙 그대로이고, 마지막이 경로면 뒤 공백만 위와 같다.
+- **선택 영역** (D43 ⑥): 넣기를 요청할 때 선택 영역이 있으면 자리표가 선택 시작(왼쪽 gravity 마크)과 끝(오른쪽 gravity 마크 `Ticket::sel_end`)을 기억하고,
+  넣을 때 같은 사용자 동작 안에서 그 영역을 지우고 넣는다 → `Ctrl+Z` 한 번에 선택했던 글까지 되돌아간다 (로그 "선택 영역을 넣은 것으로 바꿈",
+  통합 `file_replace_selection`: 파일·이미지 각각 바꾸기·되돌리기). 끌어다 놓기는 놓은 자리에 넣고 선택은 그대로 둔다 (GTK 글자 놓기와 같게. 결정).
+  로컬 파일이 없는 클립보드의 글자 붙여넣기 경로는 선택을 다시 잡고 GTK 기본 붙여넣기로 선택을 바꾼다.
+- **한글 조합 중** (D43 ③·⑪): 자리를 정하기 전에 `ImageInput::settle_then` → `behavior::settle_preedit`로 조합을 확정하고, **자리표는 확정이 들어온 뒤에** 만든다:
+  1. `reset_im_context()`. reset 안에서(동기로) 확정이 들어왔으면 바로 이어 간다 (로그 "조합 확정: reset 안에서 들어옴").
+  2. 아니면 `PREEDIT_COMMIT_WAIT`(150ms, 닫기와 같은 값)까지 10ms마다 확정(`commits`가 늘고 조합 중이 아님)을 기다린다.
+     GNOME Wayland text-input + ibus-hangul처럼 다음 메인 루프 이후에 확정하는 입력기가 이 경우다 (로그 "조합 확정: 늦게 들어옴 (Nms)").
+  3. 끝내 오지 않으면(확정하지 않고 지우는 입력기) 조합 문자열을 직접 넣는다 (`behavior::insert_if_not_committed`, 닫기와 같은 함수, `u…`는 빼기 D32).
+  넣을 자리는 그다음에 정하므로 늦게 온 확정도 넣을 자리 앞에 들어가고, 직접 넣기와 겹쳐 두 번 들어가지 않는다 (방식 (b): 자리 정하기를 미룸.
+  (a) "직접 넣은 뒤 같은 확정을 삼키기"는 같은 음절을 곧바로 다시 친 입력까지 삼킬 수 있고 GtkTextView의 확정을 가로챌 공개 API가 없어 고르지 않음).
+  기다리는 동안은 진행 중 작업으로 센다 (`pending`, 닫기가 기다림 D33). 그사이 문서가 통째로 바뀌면(세대) 직접 넣지 않는다.
+  파일 선택 창은 기다린 뒤 닫기·패널이 시작됐으면 열지 않는다 (`Editor::choose_files`). 놓기는 `drop`에서 `true`를 돌려주고 자리(좌표 → iter)는 기다린 뒤 정한다.
+  Ctrl+O·파일 버튼·이미지 버튼·Ctrl+V·Ctrl+Shift+V·[경로만 넣기]·놓기 모두 이 길로 온다. 로그 "조합 중 넣기: \"…\" 먼저 확정".
+  **기록 패널 열기**도 같은 함수를 쓰되 패널은 바로 연다 (늦은 확정도 편집 영역 커서 자리에 들어가므로, 직접 넣기만 기다린 뒤로 미룸).
+  한계: 150ms를 넘겨 더 늦게 오는 확정은 직접 넣은 것과 겹칠 수 있다 (닫기 경로와 같은 한계).
+  시험용 장치 `LMP_TEST_LATE_COMMIT_MS`(reset N ms 뒤 조합 문자열을 입력기 확정처럼 넣음) + 통합 `preedit_late_commit`
+  (Ctrl+O·Ctrl+Shift+V·기록 패널: 글자 하나만, 넣은 것 앞에. 기다림을 0으로 줄인 빌드에서는 실패하는 것을 확인함).
+  통합 `file_preedit_insert`는 GTK 기본 입력기의 데드 키(´)로 조합을 만든다 (이 입력기는 reset 때 지우므로 직접 넣는 길이 돈다).
+  보통 `Ctrl+V`는 그 입력기가 조합 중에 키를 먹어 붙여넣기 신호까지 오지 않아 통합 테스트로 못 보고, 창 단축키인 `Ctrl+Shift+V`로 같은 길을 본다.
 
 #### 경로만 넣기 (FILE-3)
 
@@ -1187,13 +1225,15 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
   UTF-8 아님 → `NotUtf8`, 줄 수(`\n`·`\r\n`·단독 `\r`, 끝 줄바꿈 없는 마지막 줄 포함) > 한도 → `TooBig`. 한도와 같으면 넣는다.
   설정 `[files] max_bytes`(1KB~16MB, 기본 256KB), `max_lines`(10~1,000,000, 기본 5,000), 설정 창은 고르기 목록(64KB~4MB, 1,000~50,000줄, 설정 값이 목록에 없으면 끼워 넣음).
 - 넘으면 넣지 않고 안내 줄 경고 색 "너무 커요 · 이름 · 300KB (한도 256KB)"(줄이면 "6,000줄 (한도 5,000줄)", 여럿이면 개수) + [경로만 넣기] 버튼, 8초.
+  크기는 올림(`images::human_size_ceil`), 한도는 반올림(`human_size`)으로 보이고, 그래도 같은 글이면 둘 다 바이트로("1,601B (한도 1,600B)")
+  — 262,145B가 "256KB (한도 256KB)"로 보이지 않게 (D43, `image_input::over_limit_sizes`, 단위 `too_big_sizes_never_look_equal`).
   다른 파일은 넣었으면 그 요약을 뒤에 붙이고 `Ctrl+Z` 칩도 보인다. 버튼을 누르면 그 파일들을 지금 커서 자리에 `@/경로`로 넣는다(`ImageInput::insert_paths`, 같은 작업 경로).
 - 읽기는 작업 스레드(`gio::spawn_blocking`), FIFO·장치는 `open_regular`가 열기 전에 거절 (`O_NONBLOCK` + 같은 inode 확인, 15절).
 
 #### 이미지 넣기와 공통화 (D33 장치)
 
-- `ImageInput`(이름은 그대로 둠)이 이미지와 파일을 함께 다룬다: 작업 하나 = 자리표(`Ticket`: 마크·세대·진행 중 셈·넣는 방식·`images_only`) +
-  작업 스레드 결과(`JobResult { items: 차례대로 Image/Text/PathRef, rejected, too_big }`) → `apply`가 한 번에 `compose`해서 넣는다.
+- `ImageInput`(이름은 그대로 둠)이 이미지와 파일을 함께 다룬다: 작업 하나 = 자리표(`Ticket`: 마크·선택 끝 마크·세대·진행 중 셈·넣는 방식·`images_only`) +
+  작업 스레드 결과(`JobResult { items: 차례대로 Image/Text/PathRef, rejected, too_big, errors }`) → `apply`가 한 번에 `compose`해서 넣는다.
   그래서 파일 넣기도 진행 중 셈(`pending`, 닫기 2초 대기 D33), 세대 번호(문서 통째 바꾸기 뒤 넣지 않고 "문서가 바뀌어서…"), 패널 hold(패널을 닫을 때 넣음),
   패널이 열린 채 저장 닫기의 `flush`를 그대로 쓴다. 이미지 순번(`이미지 N`)은 넣을 때 정한다.
 - `ImageInput::attach`에 `FileOptions { mode, limits, crlf }`를 넘긴다. `choose_files(parent, Chooser::Images|Files, flip)`.
@@ -1205,6 +1245,9 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
 - 넣으면 파란 잠깐 알림 4초: "파일 내용을 넣었어요 · main.rs · 120줄 · 3KB", 여럿이면 "파일 3개의 내용을 넣었어요 · 450줄 · 12KB",
   경로만이면 "파일 경로를 넣었어요 · 이름", 이미지와 섞이면 "이미지 1개·파일 내용 1개를 넣었어요" + `Ctrl+Z 되돌리기` 칩 (IMG-6과 같은 `HintBar::flash`).
   넣을 수 없는 파일이 섞여 있으면 " · 넣을 수 없는 파일 N개는 뺐어요" (예전 "이미지가 아닌 파일 N개는 뺐어요"를 바꿈).
+  읽기·복사에 실패한 것이 섞여 있으면(D43 ⑧) " · N개는 읽지 못해 넣지 않았어요" (예전에는 하나라도 넣으면 오류를 말없이 버렸다).
+  작업 결과는 오류를 파일마다 모은다(`JobResult::errors`); 하나도 넣지 못했으면 예전처럼 첫 오류로 "넣지 못했어요 (…)".
+  세는 값은 `Summary::rejected`·`failed` (너무 큰 파일과 함께인 안내에도 붙음). 통합 `file_unreadable`(nobody로 띄워 `chmod 000` 파일).
 - 알림이 보이는 동안 이미지가 들어 있으면 이미지 버튼, 파일만이면 파일 버튼에 `lmp-active` (같은 `set_done_watch`).
 - 넣기는 사용자 동작 하나(이미지와 같은 "넣기 + 공백 지우기" 묶음) → `Ctrl+Z` 한 번에 넣은 것 전체(여러 파일 포함), 뒤에 친 글자와 합치지 않는다.
   원본 파일은 읽기 전용으로만 연다.
@@ -1222,6 +1265,15 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
   3초 지연이면 머물고 알림, Shift+Esc는 원본 그대로), `file_settings`(설정 창 단축키 줄 캡처·겹침 거부·주석 보존 → 편집 창 반영).
   기존 `image_paste_uri_list`·`image_drop`은 텍스트 파일이 이제 들어가므로 거절 예를 NUL 파일로 바꾸고, 이미지 + 텍스트 차례대로를 더했다.
   설정 창 좌표: 파일 넣기 [변경] (533, 423) (단축키 줄 간격 51px), "파일 넣기" 절은 편집 페이지 맨 아래(스크롤).
+- M4 리뷰 수정 (D43 ③~⑪) 통합 7개: `file_preedit_insert`(조합 중 Ctrl+O·파일 버튼·이미지 버튼·Ctrl+Shift+V → "ab´" 뒤에 넣음),
+  `file_lone_cr`(단독 CR 파일 → LF·CRLF 문서, 뒤 글 태그가 코드 아님), `file_unreadable`(경로만 넣기 = `chmod 000`도 경로, 내용 넣기 = 읽은 것만 + 실패 수),
+  `file_drop_url`(http URI 놓기 → URL 글자), `file_replace_selection`(파일·이미지가 선택을 바꿈, Ctrl+Z 한 번), `file_in_code_block`(바깥 백틱 블록 안 → 물결 펜스, 바깥 블록 끝 그대로).
+  + `preedit_late_commit`(D43 ⑪, 위).
+  바뀐 기대값 (명세 변경): `file_paste_uri`의 `…README.mdplain` → `…README.md plain`, `file_shortcut`·`file_drop`·`file_too_big`의 `@/경로` 뒤 공백 하나,
+  `file_shortcut`·`file_drop`의 경로는 새 줄이 아니라 같은 줄에 공백 하나 뒤 (D43 ⑩: `B @"…/run.log" `, `앞 줄 @…/a.py `).
+  `file_too_big`의 바이트 한도 파일은 3,000B → 2,049B (한도 + 1B, 반올림하면 "2KB (한도 2KB)"가 되는 크기).
+  단위: `files::tests::fence_inside_outer_block`·`line_endings_follow_document`(단독 CR)·`compose_pieces`(경로 공백), `images::tests`(`human_size_ceil`),
+  `ui::image_input::tests`(`too_big_sizes_never_look_equal`, `drop_without_local_files_falls_through`, `path_mode_does_not_need_read_access`, `messages` 실패 수), `markdown::tests`(`open_fence`).
 - 합치기(M4) 통합 1개: `syntax_inserted_file`(Ctrl+O로 넣은 ` ```python ` 블록의 키워드 색·`lmp-Syn(Keyword)` 태그, 밝은·어두운 테마, 바이트 그대로).
 
 #### 알려진 한계·확인할 것

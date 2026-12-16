@@ -297,6 +297,28 @@ pub fn human_size(bytes: u64) -> String {
     }
 }
 
+/// [`human_size`]와 같은 단위·자릿수로, 반올림 대신 올림 (한도를 넘은 크기를 보일 때: 262,145B가 "256KB"로 보이지 않게).
+pub fn human_size_ceil(bytes: u64) -> String {
+    const K: u64 = 1024;
+    if bytes < K {
+        format!("{bytes}B")
+    } else if bytes < K * K {
+        let kb = bytes.div_ceil(K);
+        if kb < K {
+            format!("{kb}KB")
+        } else {
+            "1.0MB".to_string()
+        }
+    } else {
+        let tenths = bytes.saturating_mul(10).div_ceil(K * K);
+        if tenths < 100 {
+            format!("{}.{}MB", tenths / 10, tenths % 10)
+        } else {
+            format!("{}MB", bytes.div_ceil(K * K))
+        }
+    }
+}
+
 /// 퍼센트 인코딩 풀기 (`file://` URL용). 잘못된 인코딩은 그대로 둔다.
 fn percent_decode(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
@@ -727,6 +749,14 @@ mod tests {
         assert_eq!(human_size(1024), "1KB");
         assert_eq!(human_size(1_258_291), "1.2MB");
         assert_eq!(human_size(25 * 1024 * 1024), "25MB");
+        assert_eq!(human_size_ceil(512), "512B");
+        assert_eq!(human_size_ceil(256 * 1024), "256KB");
+        assert_eq!(human_size_ceil(256 * 1024 + 1), "257KB");
+        assert_eq!(human_size_ceil(1024 * 1024 - 1), "1.0MB");
+        assert_eq!(human_size_ceil(1024 * 1024), "1.0MB");
+        assert_eq!(human_size_ceil(1024 * 1024 + 1), "1.1MB");
+        assert_eq!(human_size_ceil(10 * 1024 * 1024 - 1), "10MB");
+        assert_eq!(human_size_ceil(16 * 1024 * 1024 + 1), "17MB");
     }
 
     #[test]

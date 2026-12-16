@@ -47,7 +47,6 @@ use self::history_panel::{HistoryPanel, Reuse};
 use self::icons::Icon;
 
 /// 조합 중 저장 종료할 때 입력기의 확정을 기다리는 최대 시간 (EXIT-9).
-const PREEDIT_COMMIT_WAIT: Duration = Duration::from_millis(150);
 /// 닫을 때 진행 중인 이미지 저장을 기다리는 최대 시간 (D33).
 const IMAGE_SAVE_WAIT: Duration = Duration::from_secs(2);
 /// 저장하고 닫으려는데 이미지 저장이 2초 안에 끝나지 않았을 때 (D33). 창은 닫지 않는다.
@@ -660,11 +659,10 @@ impl Editor {
             return;
         }
         // 편집 영역에서 조합 중이었으면 먼저 확정한다 (패널에 가려진 채 조합이 남지 않게).
+        // 패널은 바로 연다: 늦게 오는 확정(D43 ⑪)도 편집 영역 커서 자리에 들어간다. 끝내 확정이 오지 않으면 잠시 뒤 직접 넣는다
+        // (그사이 패널에서 문서를 바꾸면 넣지 않음, 닫기는 그 기다림을 진행 중 작업으로 기다린다).
         if self.state.composing() {
-            let pending = self.state.preedit.borrow().clone();
-            let commits = self.state.commits.get();
-            self.view.reset_im_context();
-            self.insert_if_not_committed(commits, &pending);
+            self.image_input.settle_then("기록 열기", |_| {});
         }
         let (store, enabled) = {
             let s = self.session.borrow();
@@ -946,8 +944,19 @@ impl Editor {
             self.flash_warning(PANEL_FILE_NOTICE);
             return;
         }
-        self.image_input
-            .choose_files(self.window.upcast_ref(), image_input::Chooser::Files, flip);
+        self.choose_files(image_input::Chooser::Files, flip);
+    }
+
+    /// 조합을 먼저 확정한 뒤(D43 ③·⑪) 파일 선택 창을 연다. 기다리는 사이 닫기·패널이 시작됐으면 열지 않는다.
+    fn choose_files(self: &Rc<Self>, kind: image_input::Chooser, flip: bool) {
+        let w = Rc::downgrade(self);
+        self.image_input.settle_then("넣기", move |ii| {
+            let Some(ed) = w.upgrade() else { return };
+            if ed.finished.get() || ed.busy.get() || ed.panel_open.get() {
+                return;
+            }
+            ii.choose_files(ed.window.upcast_ref(), kind, flip);
+        });
     }
 
     /// 이미지·파일 (IMG-4 버튼, FILE-1 버튼, IMG-6·FILE-5 안내 줄). 붙여넣기·끌어다 놓기는 ImageInput이 스스로 붙인다.
@@ -960,11 +969,7 @@ impl Editor {
                     ed.flash_warning(PANEL_IMAGE_NOTICE);
                     return;
                 }
-                ed.image_input.choose_files(
-                    ed.window.upcast_ref(),
-                    image_input::Chooser::Images,
-                    false,
-                );
+                ed.choose_files(image_input::Chooser::Images, false);
             }
         });
         let w = Rc::downgrade(self);
@@ -1277,7 +1282,7 @@ impl Editor {
                     let committed = ed.state.commits.get() != *commits;
                     if (committed && !ed.state.composing())
                         || signal
-                        || start.elapsed() >= PREEDIT_COMMIT_WAIT
+                        || start.elapsed() >= behavior::PREEDIT_COMMIT_WAIT
                     {
                         ed.insert_if_not_committed(*commits, pending);
                         *p = None;
@@ -1313,16 +1318,7 @@ impl Editor {
 
     /// 조합 중 닫을 때: 입력기가 `commits` 뒤로 확정해 넣지 않았으면 조합 문자열을 직접 넣는다.
     fn insert_if_not_committed(&self, commits: u64, pending: &str) {
-        if is_unicode_entry_preedit(pending) {
-            // D32: GTK 기본 입력기의 유니코드 입력(Ctrl+Shift+U) 중 문자열 `u1234`는 글자가 아니라 입력 과정이다.
-            crate::logging::log(&format!("유니코드 입력 중 문자열 {pending:?}은 넣지 않음"));
-            return;
-        }
-        if !pending.is_empty() && self.state.commits.get() == commits {
-            crate::logging::log("입력기가 확정하지 않아 조합 문자열을 직접 넣음");
-            let b = self.view.buffer();
-            b.insert_at_cursor(pending);
-        }
+        behavior::insert_if_not_committed(&self.view, &self.state, commits, pending);
     }
 
     fn finish(&self, req: CloseRequest) {
@@ -1353,12 +1349,6 @@ impl Editor {
             }
         }
     }
-}
-
-/// GTK 기본 입력기(GtkIMContextSimple)의 유니코드 입력 중 조합 문자열: `u` + 16진수 (D32).
-fn is_unicode_entry_preedit(s: &str) -> bool {
-    s.strip_prefix('u')
-        .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 struct TopbarButtons {
