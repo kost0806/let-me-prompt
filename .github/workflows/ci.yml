@@ -1,0 +1,57 @@
+# 푸시·PR마다: 형식, clippy, 단위 테스트, 설치 테스트, Xvfb 통합 테스트 (docs/DEV.md "설치·배포").
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: fmt · clippy · test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: 빌드에 필요한 패키지
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev fonts-noto-cjk
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  integration:
+    name: 설치·통합 테스트 (Xvfb)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: 테스트에 필요한 패키지
+        # tests/integration.sh: Xvfb, xdotool, xprop(x11-utils), import·convert(imagemagick), python3 + PIL,
+        # xclip(있으면 클립보드 확인), 한글 글꼴. tests/install.sh: script(util-linux), zsh·fish는 있으면 씀.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev \
+            xvfb xdotool x11-utils imagemagick fonts-noto-cjk python3-pil xclip zsh fish
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --release
+      - name: 최소 GTK 버전 확인 (INS-5)
+        run: tests/gtk_min_version.py target/release/lmp
+      - name: 설치·대체 에디터 (INS-1~6)
+        run: tests/install.sh
+      - name: 편집 창 통합 테스트
+        run: tests/integration.sh
