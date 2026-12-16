@@ -362,7 +362,8 @@ data/lmp.desktop, data/lmp.svg   WIN-8
   줄 번호만 받는 `iter_at_line`은 범위를 넘어도 `None`일 뿐 abort하지 않는다.
 - 표 셀 인라인 코드 (결함): GFM은 표 안 코드의 `\|`를 `|`로 바꿔 보이는 글자가 원문보다 짧다. `table::code_pieces`가
   `\|`와 앞뒤 공백 떼기를 반영해 원문 ↔ 표시를 조각으로 맞추고(보이는 `|`는 원문 `\`를 가리킴), 맞추지 못하면 1:1이 아닌
-  조각 하나(누르면 코드 시작)로 둔다. 통합 테스트 `table_code_pipe`, `lone_cr_enter`, `lone_cr_delete`.
+  조각 하나(누르면 코드 시작)로 둔다. 통합 테스트 `table_code_pipe`, `lone_cr_enter`, `lone_cr_delete`,
+  `lone_cr_paste`(순수 LF 문서의 줄 끝에 클립보드 `x\r`을 붙여넣기 — 버퍼 줄 경계를 쓰기 전 빌드는 여기서 abort(134), F2에서 확인).
 
 #### 숨김 방식: `invisible`을 쓰지 않는다
 
