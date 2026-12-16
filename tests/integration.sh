@@ -463,10 +463,151 @@ t_preedit_discard() {   # Shift+Esc는 조합 중에도 버리고 종료 (EXIT-4
   expect_rc 0 && expect_bytes "$T/p.md" 'a'
 }
 
+# --- 라이브 프리뷰 (1b) --------------------------------------------------------
+# 좌표는 창 기준 (xdotool --window). 본문 글자는 x=26부터, 14px 줄의 세로 가운데는 y = 77 + 23.5 × 줄 번호
+# (Xvfb, 창 관리자 없음, Noto Sans CJK KR 14px 기준. docs/DEV.md "통합 테스트 좌표" 참고).
+
+click_at() { xdotool mousemove --window "$WID" "$1" "$2" click 1; sleep 0.25; }
+
+# 마지막 태그 상태 로그(LMP_LOG_TAGS)에서 `줄:바이트` 위치의 태그 목록.
+tags_at() { grep -a '태그 ' "$T/log" | tail -1 | grep -o "\[$1 '[^']*' \[[^]]*\]" | head -1; }
+
+PREVIEW_DOC='# 로그인 버그 수정\r\n**세션 만료** 후 *새로고침* ~~하면~~\r\n## 확인할 것\r\n- [x] 재현 절차 정리\r\n- [ ] `auth/middleware.ts`의 토큰\r\n  - 안쪽 [링크](http://x.com)\r\n> 인용\r\n\r\n---\r\n```\r\n# 코드\r\n```\r\n제목\r\n===\r\n| a | b |\r\n|---|---|\r\n| 1 | 2 |\r\n끝'
+
+t_preview_bytes_unchanged() {   # INT-5: 렌더링 상태로 커서를 이리저리 옮기고 닫아도 바이트·수정 시각 그대로
+  new_case preview_bytes
+  printf -- "$PREVIEW_DOC" >"$T/p.md"
+  touch -d '2020-01-01 00:00:00' "$T/p.md"
+  local before; before=$(stat -c %Y "$T/p.md")
+  start "$T/p.md" || return 1
+  key ctrl+Home Down Down Down Down Down Down Down Down Down Down Down Down Down Down Down
+  key Up Up Up Up Up shift+Down shift+Down ctrl+End ctrl+Home
+  click_at 200 100; click_at 300 150; click_at 100 220
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" "$PREVIEW_DOC" && expect_quiet || return 1
+  [[ "$(stat -c %Y "$T/p.md")" = "$before" ]] || { echo "  수정 시각이 바뀜 (다시 썼음)"; return 1; }
+}
+
+t_preview_click_position() {   # MD-R6: 렌더링된 줄을 클릭하면 클릭한 글자의 원문 위치로 커서
+  new_case preview_click
+  printf '**굵게** 일반\n두번째\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  click_at 37 77      # 줄 0 '굵'의 오른쪽 절반 (숨긴 ** 뒤)
+  typ 'Z'
+  click_at 27 100     # 줄 1 '두'의 왼쪽 절반
+  typ 'Y'
+  click_at 500 77     # 줄 0 끝 오른쪽
+  typ 'E'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '**굵Z게** 일반E\nY두번째\n'
+}
+
+t_preview_type_after_move() {   # MD-R3: 줄이 원문↔렌더링으로 바뀌어도 커서는 같은 원문 위치
+  new_case preview_move
+  printf '# 제목\n**굵게** 끝\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key Up End; typ 'X'        # 렌더링된 줄로 올라가 끝에 입력
+  key Up End; typ 'Y'
+  key Down Down; typ 'Z'     # 원래 마지막 빈 줄
+  key Up Home; typ 'H'       # 줄 처음 (원문 상태라 ** 앞)
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '# 제목Y\nH**굵게** 끝X\nZ'
+}
+
+t_preview_raw_line() {   # MD-R2: 커서 줄만 원문 기호를 보이고 나머지는 숨김 (태그 상태로 확인)
+  new_case preview_raw
+  printf '# 제목\n**굵게**\n끝' >"$T/p.md"
+  export LMP_LOG_TAGS=1
+  start "$T/p.md" || return 1
+  local t0 t1
+  t0=$(tags_at 0:0); t1=$(tags_at 1:0)
+  [[ "$t0" == *lmp-Hidden* && "$t1" == *lmp-Hidden* ]] || { echo "  커서 밖 줄인데 기호가 숨겨지지 않음: $t0 / $t1"; return 1; }
+  key ctrl+Home
+  t0=$(tags_at 0:0); t1=$(tags_at 1:0)
+  [[ "$t0" == *lmp-Syntax* && "$t0" != *lmp-Hidden* ]] || { echo "  커서 줄 기호가 원문 표시가 아님: $t0"; return 1; }
+  [[ "$t1" == *lmp-Hidden* ]] || { echo "  다른 줄이 원문으로 남음: $t1"; return 1; }
+  key shift+Down       # 선택이 걸친 줄도 원문
+  t1=$(tags_at 1:0)
+  [[ "$t1" == *lmp-Syntax* ]] || { echo "  선택이 걸친 줄이 원문이 아님: $t1"; return 1; }
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '# 제목\n**굵게**\n끝'
+}
+
+t_preview_checkbox_toggle() {   # MD-6: 체크박스 클릭 → [ ]↔[x], 커서는 그대로
+  new_case preview_checkbox
+  printf -- '- [ ] 할 일\n- [x] 한 일\n끝' >"$T/p.md"
+  start "$T/p.md" || return 1
+  click_at 33 77       # 줄 0 상자
+  click_at 33 100      # 줄 1 상자
+  typ 'T'              # 커서는 문서 끝 그대로
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '- [x] 할 일\n- [ ] 한 일\n끝T'
+}
+
+t_preview_checkbox_undo() {   # 체크박스 토글은 실행 취소 한 번으로 되돌아간다
+  new_case preview_checkbox_undo
+  printf -- '- [ ] 할 일\n끝' >"$T/p.md"
+  start "$T/p.md" || return 1
+  click_at 33 77
+  key ctrl+z
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '- [ ] 할 일\n끝'
+}
+
+t_preview_typing_markdown() {   # MD-R1·R4: 문법을 치는 중(덜 끝난 상태 포함)에도 입력이 그대로 들어간다
+  new_case preview_typing
+  : >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ '# title'; key Return
+  typ '**bo'; typ 'ld** and `co'; typ 'de` ~~x~~'; key Return
+  typ '```'; key Return; typ '# not'; key Return; typ '```'; key Return
+  typ '> q'; key Return; key Return
+  typ '- [ ] task'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '# title\n**bold** and `code` ~~x~~\n```\n# not\n```\n> q\n\n- [ ] task'
+}
+
+t_preview_undo() {   # EDIT-3: 렌더링 태그가 실행 취소를 방해하지 않음
+  new_case preview_undo
+  printf 'x' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ ' **b** `c`'
+  key ctrl+z ctrl+z ctrl+z ctrl+z ctrl+z ctrl+z ctrl+z ctrl+z
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'x'
+}
+
+t_preview_preedit() {   # MD-R5 경로: 조합 중에는 다시 칠하지 않고, 조합이 끝나면 칠한다
+  # ibus가 없어 GTK 기본 입력기의 유니코드 입력으로 조합 상태만 만든다 (ibus-hangul은 실기기에서).
+  new_case preview_preedit
+  printf '**굵**\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+shift+u; typ 'ac00'
+  local n0; n0=$(grep -ac '프리뷰:' "$T/log")
+  key space            # 확정 → '가'
+  sleep 0.3
+  local n1; n1=$(grep -ac '프리뷰:' "$T/log")
+  [[ "$n1" -gt "$n0" ]] || { echo "  조합이 끝난 뒤 다시 칠하지 않음"; return 1; }
+  typ '*'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '**굵**\n가*'
+}
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
-  unknown_options two_instances history_dedupe preedit_on_close preedit_discard)
+  unknown_options two_instances history_dedupe preedit_on_close preedit_discard
+  preview_bytes_unchanged preview_click_position preview_type_after_move preview_raw_line
+  preview_checkbox_toggle preview_checkbox_undo preview_typing_markdown preview_undo preview_preedit)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")
