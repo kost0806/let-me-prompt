@@ -10,6 +10,9 @@
 # "키→프레임"으로, 라이브 프리뷰 다시 칠하기 시간을 "프리뷰:"로 로그에 남긴다. 이 스크립트는 Xvfb에서
 # 문서 가운데에 커서를 두고 글자 입력·줄 이동·구조가 바뀌는 입력을 보낸 뒤 그 값을 모아 요약한다.
 set -u
+# 바깥 XDG 설정(GitHub 러너는 XDG_CONFIG_HOME 등을 미리 정해 둠)이 테스트의 HOME 대신 쓰이지 않게 비운다.
+# 테스트마다 HOME·XDG_DATA_HOME·XDG_RUNTIME_DIR를 따로 준다.
+unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CONFIG_DIRS 2>/dev/null || true
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${LMP_BIN:-$ROOT/target/release/lmp}"
 GEN="$ROOT/target/release/examples/bench_doc"

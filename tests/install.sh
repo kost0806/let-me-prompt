@@ -9,6 +9,8 @@
 # 돌고, 진짜 홈 폴더와 셸 설정은 건드리지 않는다. 가짜 gsettings·vi·대체 에디터를 PATH 앞에 둔다.
 # 대화형 질문 테스트는 util-linux `script`로 의사 터미널을 만든다 (없으면 그 테스트만 건너뜀).
 set -u
+# 바깥 XDG 설정(GitHub 러너는 XDG_CONFIG_HOME 등을 미리 정해 둠)이 테스트의 HOME 대신 쓰이지 않게 비운다.
+unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CONFIG_DIRS 2>/dev/null || true
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${LMP_BIN:-$ROOT/target/release/lmp}"
