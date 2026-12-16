@@ -152,7 +152,8 @@ struct Editor {
     /// 편집 영역 / 기록 패널을 바꿔 끼우는 자리 (HIST-3).
     stack: gtk::Stack,
     history_btn: gtk::Button,
-    panel: Rc<HistoryPanel>,
+    /// 기록 패널. 처음 열 때 만든다 (HIST-8: 시작 시간에 영향 없게 위젯도 미리 만들지 않음).
+    panel: RefCell<Option<Rc<HistoryPanel>>>,
     panel_open: Cell<bool>,
     /// `Alt+↑`/`Alt+↓` 바로 불러오기 상태 (HIST-9).
     nav: RefCell<Option<HistNav>>,
@@ -251,13 +252,11 @@ impl Editor {
 
         let hint = HintBar::new();
         hint.set_shortcuts(&sc.save_close.to_string(), &sc.discard_close.to_string());
-        // HIST-3: 기록 패널은 편집 영역 자리에 뜬다. 위젯은 미리 만들어 두고 기록은 열 때 읽는다 (HIST-8).
-        let panel = HistoryPanel::new(appearance.palette());
+        // HIST-3: 기록 패널은 편집 영역 자리에 뜬다. 패널은 처음 열 때 만들어 이 자리에 넣는다 (HIST-8).
         let stack = gtk::Stack::new();
         stack.set_transition_type(gtk::StackTransitionType::None);
         stack.set_vexpand(true);
         stack.add_named(&scroll, Some("edit"));
-        stack.add_named(&panel.root, Some("history"));
         stack.set_visible_child_name("edit");
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.append(&stack);
@@ -298,7 +297,7 @@ impl Editor {
             opened_size: size,
             stack,
             history_btn: buttons.history.clone(),
-            panel,
+            panel: RefCell::new(None),
             panel_open: Cell::new(false),
             nav: RefCell::new(None),
         });
@@ -309,7 +308,9 @@ impl Editor {
                     if let Some(p) = &ed.preview {
                         p.set_palette(ed.appearance.palette());
                     }
-                    ed.panel.set_palette(ed.appearance.palette());
+                    if let Some(p) = ed.panel.borrow().as_ref() {
+                        p.set_palette(ed.appearance.palette());
+                    }
                     ed.window.queue_draw();
                     for b in queue_children(&ed.window) {
                         b.queue_draw();
@@ -357,22 +358,6 @@ impl Editor {
             buttons.history.connect_clicked(move |_| {
                 if let Some(ed) = w.upgrade() {
                     ed.toggle_history();
-                }
-            });
-        }
-        {
-            let w = Rc::downgrade(&ed);
-            ed.panel.on_reuse(move |how, text| {
-                if let Some(ed) = w.upgrade() {
-                    ed.reuse(how, &text);
-                }
-            });
-        }
-        // 기록이 꺼져 있을 때 [설정 열기] (설정 버튼과 같은 경로, SET-2).
-        for link in &ed.panel.settings_links {
-            link.connect_clicked(move |b| {
-                if let Err(e) = launch::spawn_settings(&b.display()) {
-                    crate::logging::log(&format!("설정 창을 띄우지 못함: {e}"));
                 }
             });
         }
@@ -483,7 +468,7 @@ impl Editor {
         let down = matches!(keyval, gdk::Key::Down | gdk::Key::KP_Down);
         if self.panel_open.get() {
             if m.is_empty() && (up || down) {
-                self.panel.move_selection(if up { -1 } else { 1 });
+                self.panel().move_selection(if up { -1 } else { 1 });
                 return glib::Propagation::Stop;
             }
             if m.is_empty()
@@ -492,7 +477,7 @@ impl Editor {
                     gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
                 )
             {
-                self.panel.reuse(Reuse::AtCursor);
+                self.panel().reuse(Reuse::AtCursor);
                 return glib::Propagation::Stop;
             }
             return glib::Propagation::Proceed;
@@ -502,6 +487,36 @@ impl Editor {
             return glib::Propagation::Stop;
         }
         glib::Propagation::Proceed
+    }
+
+    /// 기록 패널 (처음 부를 때 만들어 편집 영역 옆 자리에 넣는다).
+    fn panel(self: &Rc<Self>) -> Rc<HistoryPanel> {
+        if let Some(p) = self.panel.borrow().as_ref() {
+            return p.clone();
+        }
+        let t = Instant::now();
+        let p = HistoryPanel::new(self.appearance.palette());
+        self.stack.add_named(&p.root, Some("history"));
+        let w = Rc::downgrade(self);
+        p.on_reuse(move |how, text| {
+            if let Some(ed) = w.upgrade() {
+                ed.reuse(how, &text);
+            }
+        });
+        // 기록이 꺼져 있을 때 [설정 열기] (설정 버튼과 같은 경로, SET-2).
+        for link in &p.settings_links {
+            link.connect_clicked(move |b| {
+                if let Err(e) = launch::spawn_settings(&b.display()) {
+                    crate::logging::log(&format!("설정 창을 띄우지 못함: {e}"));
+                }
+            });
+        }
+        *self.panel.borrow_mut() = Some(p.clone());
+        crate::logging::log(&format!(
+            "기록 패널 만듦 {:.1}ms",
+            t.elapsed().as_secs_f64() * 1000.0
+        ));
+        p
     }
 
     /// 기록 패널 열기/닫기 (HIST-3, HIST-5: 단축키나 기록 버튼을 다시 누르면 닫힘).
@@ -529,7 +544,8 @@ impl Editor {
             (s.history().cloned(), s.history_enabled())
         };
         self.panel_open.set(true);
-        self.panel.open(store, enabled, self.view.is_editable());
+        let panel = self.panel();
+        panel.open(store, enabled, self.view.is_editable());
         self.stack.set_visible_child_name("history");
         let sc = self.config.shortcuts.open_history.to_string();
         self.history_btn.add_css_class("lmp-active");
@@ -538,14 +554,14 @@ impl Editor {
         self.history_btn
             .update_property(&[gtk::accessible::Property::Label(&tip)]);
         self.hint.set_panel(Some(self.config.history_limit), &sc);
-        self.panel.search.grab_focus();
+        panel.search.grab_focus();
     }
 
     fn close_history(self: &Rc<Self>) {
         if !self.panel_open.replace(false) {
             return;
         }
-        self.panel.close();
+        self.panel().close();
         self.stack.set_visible_child_name("edit");
         let sc = self.config.shortcuts.open_history.to_string();
         self.history_btn.remove_css_class("lmp-active");

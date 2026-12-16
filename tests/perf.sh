@@ -4,6 +4,7 @@
 #   cargo build --release && cargo build --release --example bench_doc && tests/perf.sh
 #   GSK_RENDERER=ngl tests/perf.sh      # 다른 렌더러
 #   PERF_TABLES=50 tests/perf.sh        # 표 50개를 섞은 문서 (TBL-1 격자) + 표 드나들기
+#   PERF_HISTORY=1000 tests/perf.sh     # 기록 1,000개를 만들어 두고 기록 패널 열기·검색·고르기도 잰다 (HIST-8)
 #
 # lmp는 LMP_LOG가 켜져 있으면 키를 받은 때부터 그 뒤 첫 프레임을 다 그린 때(frame clock after-paint)까지를
 # "키→프레임"으로, 라이브 프리뷰 다시 칠하기 시간을 "프리뷰:"로 로그에 남긴다. 이 스크립트는 Xvfb에서
@@ -24,6 +25,26 @@ export LC_ALL=C.UTF-8 DISPLAY="$DISP" GDK_BACKEND=x11 GSK_RENDERER="${GSK_RENDER
 unset DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY
 
 "$GEN" 2000 "${PERF_TABLES:-0}" >"$WORK/doc.md"
+if [[ "${PERF_HISTORY:-0}" -gt 0 ]]; then
+  # 기록 항목 (본문 5~40줄, 한글·영어 낱말). 형식은 docs/DEV.md 6절.
+  python3 - "$WORK/lmp/history" "$PERF_HISTORY" <<'PY'
+import json, os, sys, random, time, datetime
+d, n = sys.argv[1], int(sys.argv[2])
+os.makedirs(d, mode=0o700, exist_ok=True); os.chmod(os.path.dirname(d), 0o700)
+words = "로그인 세션 토큰 만료 리다이렉트 테스트 실패 원인 함수 모듈 정리 리팩터링 타입 응답 오류 처리 버그 수정 문서 번역 README API 서버 캐시 쿼리 성능".split()
+r = random.Random(1); base = int(time.time() * 1000)
+for i in range(n):
+    ms = base - i * 3_600_000
+    t = datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc)
+    eid = t.strftime("%Y%m%dT%H%M%S") + f"{ms % 1000:03d}Z-{i % 65536:04x}"
+    body = "# " + " ".join(r.choice(words) for _ in range(4)) + "\n\n" + "\n".join(
+        " ".join(r.choice(words) for _ in range(r.randrange(4, 14))) for _ in range(r.randrange(5, 40))) + "\n"
+    meta = {"format": 1, "id": eid, "closed_at": t.isoformat(), "closed_at_ms": ms, "file_name": f"claude-prompt-{i:04x}.md",
+            "file_path": None, "closed_by": "saved", "trigger": "user", "pinned": i % 97 == 0, "images": [], "bytes": len(body.encode())}
+    with open(os.path.join(d, eid + ".entry"), "wb") as f:
+        f.write(json.dumps(meta, ensure_ascii=False).encode() + b"\n" + body.encode())
+PY
+fi
 echo "문서: $(wc -l <"$WORK/doc.md")줄, $(wc -c <"$WORK/doc.md")바이트, 표 ${PERF_TABLES:-0}개, 렌더러 $GSK_RENDERER"
 LMP_LOG="$WORK/log" HOME="$WORK" XDG_DATA_HOME="$WORK" XDG_RUNTIME_DIR="$WORK" "$BIN" "$WORK/doc.md" &
 PID=$!
@@ -68,5 +89,22 @@ if [[ "${PERF_TABLES:-0}" -gt 0 ]]; then
   # 표를 지나가며 원문↔격자 전환 (줄 이동 60회: 표 여러 개에 들어갔다 나온다).
   phase "표 드나들기 ↓"  xdotool key --delay 60 $(printf 'Down %.0s' $(seq 60))
   phase "표 드나들기 ↑"  xdotool key --delay 60 $(printf 'Up %.0s' $(seq 60))
+fi
+if [[ "${PERF_HISTORY:-0}" -gt 0 ]]; then
+  echo "기록 ${PERF_HISTORY}개"
+  # 열기/닫기 10번. 열기 로그 바로 뒤의 첫 "키→프레임"이 그 열기 값 (Ctrl+R을 받은 때 → 패널을 그린 첫 프레임).
+  from=$(wc -l <"$WORK/log")
+  for _ in $(seq 10); do xdotool key ctrl+r; sleep 0.4; xdotool key ctrl+r; sleep 0.3; done
+  tail -n +"$((from + 1))" "$WORK/log" | grep -a '기록 패널 열기' | sed 's/.*열기: /  패널 열기 /' | head -3
+  tail -n +"$((from + 1))" "$WORK/log" | awk '/기록 패널 열기/ {want=1; next} want && /키→프레임/ {sub(/.*키→프레임: /, ""); sub(/ms.*/, ""); print; want=0}' >"$WORK/k"
+  python3 -c "
+import statistics as st
+v=sorted(float(x) for x in open('$WORK/k') if x.strip())
+print(f'  열기 키→프레임 n={len(v)} 중앙 {st.median(v):.1f} 최대 {v[-1]:.1f}ms' if v else '  열기 값 없음')"
+  xdotool key ctrl+r; sleep 0.5
+  phase "기록 검색 입력" xdotool type --delay 120 -- "readme api"
+  tail -n 200 "$WORK/log" | grep -a '기록 검색 "readme' | tail -3 | sed 's/.*기록 검색/  검색/'
+  phase "기록 ↑↓"       xdotool key --delay 60 $(printf 'Down %.0s' $(seq 20)) $(printf 'Up %.0s' $(seq 20))
+  xdotool key ctrl+r
 fi
 kill "$PID" 2>/dev/null
