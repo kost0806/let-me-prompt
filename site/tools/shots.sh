@@ -2,11 +2,11 @@
 # 홍보 페이지(site/)에 쓰는 스크린샷과 데모 영상을 실제 lmp 창으로 다시 찍는다.
 #
 #   cargo build --release && site/tools/shots.sh            # site/img/ 에 저장
-#   site/tools/shots.sh main history                        # 일부만 (main, history, image, demo, og)
+#   site/tools/shots.sh main history                        # 일부만 (main, history, image, syntax, file, demo, og)
 #   LMP_BIN=target/debug/lmp OUT=/tmp/shots site/tools/shots.sh
 #   KEEP=1 site/tools/shots.sh                               # 임시 폴더(원본 캡처 포함)를 지우지 않음
 #
-# 필요한 것: Xvfb, xdotool, ImageMagick(import·convert), ffmpeg(libx264·libvpx-vp9·libwebp), 한글 글꼴(Noto Sans CJK).
+# 필요한 것: Xvfb, xdotool, xclip(file 장면), ImageMagick(import·convert), ffmpeg(libx264·libvpx-vp9·libwebp), 한글 글꼴(Noto Sans CJK).
 # tests/integration.sh와 같이 GDK_BACKEND=x11로 Xvfb에 띄우고, GDK_SCALE=2로 찍어 HiDPI용 2배 이미지를 만든 뒤
 # 절반으로 줄인 1배 이미지도 만든다. 창 관리자가 없어서 GTK가 창 둘레에 그리는 4px 틀은 잘라 낸다.
 set -euo pipefail
@@ -29,23 +29,28 @@ SCALE=2
 FRAME=$(( 4 * SCALE ))   # 창 관리자 없는 X11에서 GTK가 그리는 바깥 틀 (잘라 냄)
 BORDER=$(( 1 * SCALE ))  # 그 안쪽 1px 창 테두리 (잘라 냄). 화면이 바뀌면 KEEP=1로 원본(*.raw.png)을 보고 고친다.
 
+# shellcheck source=tests/xvfb.sh
+. "$ROOT/tests/xvfb.sh"
+
 WORK="$(mktemp -d /tmp/lmp-shots.XXXXXX)"
-DISP=":$(( 500 + RANDOM % 400 ))"
-Xvfb "$DISP" -screen 0 1600x1200x24 -ac -nolisten tcp >/dev/null 2>&1 &
-XVFB_PID=$!
+XVFB_PID=""
 PID=""
-FAKE_HOME=""   # image 장면이 만든 /home/you* (끝나면 지움)
+FAKE_HOME=""   # image·file 장면이 만든 /home/you* (끝나면 지움)
+CLIP_PID=""    # file 장면의 xclip (클립보드 주인)
 cleanup() {
   [[ -n "$PID" ]] && kill "$PID" 2>/dev/null || true
+  [[ -n "$CLIP_PID" ]] && kill "$CLIP_PID" 2>/dev/null || true
   [[ -n "$FAKE_HOME" && -d "$FAKE_HOME" ]] && rm -rf "$FAKE_HOME"
-  kill "$XVFB_PID" 2>/dev/null || true
+  [[ -n "$XVFB_PID" ]] && kill "$XVFB_PID" 2>/dev/null || true
   [[ -n "${KEEP:-}" ]] && echo "임시 폴더: $WORK" || rm -rf "$WORK"
 }
 trap cleanup EXIT
-for _ in $(seq 50); do DISPLAY=$DISP xdotool getdisplaygeometry >/dev/null 2>&1 && break; sleep 0.1; done
+# 빈 디스플레이 번호는 Xvfb가 고른다 (-displayfd, tests/xvfb.sh). DISP와 XVFB_PID를 정한다.
+xvfb_start "$WORK" 1600x1200x24
 
 export LC_ALL=C.UTF-8
 export DISPLAY="$DISP" GDK_BACKEND=x11 GSK_RENDERER=cairo NO_AT_BRIDGE=1 GDK_SCALE=$SCALE
+export LMP_UPDATE_CHECK=0   # 찍는 동안 새 버전 알림이 뜨지 않게 (UPD-5)
 unset DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY GTK_THEME
 
 T=""
@@ -191,13 +196,18 @@ make_sample_images() {
   chmod 600 "$d"/*.png
 }
 
-s_image() {
-  local theme dir n=""
-  # 원문 링크에 찍기용 임시 경로가 보이지 않게, 사용자 폴더처럼 보이는 짧은 HOME을 만든다.
-  # 이미 있는 폴더는 건드리지 않고 다른 이름을 고른다. 끝나면(cleanup) 지운다.
+# pick_fake_home: 원문 링크·경로 줄에 찍기용 임시 경로가 보이지 않게, 사용자 폴더처럼 보이는 짧은 HOME(/home/you)을 고른다.
+# 이미 있는 폴더는 건드리지 않고 다른 이름을 고른다. 끝나면(cleanup) 지운다.
+pick_fake_home() {
+  local n=""
   while [[ -e "/home/you$n" ]]; do n=$(( ${n:-1} + 1 )); done
   FAKE_HOME="/home/you$n"
   mkdir -p "$FAKE_HOME"
+}
+
+s_image() {
+  local theme dir
+  pick_fake_home
   for theme in light dark; do
     new_case "image_$theme"
     rm -rf "$FAKE_HOME"; mkdir -p "$FAKE_HOME/.config"
@@ -215,6 +225,95 @@ s_image() {
     stop
     CASE_HOME=""
   done
+  rm -rf "$FAKE_HOME"; FAKE_HOME=""
+}
+
+# 코드 블록 문법 강조 (SYN-1~3): 언어가 다른 블록 셋. 커서는 셋째 줄(인라인 코드)에 두어 블록이 모두 렌더링된 모양으로 보이게 한다.
+s_syntax() {
+  local theme
+  for theme in light dark; do
+    new_case "syntax_$theme"
+    cat >"$T/claude-prompt-7d1c.md" <<'EOF'
+## 재시도 간격 바꾸기
+
+`backoff`가 시도할 때마다 두 배가 되게 고쳐 줘.
+
+```rust
+/// 다음 재시도까지 기다릴 시간 (밀리초)
+fn backoff(attempt: u32, base: u64) -> Duration {
+    let ms = base.saturating_mul(2_u64.pow(attempt));
+    Duration::from_millis(ms.min(30_000))
+}
+```
+
+```toml
+[retry]
+max_attempts = 5   # 0이면 끔
+base_ms = 200
+```
+
+```sh
+cargo test retry || echo "실패: $?"   # 고친 뒤 확인
+```
+EOF
+    start --theme "$theme" "$T/claude-prompt-7d1c.md"
+    key ctrl+Home Down Down End
+    shot "syntax-$theme"
+    stop
+  done
+}
+
+# clip_files <파일...>: 파일 관리자에서 복사한 것처럼 클립보드에 파일 목록(text/uri-list)을 올린다.
+# xclip은 앞에서 돌려(-quiet) PID를 잡아 두고, 다음 복사·끝날 때 끈다.
+clip_files() {
+  if [[ -n "$CLIP_PID" ]]; then kill "$CLIP_PID" 2>/dev/null || true; wait "$CLIP_PID" 2>/dev/null || true; fi
+  local f list=""
+  for f in "$@"; do list+="file://$f"$'\r\n'; done
+  printf '%s' "$list" | xclip -quiet -selection clipboard -t text/uri-list >/dev/null 2>&1 &
+  CLIP_PID=$!
+  sleep 0.3
+}
+
+# 파일 넣기 (FILE-1~5): 복사한 파일을 붙여 넣는다. Ctrl+Shift+V는 경로만(@/경로), Ctrl+V는 경로 줄 + 내용 코드 블록.
+# 넣은 직후(안내 줄에 파일 이름·줄 수·크기가 보이는 4초 안에) 찍는다.
+s_file() {
+  command -v xclip >/dev/null || { echo "  file: xclip이 없어 건너뜀"; return 0; }
+  local theme proj
+  pick_fake_home
+  for theme in light dark; do
+    new_case "file_$theme"
+    rm -rf "$FAKE_HOME"; mkdir -p "$FAKE_HOME/.config"
+    cp -r "$T/home/.config/lmp" "$FAKE_HOME/.config/"
+    CASE_HOME="$FAKE_HOME"
+    proj="$FAKE_HOME/project"
+    mkdir -p "$proj/src"
+    printf '%s\n' '[retry]' 'max_attempts = 5' 'base_ms = 200' >"$proj/retry.toml"
+    cat >"$proj/src/retry.py" <<'EOF'
+import time
+
+def call_with_retry(fn, max_attempts=5, base_ms=200):
+    attempt = 0
+    while True:
+        try:
+            return fn()
+        except TimeoutError:
+            if attempt >= max_attempts:
+                raise
+            time.sleep(base_ms * 2 ** attempt / 1000)
+EOF
+    printf '' >"$T/claude-prompt-e05a.md"
+    start --theme "$theme" "$T/claude-prompt-e05a.md"
+    xdotool type --delay 30 -- '## 재시도가 끝나지 않아'; key Return Return
+    xdotool type --delay 30 -- '설정은 '
+    clip_files "$proj/retry.toml"; key ctrl+shift+v
+    sleep 0.4
+    xdotool type --delay 30 -- '그대로야. 아래 함수가 왜 멈추지 않는지 봐 줘.'; key Return Return
+    clip_files "$proj/src/retry.py"; key ctrl+v
+    shot "file-$theme"
+    stop
+    CASE_HOME=""
+  done
+  kill "$CLIP_PID" 2>/dev/null || true; wait "$CLIP_PID" 2>/dev/null || true; CLIP_PID=""
   rm -rf "$FAKE_HOME"; FAKE_HOME=""
 }
 
@@ -288,7 +387,7 @@ s_og() {
 }
 
 SCENES=("$@")
-[[ ${#SCENES[@]} -gt 0 ]] || SCENES=(main history image demo og)
+[[ ${#SCENES[@]} -gt 0 ]] || SCENES=(main history image syntax file demo og)
 for s in "${SCENES[@]}"; do
   echo "$s"
   "s_$s"

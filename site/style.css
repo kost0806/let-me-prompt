@@ -352,3 +352,10 @@ p code, li code, td code, h2 code, h3 code, .lead code { white-space: nowrap; }
 @media (max-width: 600px) {
   .install-box pre, .code pre { font-size: 12.5px; }
 }
+
+/* lmp update: 기능 칸의 터미널 그림 (스크린샷 액자와 같은 배경판 위) */
+.term.term-lg {
+  margin: 0; font-size: 14px; line-height: 1.75; padding: 20px 22px;
+  box-shadow: var(--shadow); border: 1px solid var(--win-line); border-radius: var(--radius);
+}
+@media (max-width: 480px) { .term.term-lg { font-size: 12.5px; padding: 16px; } }
