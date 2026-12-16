@@ -3278,7 +3278,16 @@ t_file_drop_url() {   # D43 ⑧: 파일이 아닌 URI(http)만 끌어다 놓으�
   grep -aq '넣기 결과' "$T/log" && { echo "  넣기로 받음:"; grep -a '넣기 결과' "$T/log"; return 1; }
   xdotool windowfocus --sync "$WID"; sleep 0.2
   key ctrl+Return; wait_exit
-  expect_rc 0 && expect_bytes "$T/p.md" '앞 줄http://example.com/page\n뒤 줄'
+  expect_rc 0 && expect_bytes "$T/p.md" '앞 줄http://example.com/page\n뒤 줄' || return 1
+  # D45 ⑥: 파일과 섞인 목록이면 파일만 넣고, 파일이 아닌 항목은 넣지 않은 수에 센다.
+  printf 'ok\n' >"$T/a.txt"
+  printf '앞 줄\n뒤 줄' >"$T/p.md"
+  start "$T/p.md" || return 1
+  drag_file "$T/a.txt" "http://example.com/page"
+  wait_log '안내 줄 알림: 파일 내용을 넣었어요 · a.txt · 1줄 · 3B · 넣을 수 없는 파일 1개는 뺐어요' || { grep -a '넣기 결과\|끌어다' "$T/log"; return 1; }
+  xdotool windowfocus --sync "$WID"; sleep 0.2
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" "앞 줄\n\`$T/a.txt\`\n\`\`\`\nok\n\`\`\`\n\n뒤 줄"
 }
 
 t_file_replace_selection() {   # D43 ⑥: 선택 영역이 있으면 파일·이미지 넣기가 선택을 바꾸고, Ctrl+Z 한 번에 선택했던 글까지 되돌아간다
@@ -3307,6 +3316,30 @@ t_file_replace_selection() {   # D43 ⑥: 선택 영역이 있으면 파일·이
         expect_bytes "$T/p.md" "a \n![이미지 1]($(img_dir)/$(img_files | tail -1))\n b" || return 1
       fi
     done
+  done
+  # D45 ②: 작업하는 사이 친 글자는 지우지 않는다. 선택 끝에서 친 글자는 범위 밖(선택했던 글은 그대로라 바꿈),
+  # 선택 안에 친 글자가 있으면 선택했던 글과 달라 지우지 않고 그 자리에 넣기만 한다.
+  local where
+  for where in end inside; do
+    printf 'a SEL b' >"$T/p.md"
+    rm -f "$T/log"
+    EXTRA_ENV="LMP_TEST_ATTACH_DELAY_MS=1500" start "$T/p.md" || return 1
+    key Home Right Right shift+Right shift+Right shift+Right
+    clip_uris "$T/x.txt"
+    key ctrl+v
+    sleep 0.2
+    if [[ $where = end ]]; then key Right; typ 'XYZ'; else key Left Right; typ 'Q'; fi
+    wait_log '파일 넣음' 80 || { clip_stop; echo "  ($where)"; return 1; }
+    clip_stop
+    key ctrl+Return; wait_exit
+    expect_rc 0 || return 1
+    if [[ $where = end ]]; then
+      grep -aq '선택 영역을 넣은 것으로 바꿈' "$T/log" || { echo "  ($where) 선택을 바꾸지 않음"; return 1; }
+      expect_bytes "$T/p.md" "a \n\`$T/x.txt\`\n\`\`\`\nx\n\`\`\`\nXYZ b" || { echo "  ($where) 친 글자가 사라짐"; return 1; }
+    else
+      grep -aq '선택했던 글이 바뀌어 선택을 지우지 않고 넣음' "$T/log" || { echo "  ($where) 로그 없음"; return 1; }
+      expect_bytes "$T/p.md" "a \n\`$T/x.txt\`\n\`\`\`\nx\n\`\`\`\nSQEL b" || { echo "  ($where)"; return 1; }
+    fi
   done
 }
 
@@ -3355,7 +3388,14 @@ t_preedit_late_commit() {   # D43 ⑪: reset 뒤 늦게(비동기로) 확정하�
     case $how in
       shortcut) dialog_pick "$T/x.txt" '파일 넣음' || return 1 ;;
       paste_path) wait_log '파일 넣음' || { clip_stop; return 1; }; clip_stop ;;
-      panel) sleep 0.3; key ctrl+r; sleep 0.2 ;;
+      panel)
+        # D45 ③: 패널(검색 창 포커스)은 확정이 들어온 뒤에 연다.
+        wait_log '기록 패널 열기:' || return 1
+        local lc lp
+        lc=$(grep -an '조합 확정: 늦게 들어옴' "$T/log" | head -1 | cut -d: -f1)
+        lp=$(grep -an '기록 패널 열기:' "$T/log" | head -1 | cut -d: -f1)
+        (( lc < lp )) || { echo "  확정 전에 패널을 엶 ($lc, $lp)"; return 1; }
+        sleep 0.3; key ctrl+r; sleep 0.2 ;;
     esac
     key ctrl+Return; wait_exit
     expect_rc 0 && expect_quiet || return 1
@@ -3365,6 +3405,62 @@ t_preedit_late_commit() {   # D43 ⑪: reset 뒤 늦게(비동기로) 확정하�
       panel) expect_bytes "$T/p.md" "ab´" || { echo "  ($how)"; return 1; } ;;
     esac
   done
+}
+
+t_file_request_during_settle() {   # D45 ④: 확정을 기다리는 중 Ctrl+O 두 번 → 창 하나(두 번째는 무시), 붙여넣기 두 번 → 차례대로 둘 다
+  new_case file_request_settle
+  printf 'x\n' >"$T/x.txt"
+  printf 'a' >"$T/p.md"
+  # 늦은 확정 110ms (기다림 150ms 안): 그사이 두 번째 요청이 들어오게.
+  EXTRA_ENV="LMP_TEST_LATE_COMMIT_MS=110" start "$T/p.md" || return 1
+  typ 'b'
+  key dead_acute
+  sleep 0.2
+  xdotool key --delay 10 ctrl+o ctrl+o
+  wait_log '파일 선택 창 열기' || return 1
+  sleep 0.6
+  [[ $(grep -ac '파일 선택 창 열기' "$T/log") = 1 ]] || { echo "  파일 선택 창을 $(grep -ac '파일 선택 창 열기' "$T/log")번 엶"; return 1; }
+  grep -aq '넣기 요청 무시' "$T/log" || { echo "  두 번째 요청을 무시한 로그 없음"; return 1; }
+  local wins; wins=$(xdotool search --onlyvisible --pid "$PID" 2>/dev/null | grep -vc "^$WID$")
+  [[ "$wins" = 1 ]] || { echo "  다른 창 $wins개"; return 1; }
+  dialog_pick "$T/x.txt" '파일 넣음' || return 1
+  # 창이 열려 있는 동안·닫힌 뒤: 창이 닫히면 다시 받는다 (무시 상태가 남지 않음).
+  key ctrl+o
+  wait_log '파일 선택 창 열기 (Files, Content)' || return 1
+  [[ $(grep -ac '파일 선택 창 열기' "$T/log") = 2 ]] || { echo "  창을 닫은 뒤 다시 열지 못함"; return 1; }
+  local dw; dw=$(xdotool search --onlyvisible --pid "$PID" | grep -v "^$WID$" | head -1)
+  xdotool windowfocus --sync "$dw"; sleep 0.3; key Escape; sleep 0.3
+  xdotool windowfocus --sync "$WID"; sleep 0.2
+  key ctrl+End
+  typ 'c'
+  key dead_acute
+  sleep 0.2
+  clip_uris "$T/x.txt"
+  xdotool key --delay 10 ctrl+shift+v ctrl+shift+v
+  for _ in $(seq 60); do [[ $(grep -ac '파일 넣음' "$T/log") = 3 ]] && break; sleep 0.05; done
+  clip_stop
+  grep -aq '조합 확정을 기다리는 중: 넣기 요청은 그 뒤에' "$T/log" || { echo "  붙여넣기를 잇지 않음"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  expect_bytes "$T/p.md" "ab´\n\`$T/x.txt\`\n\`\`\`\nx\n\`\`\`\nc´ @$T/x.txt @$T/x.txt "
+}
+
+t_file_in_code_closing() {   # D45 ⑤: 펜스 블록 안에 바깥 블록을 닫는 줄이 있는 내용(README의 ```)은 넣지 않고 안내 + [경로만 넣기]
+  new_case file_in_code_closing
+  printf '# Title\n```bash\nls\n```\ntext\n' >"$T/README.md"
+  printf '```rust\nfn a() {}\n```\n뒤\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home Down End
+  clip_uris "$T/README.md"
+  key ctrl+v
+  wait_log '안내 줄 알림: 코드 블록 안에는 넣을 수 없어요 · README.md · 바깥 블록을 닫는 줄이 있어요' || { clip_stop; grep -a '넣기 결과' "$T/log"; return 1; }
+  clip_stop
+  sleep 0.3
+  grep -aq '파일 넣음' "$T/log" && { echo "  내용을 넣음"; return 1; }
+  click_at "${FLASH_BTN[@]}"
+  wait_log '파일 넣음 (내용 0, 경로 1)' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" "\`\`\`rust\nfn a() {} @$T/README.md \n\`\`\`\n뒤\n"
 }
 
 # --- M4 합치기: 파일 넣기가 넣은 코드 블록도 문법 강조 (FILE-2 + SYN-1) ---
@@ -3516,7 +3612,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   file_button_dialog file_shortcut file_drop file_paste_uri file_too_big file_reject file_crlf file_undo
   file_panel_defer file_close_wait file_settings syntax_inserted_file
   file_preedit_insert file_lone_cr file_unreadable file_drop_url file_replace_selection file_in_code_block
-  preedit_late_commit
+  preedit_late_commit file_request_during_settle file_in_code_closing
   git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep
 
   update_notice update_check_off update_no_notice update_state_corrupt)

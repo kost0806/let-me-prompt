@@ -87,12 +87,12 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (273개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (274개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (143개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 4개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (145개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 4개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -1204,6 +1204,8 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
   `reject()` → 편집 영역 자체의 글자 놓기가 받는다 (브라우저 링크를 끌면 URL 글자). 미리 읽기 전에 놓아 버린 경우에도 `drop`에서 `false`.
   순수 판정은 `image_input::local_paths` (단위 `drop_without_local_files_falls_through`), 통합 `file_drop_url`(`drag_source`가 `://` 인자를
   URI로 받아 파일 목록 + 글자로 내보냄).
+  파일과 섞인 목록(놓기·붙여넣기)이면 파일만 넣고, 파일이 아닌 항목은 넣지 않은 수(" · 넣을 수 없는 파일 N개는 뺐어요")에 센다
+  (D45 ⑥, `split_files` → `Ticket::skipped` → 작업 결과의 `rejected`, 통합 `file_drop_url` 둘째 부분).
 - **가르는 순서** (작업 스레드, `images::open_regular`로 연 핸들 하나로): 일반 파일이 아님(폴더·FIFO·장치·없음) → 거절 "일반 파일만 넣을 수 있어요" →
   머리 바이트가 PNG·JPEG·GIF·WebP → 이미지(§4.9 그대로: 복사 + 링크, 넣는 방식과 상관없음) → 경로만 넣기 → `@/경로` →
   아니면 텍스트로 읽기(한도, NUL·잘못된 UTF-8은 거절 "UTF-8 텍스트나 이미지(PNG·JPEG·GIF·WebP) 파일만 넣을 수 있어요 · 이름").
@@ -1222,7 +1224,12 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
   (`markdown::open_fence`, `in_fenced_code`와 같은 줄 단위 규칙) 바깥과 다른 펜스 글자를 쓴다: 바깥이 백틱이면 물결
   (내용 속 가장 긴 물결 줄기 + 1, 최소 3), 바깥이 물결이면 백틱. 그래서 넣은 블록의 펜스가 바깥 블록을 닫지 않고, 바깥 블록은 원래 닫는 펜스에서 닫힌다
   (단위 `fence_inside_outer_block`이 pulldown-cmark로 확인, 통합 `file_in_code_block`). 로그 "코드 블록 안에 넣음: 바깥 펜스 Some('`')".
-  한계: 넣는 **내용** 속에 바깥 펜스를 닫을 수 있는 줄(바깥과 같은 글자로 바깥 길이 이상)이 있으면 바깥 블록이 거기서 닫힌다 (내용 바이트는 바꾸지 않으므로).
+  넣는 **내용** 속에 바깥 블록을 닫는 줄(들여쓰기 공백 3칸 이하 + 바깥과 같은 펜스 글자가 `open_fence` 길이 이상 + 뒤는 공백뿐,
+  `ContentBlock::closes_outer`)이 있으면 펜스 글자를 바꿔도 바깥 블록이 거기서 닫히므로 **그 파일은 넣지 않는다** (D45 ⑤, 내용 바이트는 바꾸지 않으므로).
+  안내는 너무 큰 파일과 같은 모양(경고 색, 8초, [경로만 넣기]): "코드 블록 안에는 넣을 수 없어요 · README.md · 바깥 블록을 닫는 줄이 있어요"
+  (`Notice::TooBig::in_code`, 다른 파일은 넣었으면 그 요약을 뒤에, 너무 큰 파일과 함께면 " · 코드 블록 안이라 N개는 넣지 않았어요").
+  [경로만 넣기]는 너무 큰 파일과 같은 목록(`Editor::too_big`)으로 지금 커서 자리에 `@/경로`를 넣는다.
+  단위 `files::tests::content_that_closes_outer_block`, 통합 `file_in_code_closing`(` ```rust ` 블록 안에 ` ```bash ` 블록이 있는 README).
 - 펜스 = 내용 속 가장 긴 백틱 줄기가 3 이상이면 그보다 하나 긴 백틱, 아니면 ` ``` ` (`fence_for`). pulldown-cmark로 되읽어 블록 하나인지 단위 테스트.
 - 경로 줄은 CommonMark 코드 스팬: 경로 속 가장 긴 백틱 줄기 + 1개 백틱, 백틱으로 시작·끝나면 공백을 덧댐 (`code_span`, 되읽기 테스트).
   경로에 줄바꿈이 있으면 그 글자만 `U+FFFD`로 바꿔 보인다 (경로 줄은 보이기용, 한 줄을 지키려고. 결정).
@@ -1237,9 +1244,11 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
   (`(^|\s)@`가 지켜지게), 경로 여럿은 공백 하나로 잇는다. 뒤가 줄 끝이거나 공백이 아닌 글자면 경로 뒤에 공백 하나를 두고 커서를 그 뒤에 둔다
   (D43 ⑤: `@/p/README.md참고`처럼 붙으면 Claude Code의 `@([^\s]+)`가 잘못 읽으므로). 뒤가 공백·탭이면 공백을 더하지 않고 커서는 경로 바로 뒤.
   예: `이것|봐` → `이것 @/p/a.md 봐`. 내용 블록·이미지와 섞이면 조각마다 줄을 차지하는 규칙 그대로이고, 마지막이 경로면 뒤 공백만 위와 같다.
-- **선택 영역** (D43 ⑥): 넣기를 요청할 때 선택 영역이 있으면 자리표가 선택 시작(왼쪽 gravity 마크)과 끝(오른쪽 gravity 마크 `Ticket::sel_end`)을 기억하고,
-  넣을 때 같은 사용자 동작 안에서 그 영역을 지우고 넣는다 → `Ctrl+Z` 한 번에 선택했던 글까지 되돌아간다 (로그 "선택 영역을 넣은 것으로 바꿈",
-  통합 `file_replace_selection`: 파일·이미지 각각 바꾸기·되돌리기). 끌어다 놓기는 놓은 자리에 넣고 선택은 그대로 둔다 (GTK 글자 놓기와 같게. 결정).
+- **선택 영역** (D43 ⑥, D45 ②): 넣기를 요청할 때 선택 영역이 있으면 자리표가 선택 시작(왼쪽 gravity 마크), 끝(**왼쪽** gravity 마크: 끝 자리에 친 글자는 범위 밖)과
+  그때 선택했던 글(`Ticket::sel_end`)을 기억한다. 넣을 때 그 범위의 글이 선택했던 글과 같을 때만 같은 사용자 동작 안에서 지우고 넣는다
+  → `Ctrl+Z` 한 번에 선택했던 글까지 되돌아간다 (로그 "선택 영역을 넣은 것으로 바꿈"). 작업하는 사이(큰 그림 인코딩, 포털 창) 그 범위를 고쳤으면
+  지우지 않고 시작 자리에 넣기만 한다 (로그 "선택했던 글이 바뀌어 선택을 지우지 않고 넣음"). 선택 끝에서 친 글자는 범위 밖이라 그대로 남는다.
+  통합 `file_replace_selection`: 파일·이미지 각각 바꾸기·되돌리기 + `LMP_TEST_ATTACH_DELAY_MS=1500` 사이 선택 끝에서 `XYZ`(남음)·선택 안에서 `Q`(지우지 않음). 끌어다 놓기는 놓은 자리에 넣고 선택은 그대로 둔다 (GTK 글자 놓기와 같게. 결정).
   로컬 파일이 없는 클립보드의 글자 붙여넣기 경로는 선택을 다시 잡고 GTK 기본 붙여넣기로 선택을 바꾼다.
 - **한글 조합 중** (D43 ③·⑪): 자리를 정하기 전에 `ImageInput::settle_then` → `behavior::settle_preedit`로 조합을 확정하고, **자리표는 확정이 들어온 뒤에** 만든다:
   1. `reset_im_context()`. reset 안에서(동기로) 확정이 들어왔으면 바로 이어 간다 (로그 "조합 확정: reset 안에서 들어옴").
@@ -1251,7 +1260,17 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
   기다리는 동안은 진행 중 작업으로 센다 (`pending`, 닫기가 기다림 D33). 그사이 문서가 통째로 바뀌면(세대) 직접 넣지 않는다.
   파일 선택 창은 기다린 뒤 닫기·패널이 시작됐으면 열지 않는다 (`Editor::choose_files`). 놓기는 `drop`에서 `true`를 돌려주고 자리(좌표 → iter)는 기다린 뒤 정한다.
   Ctrl+O·파일 버튼·이미지 버튼·Ctrl+V·Ctrl+Shift+V·[경로만 넣기]·놓기 모두 이 길로 온다. 로그 "조합 중 넣기: \"…\" 먼저 확정".
-  **기록 패널 열기**도 같은 함수를 쓰되 패널은 바로 연다 (늦은 확정도 편집 영역 커서 자리에 들어가므로, 직접 넣기만 기다린 뒤로 미룸).
+  **기록 패널 열기**도 같은 함수를 쓰고, 패널(`set_hold`, 검색 창 `grab_focus`)은 확정이 끝난 뒤(`then` 안, `Editor::open_history_now`)에 연다 (D45 ③):
+  GNOME Wayland text-input(GTK 4.14 `gtkimcontextwayland.c`)은 늦게 온 확정을 그때 포커스를 가진 위젯에 넣으므로, 먼저 검색 창에 포커스를 주면
+  확정이 검색 창으로 새고 문서에도 직접 넣기로 또 들어간다. 그래서 조합 중일 때만 패널이 최대 150ms 늦게 열린다 (보이는 지연, 조합 중이 아니면 바로).
+  기다리는 동안 패널이 없으므로 패널의 넣기·바꾸기(세대 올림)는 일어날 수 없고, `Alt+↑↓`(문서 바꾸기)도 기다리는 동안은 받지 않는다.
+  `preedit_late_commit`의 패널 경우가 로그 차례("조합 확정: 늦게 들어옴"이 "기록 패널 열기:"보다 먼저)를 본다. 시험용 장치는 편집 영역 버퍼에 바로 넣으므로
+  "검색 창으로 샘" 자체는 통합 테스트로 재현하지 못한다 (실기기 CHECKLIST 4절).
+- **확정을 기다리는 중의 다른 요청** (D45 ④): 단축키·버튼(Ctrl+O, 파일 버튼, 이미지 버튼)은 확정을 기다리는 중이거나 파일 선택 창이 열려 있으면
+  무시한다 (`ImageInput::request_busy`, 로그 "넣기 요청 무시: …"). 창이 둘 뜨거나 하나가 조합 글자 앞에 넣는 일을 막는다.
+  붙여넣기·놓기·[경로만 넣기]·기록 패널 열기는 기다리는 중이면 대기열(`ImageInput::queue`)에 넣어 확정이 끝난 뒤 차례대로 부른다
+  (로그 "조합 확정을 기다리는 중: … 요청은 그 뒤에", 대기 중인 것도 진행 중 작업으로 셈). 통합 `file_request_during_settle`
+  (늦은 확정 110ms 사이 Ctrl+O 두 번 → 창 하나·조합 글자 뒤에 넣음, 창을 닫으면 다시 받음, Ctrl+Shift+V 두 번 → 둘 다 차례대로).
   한계: 150ms를 넘겨 더 늦게 오는 확정은 직접 넣은 것과 겹칠 수 있다 (닫기 경로와 같은 한계).
   시험용 장치 `LMP_TEST_LATE_COMMIT_MS`(reset N ms 뒤 조합 문자열을 입력기 확정처럼 넣음) + 통합 `preedit_late_commit`
   (Ctrl+O·Ctrl+Shift+V·기록 패널: 글자 하나만, 넣은 것 앞에. 기다림을 0으로 줄인 빌드에서는 실패하는 것을 확인함).
@@ -1343,6 +1362,9 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
   `file_lone_cr`(단독 CR 파일 → LF·CRLF 문서, 뒤 글 태그가 코드 아님), `file_unreadable`(경로만 넣기 = `chmod 000`도 경로, 내용 넣기 = 읽은 것만 + 실패 수),
   `file_drop_url`(http URI 놓기 → URL 글자), `file_replace_selection`(파일·이미지가 선택을 바꿈, Ctrl+Z 한 번), `file_in_code_block`(바깥 백틱 블록 안 → 물결 펜스, 바깥 블록 끝 그대로).
   + `preedit_late_commit`(D43 ⑪, 위).
+- M4 재리뷰 수정 (D45 ②~⑥) 통합 2개 추가: `file_request_during_settle`, `file_in_code_closing`. 늘린 것: `file_replace_selection`(D45 ②), `file_drop_url`(D45 ⑥),
+  `preedit_late_commit`(패널을 확정 뒤에 여는 차례). 새 통합 테스트와 늘린 경우는 고치기 전 main 빌드에서 실패하는 것을 확인했다.
+  단위: `files::tests::content_that_closes_outer_block`, `ui::image_input::tests::messages`(코드 블록 안내), `drop_without_local_files_falls_through`(`split_files`).
   바뀐 기대값 (명세 변경): `file_paste_uri`의 `…README.mdplain` → `…README.md plain`, `file_shortcut`·`file_drop`·`file_too_big`의 `@/경로` 뒤 공백 하나,
   `file_shortcut`·`file_drop`의 경로는 새 줄이 아니라 같은 줄에 공백 하나 뒤 (D43 ⑩: `B @"…/run.log" `, `앞 줄 @…/a.py `).
   `file_too_big`의 바이트 한도 파일은 3,000B → 2,049B (한도 + 1B, 반올림하면 "2KB (한도 2KB)"가 되는 크기).

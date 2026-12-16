@@ -290,6 +290,20 @@ impl ContentBlock {
         }
     }
 
+    /// 내용 속에 펜스 글자 `c`로 길이 `n`인 바깥 펜스 블록을 닫는 줄이 있는가 (D45 ⑤): 들여쓰기 공백 3칸 이하,
+    /// `c`가 `n`개 이상, 그 뒤는 공백뿐. 그런 내용은 펜스 글자를 바꿔도 바깥 블록이 거기서 닫힌다.
+    pub fn closes_outer(&self, c: char, n: usize) -> bool {
+        self.body.split('\n').any(|line| {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            let t = line.trim_start_matches(' ');
+            if line.len() - t.len() > 3 {
+                return false;
+            }
+            let run = t.chars().take_while(|&x| x == c).count();
+            run >= n.max(3) && t[run * c.len_utf8()..].trim().is_empty()
+        })
+    }
+
     /// 경로 줄 + 코드 블록 (FILE-2). 마지막 줄바꿈은 붙이지 않는다 (닫는 펜스로 끝남).
     /// 내용이 줄바꿈(`\n`)으로 끝나지 않으면 닫는 펜스 앞에 줄바꿈을 넣는다. 빈 파일은 여는 펜스 바로 다음 줄이 닫는 펜스.
     /// `outer`: 넣을 자리를 둘러싼 펜스 코드 블록의 펜스 글자. 있으면 다른 글자로 펜스를 만들어 바깥 블록을 닫지 않는다 (D43 ⑦).
@@ -525,6 +539,36 @@ mod tests {
         // 예전 모양(백틱)이었다면 바깥 블록이 넣은 블록의 여는 펜스에서 닫혔다.
         let bad = format!("{before}{}\n{after}", block.render(None));
         assert_ne!(outer_end(&bad), vec![closing(&bad)]);
+    }
+
+    #[test]
+    fn content_that_closes_outer_block() {
+        let readme = ContentBlock::new(
+            Path::new("/w/README.md"),
+            "# Title\n```bash\nls\n```\ntext\n",
+            "\n",
+        );
+        assert!(readme.closes_outer('`', 3));
+        assert!(!readme.closes_outer('`', 4));
+        assert!(!readme.closes_outer('~', 3));
+        let c = |s: &str| ContentBlock::new(Path::new("/w/a"), s, "\r\n");
+        assert!(c("x\r\n   ```  \r\ny").closes_outer('`', 3));
+        assert!(!c("x\n    ```\n").closes_outer('`', 3)); // 들여쓰기 4칸은 닫지 않음
+        assert!(!c("```bash\n").closes_outer('`', 3)); // 뒤에 글자가 있으면 닫지 않음
+        assert!(c("~~~~~\n").closes_outer('~', 4));
+        assert!(!c("~~~\n").closes_outer('~', 4));
+        assert!(c("a\r````").closes_outer('`', 3)); // 단독 CR도 줄 끝 (D43 ④)
+        // 실제로 pulldown-cmark에서도: 바깥 ```rust 블록 안에 넣으면 README 안 ```에서 닫힌다.
+        let doc = format!("```rust\n{}\n```\n뒤\n", readme.render(Some('`')));
+        let ends = pulldown_cmark::Parser::new(&doc)
+            .filter(|e| {
+                matches!(
+                    e,
+                    pulldown_cmark::Event::End(pulldown_cmark::TagEnd::CodeBlock)
+                )
+            })
+            .count();
+        assert!(ends >= 2, "바깥 블록이 일찍 닫히지 않음: {doc}");
     }
 
     #[test]
