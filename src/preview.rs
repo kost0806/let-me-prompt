@@ -590,10 +590,12 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
                                 pos = s.end;
                             }
                         }
+                        // 줄 전체 (첫 줄 앞 들여쓰기·`> ` 포함): 열쇠가 줄 기준 위치를 가려야 한다.
+                        let whole = b.lines[lines.start].start..b.lines[lines.end - 1].end;
                         let id = b.add_unit(lines, UnitKind::Table);
                         if let Some(tb) = table.take() {
                             b.units[id].block = Some(b.tables.len() as u32);
-                            b.tables.push(tb.finish(&src[f.range.clone()]));
+                            b.tables.push(tb.finish(&src[whole]));
                         }
                     }
                     (FrameKind::Image, _) => {
@@ -1401,6 +1403,38 @@ mod tests {
         };
         assert_ne!(k("| a |\n|---|\n"), k("| b |\n|---|\n"));
         assert_eq!(k("| a |\n|---|\n"), k("| a |\n|---|\n"));
+    }
+
+    #[test]
+    fn table_key_includes_line_prefix() {
+        // 치명 결함: 열쇠가 줄 앞 접두(첫 줄 들여쓰기·`> `)를 가리지 못하면 GTK 계층 캐시가
+        // 다른 표의 줄 기준 바이트 위치를 쓴다. 열쇠가 같으면 줄 기준 위치도 모두 같아야 한다.
+        let tables = |t: &str| analyze(t, FileMode::Markdown).tables.clone();
+        let plain = "| 가 | b |\n|---|---|\n| 가나다라 | c |\n";
+        let indented = "  | 가 | b |\n|---|---|\n| 가나다라 | c |\n";
+        let quoted = "> | 가 | b |\n> |---|---|\n> | 가나다라 | c |\n";
+        let a = &tables(plain)[0];
+        let b = &tables(indented)[0];
+        let q = &tables(quoted)[0];
+        assert_ne!(a.rows[0].cells[0].src, b.rows[0].cells[0].src);
+        assert_ne!(a.key, b.key);
+        assert_ne!(a.key, q.key);
+        // 한 문서 안 접두만 다른 같은 표 두 개.
+        let two = tables(&format!("{indented}\n{plain}"));
+        assert_eq!(two.len(), 2);
+        assert_ne!(two[0].key, two[1].key);
+        // 위치(줄 번호)만 다르면 열쇠는 같다 (위쪽 줄이 늘어도 다시 재지 않음).
+        let moved = &tables(&format!("앞 문단\n\n{plain}"))[0];
+        assert_eq!(moved.key, a.key);
+        assert_ne!(moved.rows[0].line, a.rows[0].line);
+        // 열쇠가 같은 두 표는 줄 기준 위치가 같다.
+        let rel = |t: &Table| {
+            t.rows
+                .iter()
+                .map(|r| (r.len, r.cells.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rel(a), rel(moved));
     }
 
     #[test]

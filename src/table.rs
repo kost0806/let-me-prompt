@@ -101,7 +101,8 @@ pub struct Row {
 pub struct Table {
     pub aligns: Vec<Align>,
     pub rows: Vec<Row>,
-    /// 표 원문으로 만든 값 (원문이 같으면 같다). GTK 계층 배치 캐시의 열쇠.
+    /// 표가 걸친 줄 전체 원문(줄 앞 접두 포함)과 줄 기준 위치로 만든 값 ([`TableBuilder::finish`]).
+    /// 같으면 줄 기준 바이트 위치도 모두 같다. GTK 계층 배치 캐시의 열쇠.
     pub key: u64,
 }
 
@@ -319,10 +320,20 @@ impl TableBuilder {
     }
 
     /// 끝. `src_text`는 표 전체 원문 (열쇠를 만든다).
-    pub fn finish(self, src_text: &str) -> Table {
+    /// `lines_text`: 표가 걸친 줄 전체 원문 (첫 줄 처음부터 마지막 줄 내용 끝까지, 들여쓰기·`> ` 같은 줄 앞 접두 포함).
+    ///
+    /// 열쇠는 이 원문과 행마다의 **줄 기준** 위치(줄 길이, 셀 원문 범위, 조각 위치)로 만든다. GTK 계층 캐시(격자 클릭,
+    /// 원문 칸 맞춤)는 줄 기준 바이트를 그대로 다시 쓰므로, 열쇠가 같으면 그 위치도 같아야 한다.
+    /// (예전에는 파서가 준 표 범위만 넣어, 범위가 `|`에서 시작하는 첫 줄의 접두가 빠졌다: 접두만 다른 표 두 개가
+    /// 같은 열쇠를 받아 한 바이트씩 밀린 위치를 썼다.) 줄 번호는 넣지 않는다 (위쪽 줄이 늘고 줄어도 같은 열쇠).
+    pub fn finish(self, lines_text: &str) -> Table {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        src_text.hash(&mut h);
+        lines_text.hash(&mut h);
         self.aligns.hash(&mut h);
+        for r in &self.rows {
+            r.len.hash(&mut h);
+            r.cells.hash(&mut h);
+        }
         Table {
             aligns: self.aligns,
             rows: self.rows,

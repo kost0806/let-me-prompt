@@ -155,7 +155,8 @@ pub struct Preview {
     images: Rc<ImageThumbs>,
     /// "이미지를 찾을 수 없음" 자리 (줄 아래 여백).
     note_tag: gtk::TextTag,
-    /// 원문 상태 표의 칸 여백 캐시 (표 원문 값 → 줄별 여백).
+    /// 원문 상태 표의 칸 여백 캐시 (`Table::key` → 줄별 여백). 여백은 줄 기준 바이트라 열쇠가 줄 앞 접두까지 가려야 한다
+    /// (`TableBuilder::finish`).
     raw_pads: RefCell<HashMap<u64, Rc<Vec<Pads>>>>,
     /// 높이·여백 값마다 하나씩 만드는 태그.
     height_tags: RefCell<HashMap<i32, gtk::TextTag>>,

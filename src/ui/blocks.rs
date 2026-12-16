@@ -403,8 +403,12 @@ fn widest_word(layout: &pango::Layout, text: &str) -> f64 {
     best.ceil()
 }
 
-/// 블록 표시물 캐시. 열쇠는 내용 값(`Table::key`)이라 위쪽 줄이 늘고 줄어도 다시 만들지 않는다
+/// 블록 표시물 캐시. 열쇠는 `Table::key`라 위쪽 줄이 늘고 줄어도 다시 만들지 않는다
 /// (블록 안 줄 번호는 단위 첫 줄 기준이다).
+///
+/// 표시물은 `hit`으로 **줄 기준 바이트**를 돌려주므로, 열쇠가 같은 두 표는 줄 기준 위치도 같아야 다시 쓸 수 있다.
+/// `Table::key`는 표가 걸친 줄 전체 원문(첫 줄 들여쓰기·`> ` 같은 접두 포함)과 행마다의 줄 기준 위치로 만들어
+/// 이것을 보장한다 (`TableBuilder::finish`). 예전 열쇠는 파서의 표 범위(`|`부터)만 넣어 접두만 다른 표가 섞였다.
 #[derive(Default)]
 pub struct BlockCache {
     map: HashMap<u64, Entry>,

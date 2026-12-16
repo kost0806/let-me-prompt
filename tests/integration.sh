@@ -2028,6 +2028,91 @@ t_image_drop() {   # IMG-3: 파일을 끌어다 놓으면 이미지 폴더로 �
   expect_rc 0 && expect_bytes "$T/p.md" "앞 줄\n![이미지 1]($(img_dir)/$f)\n뒤 줄"
 }
 
+# --- F2: 화면·표 수정 ---------------------------------------------------------
+
+# 마지막 "블록 클릭" 로그의 "줄:바이트".
+last_hit() { grep -a '블록 클릭 → ' "$T/log" | tail -1 | sed 's/.*블록 클릭 → //'; }
+
+t_table_indent_first_line() {   # 치명 결함: 원문 표 첫 줄 앞에 공백을 넣어도 칸 맞춤 캐시가 밀린 위치를 쓰지 않는다 (NFR-8)
+  new_case table_indent
+  printf '| 가나 | b |\n|---|---|\n| 가나다라 | c |\n\n소중한 글 끝' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+End; typ 'XYZ'
+  key ctrl+Home          # 표 첫 줄 → 원문 + 칸 맞춤
+  sleep 0.3
+  key space; sleep 0.3
+  key space; sleep 0.3
+  typ '>'; key space; sleep 0.3   # 인용 표로 바뀜
+  key BackSpace BackSpace BackSpace BackSpace; sleep 0.3
+  alive || { wait "$PID"; echo "  죽음 (rc=$?)"; return 1; }
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_quiet && expect_no_midchar || return 1
+  expect_bytes "$T/p.md" '| 가나 | b |\n|---|---|\n| 가나다라 | c |\n\n소중한 글 끝XYZ'
+}
+
+TWIN_DOC='  | 가 | b |\n|---|---|\n| 가나다라 | c |\n\n| 가 | b |\n|---|---|\n| 가나다라 | c |\n\n끝'
+
+t_table_twin_prefix() {   # 치명 결함: 접두(첫 줄 들여쓰기)만 다른 같은 표 두 개 — 둘 사이를 오가고 격자를 눌러도 각자의 위치 (MD-R6, TBL-3)
+  new_case table_twin
+  printf -- "$TWIN_DOC" >"$T/p.md"
+  export LMP_LOG_LINE_Y=0,4
+  start "$T/p.md" || return 1
+  key ctrl+End; typ 'XYZ'
+  # 줄 이동으로 둘째 표(원문 + 칸 맞춤) → 첫째 표 → 다시 둘째 표.
+  key Up Up; sleep 0.2; key Up Up Up Up; sleep 0.2; key Down Down Down Down; sleep 0.2
+  key ctrl+End; sleep 0.3
+  # 격자 클릭: 첫 행 첫 칸 '가' 왼쪽 (셀 글자는 창 x 38부터).
+  local y; y=$(line_y 4)
+  [[ -n "$y" && "$y" != "?" ]] || { echo "  둘째 표 위치 로그 없음"; return 1; }
+  click_at 40 $(( WIN_Y0 + y + 13 ))
+  [[ "$(last_hit)" = 4:2 ]] || { echo "  둘째 표 클릭 → $(last_hit) (기대 4:2)"; return 1; }
+  typ 'Y'
+  key ctrl+End; sleep 0.3
+  y=$(line_y 0)
+  click_at 40 $(( WIN_Y0 + y + 13 ))
+  [[ "$(last_hit)" = 0:4 ]] || { echo "  첫째 표 클릭 → $(last_hit) (기대 0:4)"; return 1; }
+  typ 'Z'
+  alive || { wait "$PID"; echo "  죽음 (rc=$?)"; return 1; }
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_quiet && expect_no_midchar || return 1
+  expect_bytes "$T/p.md" '  | Z가 | b |\n|---|---|\n| 가나다라 | c |\n\n| Y가 | b |\n|---|---|\n| 가나다라 | c |\n\n끝XYZ'
+}
+
+t_table_quoted() {   # 치명 결함: `>` 인용 안 표 — 격자 클릭 위치, 원문 칸 맞춤, 바로 뒤 같은 표(인용 아님)와 섞이지 않음
+  new_case table_quoted
+  printf '> | 가 | b |\n> |---|---|\n> | 가나다라 | c |\n\n| 가 | b |\n|---|---|\n| 가나다라 | c |\n\n끝' >"$T/p.md"
+  export LMP_LOG_LINE_Y=0,4
+  start "$T/p.md" || return 1
+  key ctrl+End; sleep 0.3
+  local y x hit ok=""
+  y=$(line_y 0)
+  [[ -n "$y" && "$y" != "?" ]] || { echo "  인용 표 위치 로그 없음"; return 1; }
+  # 인용 표는 왼쪽 여백만큼 오른쪽에 그려진다: 첫 칸 '가'를 찾을 때까지 오른쪽으로.
+  for x in 40 48 56 64 72 80; do
+    click_at "$x" $(( WIN_Y0 + y + 13 ))
+    hit=$(last_hit)
+    key ctrl+End; sleep 0.25; y=$(line_y 0)
+    [[ "$hit" = 0:4 ]] && { ok=$x; break; }
+    [[ "$hit" = 0:* ]] || { echo "  인용 표 클릭 → $hit"; return 1; }
+  done
+  [[ -n "$ok" ]] || { echo "  인용 표 첫 칸 '가'(0:4)에 닿지 않음 (마지막 $hit)"; return 1; }
+  click_at "$ok" $(( WIN_Y0 + y + 13 ))
+  typ 'Q'
+  key Down Down Down Down; sleep 0.2   # 아래 표로 (원문 + 칸 맞춤)
+  key Up Up Up Up; sleep 0.2
+  key ctrl+End; sleep 0.3
+  y=$(line_y 4)
+  click_at 40 $(( WIN_Y0 + y + 13 ))
+  [[ "$(last_hit)" = 4:2 ]] || { echo "  아래 표 클릭 → $(last_hit) (기대 4:2)"; return 1; }
+  typ 'P'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_quiet && expect_no_midchar || return 1
+  expect_bytes "$T/p.md" '> | Q가 | b |\n> |---|---|\n> | 가나다라 | c |\n\n| P가 | b |\n|---|---|\n| 가나다라 | c |\n\n끝'
+}
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
@@ -2044,7 +2129,8 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   hist_search hist_search_korean hist_empty hist_disabled hist_retry_marks_saved hist_images_meta hist_nav_alt renderer_default
   table_code_pipe lone_cr_enter lone_cr_delete panic_save panic_save_failed panic_key_off
   image_paste image_paste_text_first image_paste_uri_list image_undo image_thumbnail image_missing
-  image_cleanup image_button_dialog image_drop)
+  image_cleanup image_button_dialog image_drop
+  table_indent_first_line table_twin_prefix table_quoted)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")

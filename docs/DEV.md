@@ -443,7 +443,7 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
    `Collapse`는 줄 간격·줄바꿈 간격 0이라 접힌 줄은 각각 약 0.3px이다. `raw=true`이면 평소 원문 스타일(표는 `Style::Table` + 파이프 `Syntax`).
    `Analysis::block_unit_of(줄)`로 그 줄이 속한 대체 단위를 찾는다.
 2. **표시물** (`ui/blocks.rs`): `trait BlockView { height(); draw(snap, x, y, &BlockColors); hit(x, y) -> (단위 안 줄, 바이트); line_y(단위 안 줄) }`.
-   `BlockCache::get(analysis, unit, ctx, font_base, accent, avail)`가 단위 종류에 따라 만들고, 내용 값(`Table::key`)과 쓸 수 있는 너비로 캐시한다
+   `BlockCache::get(analysis, unit, ctx, font_base, accent, avail)`가 단위 종류에 따라 만들고, `Table::key`와 쓸 수 있는 너비로 캐시한다
    (위쪽 줄이 늘고 줄어도 다시 만들지 않는다. 문서 전체를 훑은 뒤 `prune`으로 안 쓴 것을 버리고, 테마·글꼴이 바뀌면 `clear`).
 3. **자리 잡기** (`ui/preview.rs`): 칠한 상태 `Painted { r: LineRender, block_h, pads }`. 받침 줄에 `pixels-above-lines = height()`인 태그를
    높이별 태그 묶음(`height_tags`, 이름 `lmp-blockh-N`)에서 꺼내 붙인다. 높이가 바뀌면(창 너비가 바뀌어 줄바꿈이 달라짐) 그 줄만 다시 칠한다.
@@ -465,7 +465,13 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
 
 - 모델 (`table.rs`, 순수): pulldown-cmark 표 이벤트에서 `Table { aligns, rows: [Row { line, cells: [Cell { text, runs, src }] }], key }`.
   셀 글자는 화면에 보일 글자(기호 뺌)이고 `runs`가 굵게·기울임·취소선·코드·링크 구간과 원문 바이트 대응(`Cell::source_at`)을 갖는다.
-  행의 칸이 모자라면 빈 칸을 채우고 그 칸은 줄 끝을 가리킨다. `key`는 내용 해시 (캐시 열쇠).
+  행의 칸이 모자라면 빈 칸을 채우고 그 칸은 줄 끝을 가리킨다. `key`는 캐시 열쇠.
+  - **열쇠 = 표가 걸친 줄 전체 원문 + 행마다 줄 기준 위치** (`TableBuilder::finish`, F2 수정). 격자의 `hit`과 원문 칸 맞춤 여백은
+    **줄 기준 바이트**를 캐시에서 그대로 다시 쓰므로, 열쇠가 같으면 그 위치도 같아야 한다. 예전 열쇠는 파서의 표 범위 원문(첫 줄의
+    `|`부터)이라 첫 줄 들여쓰기·`> `가 빠졌다: 원문 표 첫 줄 앞에 공백을 치거나 접두만 다른 같은 표 두 개 사이를 오가면 한 바이트씩
+    밀린 위치를 GTK에 넘겼다 (안전장치가 "줄 안 위치 보정"으로 막아 abort는 피했지만 위치가 틀림). 줄 번호는 열쇠에 넣지 않는다
+    (위쪽 줄이 늘고 줄어도 다시 재지 않음). 단위 테스트 `table_key_includes_line_prefix`, 통합 테스트 `table_indent_first_line`,
+    `table_twin_prefix`, `table_quoted`.
 - 열 너비: 셀마다 `pango::Layout`(본문 글꼴 × 13/14, 머리글 굵게)로 **Pango가 잰 너비**를 쓴다 (글자 수로 세지 않음; 한글은 Noto Sans CJK에서
   힌팅으로 글자당 정수 px). 최소 너비는 공백으로 나눈 가장 넓은 단어(최대 6em; Pango 줄바꿈 탐침은 한글 음절 사이마다 끊을 수 있어 "이름"이 "이/름"이 되므로 쓰지 않음). `fit_columns(자연, 최소, 쓸 너비)`: 다 들어가면 자연 너비,
   아니면 최소 너비 + 남는 폭을 자연 너비 비율로 나눔. 그래도 넘치면 최소 너비로 두고 셀 안에서 글자 단위로도 줄바꿈(`WrapMode::WordChar`).
@@ -480,7 +486,7 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
 #### 원문 표 칸 맞춤 (TBL-3)
 
 원문 상태에서 같은 열의 `|`가 세로로 맞게, 칸 글자 뒤에 **글자 간격(letter-spacing) 태그**(`lmp-pad-N`, 늘릴 px별 묶음)를 붙인다. 바이트는 그대로다.
-칸마다 고정폭 글꼴로 Pango가 잰 너비 중 열 최대에 맞춘다 (`table::raw_pads`, `Preview::measure_raw_pads`, 표 내용별 캐시 `raw_pads`).
+칸마다 고정폭 글꼴로 Pango가 잰 너비 중 열 최대에 맞춘다 (`table::raw_pads`, `Preview::measure_raw_pads`, `Table::key`별 캐시 `raw_pads`).
 Pango는 글자 간격을 글자 앞뒤로 반씩 나눠 주므로 여백은 칸 끝 공백에 주고, 구분 줄(`---`)은 대시마다 고르게 나눠 점선처럼 끊겨 보이지 않게 했다.
 TBL-4(실제 텍스트를 맞추는 명령)는 하지 않았다.
 
