@@ -31,6 +31,24 @@ const SAVED_NOTE: &str = "바꾼 내용은 바로 저장됩니다";
 const KEEP_DAYS_CHOICES: [u32; 5] = [1, 3, 7, 14, 30];
 
 pub fn run(args: Args, loaded: Loaded, path: Option<PathBuf>) -> i32 {
+    // 설정 창은 하나만: 이미 떠 있으면 그 창을 앞으로 올려 달라고 알리고 바로 끝난다 (GTK 초기화 전).
+    // 활성화 토큰(Wayland)은 떠 있는 창에 넘겨 포커스를 받게 한다.
+    let token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
+    let server = match crate::single::runtime_dir(&paths::real_env)
+        .ok_or_else(|| std::io::Error::other("폴더 없음"))
+        .and_then(|d| crate::single::claim(&d, token.as_deref()))
+    {
+        Ok(crate::single::Claim::Forwarded) => {
+            crate::logging::log("설정 창이 이미 떠 있음: 앞으로 올려 달라고 알리고 끝냄");
+            return crate::exit_code::OK;
+        }
+        Ok(crate::single::Claim::Owner(s)) => Some(Rc::new(s)),
+        Err(e) => {
+            // 알릴 수 없으면 그냥 띄운다 (창이 안 뜨는 것보다 낫다).
+            crate::logging::log(&format!("설정 창 하나만 확인 실패, 그냥 띄움: {e}"));
+            None
+        }
+    };
     glib::set_prgname(Some("lmp"));
     glib::set_application_name("Let Me Prompt");
     let cfg = loaded.config.clone();
@@ -41,6 +59,7 @@ pub fn run(args: Args, loaded: Loaded, path: Option<PathBuf>) -> i32 {
     let app = gtk::Application::builder()
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
+    let server_at_exit = server.clone();
     app.connect_activate(move |app| {
         let s = SettingsWindow::build(
             app,
@@ -56,6 +75,20 @@ pub fn run(args: Args, loaded: Loaded, path: Option<PathBuf>) -> i32 {
                     s.window.present();
                 }
             });
+        if let Some(server) = server.clone() {
+            listen_present(&s.window, server);
+        }
+        // 신호로 끝날 때도 정상 종료 길로 (소켓 파일을 지우도록).
+        for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            let app = app.downgrade();
+            glib_unix::unix_signal_add_local(sig, move || {
+                crate::logging::log(&format!("설정 창: 신호 {sig} 받음, 닫음"));
+                if let Some(app) = app.upgrade() {
+                    app.quit();
+                }
+                glib::ControlFlow::Continue
+            });
+        }
         // 창이 닫힐 때까지 살려 둔다.
         let keep = RefCell::new(Some(s.clone()));
         s.window.connect_destroy(move |_| {
@@ -63,7 +96,34 @@ pub fn run(args: Args, loaded: Loaded, path: Option<PathBuf>) -> i32 {
         });
     });
     app.run_with_args(&["lmp"]);
+    if let Some(s) = server_at_exit {
+        s.remove_socket();
+    }
     crate::exit_code::OK
+}
+
+/// 다른 `lmp --settings`가 보낸 "앞으로 올려 줘" 요청을 받는다.
+fn listen_present(window: &gtk::ApplicationWindow, server: Rc<crate::single::Server>) {
+    let w = window.downgrade();
+    let fd = server.fd();
+    glib_unix::unix_fd_add_local(fd, glib::IOCondition::IN, move |_, _| {
+        for req in server.accept() {
+            crate::logging::log(&format!(
+                "설정 창 앞으로 올리기 요청 (토큰 {})",
+                req.token.is_some()
+            ));
+            if let Some(win) = w.upgrade() {
+                if let Some(t) = &req.token
+                    && WidgetExt::display(&win).type_().name() == "GdkWaylandDisplay"
+                {
+                    // Wayland: 받은 활성화 토큰으로 포커스를 요청한다 (xdg-activation).
+                    win.set_startup_id(t);
+                }
+                win.present();
+            }
+        }
+        glib::ControlFlow::Continue
+    });
 }
 
 struct SettingsWindow {

@@ -14,6 +14,7 @@ pub mod paths;
 pub mod preview;
 pub mod session;
 pub mod shortcut;
+pub mod single;
 pub mod stdio;
 pub mod storage;
 pub mod table;
