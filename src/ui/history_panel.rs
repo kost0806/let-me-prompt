@@ -302,6 +302,7 @@ impl HistoryPanel {
                 read_only: true,
                 font_scale: VIEW_SCALE,
                 compact: true,
+                doc_dir: None,
             },
         );
 

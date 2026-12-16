@@ -14,6 +14,9 @@ mod checks;
 mod hintbar;
 mod history_panel;
 mod icons;
+mod image_decode;
+mod image_input;
+mod image_thumbs;
 mod keys;
 mod launch;
 mod preview;
@@ -50,6 +53,8 @@ const PREEDIT_COMMIT_WAIT: Duration = Duration::from_millis(150);
 const KOREAN_FONT_WARNING: &str = "No Korean font found. Set [appearance] font in config.toml · 한글 글꼴을 찾지 못했어요. 설정 파일에서 글꼴을 지정하세요.";
 /// 시스템 테마(포털) 응답을 기다려 창 표시를 미루는 최대 시간.
 const THEME_WAIT: Duration = Duration::from_millis(50);
+/// 이미지 저장 안내(IMG-6)를 보이는 시간.
+const IMAGE_NOTICE_TIME: Duration = Duration::from_secs(4);
 
 pub fn run(
     args: Args,
@@ -144,6 +149,8 @@ struct Editor {
     finished: Cell<bool>,
     appearance: Rc<appearance::Appearance>,
     preview: Option<Rc<preview::Preview>>,
+    /// 이미지 붙여넣기·끌어다 놓기·파일 선택 (IMG-1·3·4).
+    image_input: Rc<image_input::ImageInput>,
     /// 성능 측정 (로그를 켰을 때만): 마지막 키 입력 시각. 다음 프레임을 그린 뒤 지연을 로그에 남긴다 (NFR-3).
     key_at: Cell<Option<Instant>>,
     config: Config,
@@ -276,9 +283,17 @@ impl Editor {
         // 라이브 프리뷰는 behavior보다 먼저 붙인다 (insert-text 처리 순서, preview.rs 참고).
         let mode = crate::markdown::file_mode(session.borrow().file_path());
         // `LMP_PREVIEW=off`: 라이브 프리뷰 없이 (성능 비교용 디버그 스위치, tests/perf.sh).
-        let preview = (std::env::var_os("LMP_PREVIEW").is_none_or(|v| v != "off"))
-            .then(|| preview::Preview::attach(&lmp_view, &state, mode, appearance.palette()));
+        let doc_dir = session
+            .borrow()
+            .file_path()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .filter(|d| !d.as_os_str().is_empty());
+        let preview = (std::env::var_os("LMP_PREVIEW").is_none_or(|v| v != "off")).then(|| {
+            preview::Preview::attach(&lmp_view, &state, mode, appearance.palette(), doc_dir)
+        });
         behavior::attach(&view, &state);
+        let image_input =
+            image_input::ImageInput::attach(&view, paths::image_dir(&paths::real_env));
 
         let ed = Rc::new(Editor {
             app: app.clone(),
@@ -292,6 +307,7 @@ impl Editor {
             finished: Cell::new(false),
             appearance: appearance.clone(),
             preview,
+            image_input,
             key_at: Cell::new(None),
             config: cfg,
             opened_size: size,
@@ -352,7 +368,7 @@ impl Editor {
                 crate::logging::log(&format!("설정 창을 띄우지 못함: {e}"));
             }
         });
-        // HIST-3: 기록 버튼 = 패널 열기/닫기. 이미지 버튼은 다음 단계 (IMG-4).
+        // HIST-3: 기록 버튼 = 패널 열기/닫기.
         {
             let w = Rc::downgrade(&ed);
             buttons.history.connect_clicked(move |_| {
@@ -361,6 +377,8 @@ impl Editor {
                 }
             });
         }
+        // IMG-4: 이미지 버튼 = 파일 선택. 붙여넣기·끌어다 놓기는 ImageInput이 스스로 붙인다.
+        ed.attach_images(&buttons.image);
 
         // [명령 복사] (WIN-11).
         buttons_copy(&ed);
@@ -721,6 +739,7 @@ impl Editor {
         if let Some(n) = notice {
             self.hint.add_warning(&n);
         }
+        self.start_image_cleanup();
         if checks::should_check_center(&WidgetExt::display(&self.window)) {
             let st = checks::center_new_windows();
             crate::logging::log(&format!("center-new-windows: {st:?}"));
@@ -735,6 +754,82 @@ impl Editor {
             "시작 뒤 확인 {:.1}ms",
             t.elapsed().as_secs_f64() * 1000.0
         ));
+    }
+
+    /// 이미지 (IMG-4 버튼, IMG-6 안내 줄). 붙여넣기·끌어다 놓기는 ImageInput이 스스로 붙인다.
+    fn attach_images(self: &Rc<Self>, button: &gtk::Button) {
+        let w = Rc::downgrade(self);
+        button.connect_clicked(move |_| {
+            if let Some(ed) = w.upgrade() {
+                ed.image_input.choose_files(ed.window.upcast_ref());
+            }
+        });
+        let w = Rc::downgrade(self);
+        self.image_input.set_notify(Box::new(move |n| {
+            let Some(ed) = w.upgrade() else { return };
+            let (kind, undo) = match n {
+                image_input::Notice::Inserted { .. } => (hintbar::FlashKind::Done, true),
+                _ => (hintbar::FlashKind::Warn, false),
+            };
+            let g = ed.hint.flash(kind, &n.message(), undo);
+            let w = Rc::downgrade(&ed);
+            glib::timeout_add_local_once(IMAGE_NOTICE_TIME, move || {
+                if let Some(ed) = w.upgrade() {
+                    ed.hint.end_flash(Some(g));
+                }
+            });
+        }));
+        // 되돌리면(Ctrl+Z) "되돌리기" 알림을 거둔다.
+        let w = Rc::downgrade(self);
+        self.view.buffer().connect_undo(move |_| {
+            if let Some(ed) = w.upgrade()
+                && ed.hint.flash_has_undo()
+            {
+                ed.hint.end_flash(None);
+            }
+        });
+    }
+
+    /// IMG-7: 첫 프레임 뒤, 작업 스레드에서 보관 기간이 지난 이미지를 지운다.
+    /// 고정한 기록과 지금 문서가 참조하는 이미지는 남긴다.
+    fn start_image_cleanup(&self) {
+        let Some(dir) = paths::image_dir(&paths::real_env) else {
+            return;
+        };
+        let keep = self.config.image_keep_days;
+        let history = paths::history_dir(&paths::real_env)
+            .map(|d| HistoryStore::new(d, self.config.history_limit));
+        let text = self.text();
+        let doc_dir = self
+            .session
+            .borrow()
+            .file_path()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .filter(|d| !d.as_os_str().is_empty())
+            .or_else(|| std::env::current_dir().ok());
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute());
+        let spawned = std::thread::Builder::new()
+            .name("lmp-image-cleanup".into())
+            .spawn(move || {
+                let t = Instant::now();
+                let r = crate::images::cleanup_with_protection(
+                    &dir,
+                    keep,
+                    history.as_ref(),
+                    &text,
+                    doc_dir.as_deref(),
+                    home.as_deref(),
+                );
+                crate::logging::log(&format!(
+                    "이미지 정리 (보관 {keep}일): {r:?} ({:.1}ms)",
+                    t.elapsed().as_secs_f64() * 1000.0
+                ));
+            });
+        if let Err(e) = spawned {
+            crate::logging::log(&format!("이미지 정리 스레드를 띄우지 못함: {e}"));
+        }
     }
 
     /// WIN-9: 닫을 때 창 크기를 기억한다 (설정에서 켰을 때, 최대화·전체 화면이 아닐 때, 바뀌었을 때만).
@@ -908,6 +1003,7 @@ struct TopbarButtons {
     close: gtk::Button,
     settings: gtk::Button,
     history: gtk::Button,
+    image: gtk::Button,
 }
 
 /// 기록 버튼 툴팁 (WIN-7): 열려 있으면 "기록 닫기".
@@ -968,10 +1064,8 @@ fn build_topbar(file_name: &str, history_tip: &str) -> (gtk::WindowHandle, Topba
     file.set_tooltip_text(Some(file_name));
     bar.append(&file);
 
-    bar.append(&bar_button(
-        Icon::Image,
-        "이미지 넣기 (붙여넣기·끌어다 놓기도 됩니다)",
-    ));
+    let image = bar_button(Icon::Image, "이미지 넣기 (붙여넣기·끌어다 놓기도 됩니다)");
+    bar.append(&image);
     let history = bar_button(Icon::History, history_tip);
     bar.append(&history);
     let settings = bar_button(Icon::Settings, "설정 열기");
@@ -988,6 +1082,7 @@ fn build_topbar(file_name: &str, history_tip: &str) -> (gtk::WindowHandle, Topba
             close,
             settings,
             history,
+            image,
         },
     )
 }

@@ -736,6 +736,12 @@ button.lmp-info-btn {{
   box-shadow: none;
   color: {info_fg};
 }}
+.lmp-hintbar.lmp-info.lmp-notice {{
+  padding: 0 12px;
+}}
+.lmp-hintbar.lmp-notice .lmp-kbd {{
+  border-color: {info_btn_border};
+}}
 tooltip {{
   font-size: 12px;
 }}

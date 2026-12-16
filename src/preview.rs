@@ -198,6 +198,8 @@ enum LineBlock {
     CodeBlock,
     CodeFence,
     Table,
+    /// 이미지만 있는 줄 (MD-12, IMG-5): 커서 밖이면 썸네일.
+    Image,
 }
 
 /// 분석 단계의 줄 안 표시 (원문/렌더링 결정 전).
@@ -225,7 +227,8 @@ enum Mark {
 pub struct Unit {
     pub lines: Range<usize>,
     pub kind: UnitKind,
-    /// 블록 대체 내용: `UnitKind::Table`이면 [`Analysis::table`]의 번호.
+    /// 블록 대체 내용: `UnitKind::Table`이면 [`Analysis::table`]의 번호,
+    /// `UnitKind::Image`이면 [`Analysis::image`]의 번호.
     pub block: Option<u32>,
 }
 
@@ -234,6 +237,19 @@ pub enum UnitKind {
     CodeBlock,
     Table,
     SetextHeading,
+    /// 이미지만 있는 줄 하나 (MD-12, IMG-5).
+    Image,
+}
+
+/// 이미지만 있는 줄의 이미지 (MD-12). 경로 해석·파일 읽기는 GTK 계층이 한다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageRef {
+    /// 링크 대상 그대로 (`<...>`·이스케이프는 푼 값).
+    pub url: String,
+    /// 설명 글자 (강조 기호 뺀 값).
+    pub alt: String,
+    /// 내용 값 (url + 설명). 블록 캐시 열쇠.
+    pub key: u64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -252,6 +268,7 @@ pub struct Analysis {
     info: Vec<LineInfo>,
     pub units: Vec<Unit>,
     tables: Vec<Table>,
+    images: Vec<ImageRef>,
 }
 
 enum FrameKind {
@@ -265,6 +282,7 @@ enum FrameKind {
     },
     Image,
     Table,
+    Paragraph,
     Other,
 }
 
@@ -280,6 +298,7 @@ struct Builder<'a> {
     info: Vec<LineInfo>,
     units: Vec<Unit>,
     tables: Vec<Table>,
+    images: Vec<ImageRef>,
 }
 
 impl Builder<'_> {
@@ -370,6 +389,7 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
         lines,
         units: Vec::new(),
         tables: Vec::new(),
+        images: Vec::new(),
     };
 
     // INT-11: git 메시지의 `#` 줄은 주석. 같은 길이의 공백으로 바꾼 사본을 파싱해 위치를 유지한다.
@@ -392,6 +412,8 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
     let mut stack: Vec<Frame> = Vec::new();
     let mut quotes: Vec<Range<usize>> = Vec::new();
     let mut table: Option<TableBuilder> = None;
+    // 이미지 (MD-12): 열린 이미지의 (url, 설명).
+    let mut image_open: Vec<(String, String)> = Vec::new();
     // 이미지 설명·표 안에서는 인라인 표시를 하지 않는다 (MD-12·TBL은 다음 단계).
     let suppressed = |stack: &[Frame]| {
         stack
@@ -408,6 +430,9 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
             };
             tb.feed(&ev, &r, src, &line_of);
         }
+        if let (Event::Text(t) | Event::Code(t), Some((_, alt))) = (&ev, image_open.last_mut()) {
+            alt.push_str(t);
+        }
         match ev {
             Event::Start(tag) => {
                 if let Some(p) = stack.last_mut() {
@@ -418,7 +443,11 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
                     Tag::Emphasis => FrameKind::Inline(Mark::Emph),
                     Tag::Strikethrough => FrameKind::Inline(Mark::Strike),
                     Tag::Link { .. } => FrameKind::Inline(Mark::Link),
-                    Tag::Image { .. } => FrameKind::Image,
+                    Tag::Image { ref dest_url, .. } => {
+                        image_open.push((dest_url.to_string(), String::new()));
+                        FrameKind::Image
+                    }
+                    Tag::Paragraph => FrameKind::Paragraph,
                     Tag::Table(ref aligns) => {
                         table = Some(TableBuilder::new(aligns));
                         FrameKind::Table
@@ -567,6 +596,41 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
                             b.tables.push(tb.finish(&src[f.range.clone()]));
                         }
                     }
+                    (FrameKind::Image, _) => {
+                        // 문단 안에서 줄 하나에 이미지만 있으면(앞뒤 공백만 허용) 썸네일 단위 (MD-12).
+                        // 인용 줄(`>`)·리스트 첫 줄(`- `)은 표지가 있어 빠진다 (원문 그대로 보임).
+                        let (url, alt) = image_open.pop().unwrap_or_default();
+                        if !matches!(
+                            stack.last(),
+                            Some(Frame {
+                                kind: FrameKind::Paragraph,
+                                ..
+                            })
+                        ) {
+                            continue;
+                        }
+                        let lines = b.lines_of(&f.range);
+                        if lines.len() != 1 {
+                            continue;
+                        }
+                        let l = b.lines[lines.start];
+                        if src[l.start..l.end].trim_matches([' ', '\t']) != &src[f.range.clone()] {
+                            continue;
+                        }
+                        b.set_block(lines.clone(), LineBlock::Image);
+                        // 원문 상태: `![`와 `](경로)`는 기호 색 (시안 ImagePaste).
+                        b.syntax_gaps(&f.range, &f.children);
+                        let id = b.add_unit(lines, UnitKind::Image);
+                        let key = {
+                            use std::hash::{Hash, Hasher};
+                            let mut h = std::collections::hash_map::DefaultHasher::new();
+                            url.hash(&mut h);
+                            alt.hash(&mut h);
+                            h.finish()
+                        };
+                        b.units[id].block = Some(b.images.len() as u32);
+                        b.images.push(ImageRef { url, alt, key });
+                    }
                     (_, TagEnd::BlockQuote(_)) => quotes.push(f.range),
                     _ => {}
                 }
@@ -660,6 +724,7 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
         info: b.info,
         units: b.units,
         tables: b.tables,
+        images: b.images,
     }
 }
 
@@ -678,7 +743,18 @@ impl Analysis {
 
     /// 블록 대체 단위의 표 모델 (`Unit::block`).
     pub fn table(&self, unit: &Unit) -> Option<&Table> {
+        if unit.kind != UnitKind::Table {
+            return None;
+        }
         self.tables.get(unit.block? as usize)
+    }
+
+    /// 이미지 줄 단위의 이미지 (`Unit::block`, MD-12).
+    pub fn image(&self, unit: &Unit) -> Option<&ImageRef> {
+        if unit.kind != UnitKind::Image {
+            return None;
+        }
+        self.images.get(unit.block? as usize)
     }
 
     pub fn unit(&self, id: u32) -> Option<&Unit> {
@@ -770,6 +846,22 @@ impl Analysis {
                 }
                 return out;
             }
+            Some(LineBlock::Image) if !raw => {
+                // 블록 대체 (IMG-5): 줄을 숨기고 접은 뒤 썸네일을 그린다. 파일을 찾을 수 없으면
+                // GTK 계층이 원문(raw) 결과로 바꿔 칠한다.
+                span(&mut out, 0, all, Style::Hidden);
+                span(&mut out, 0, all, Style::Collapse);
+                if let Some(uid) = info.unit
+                    && let Some(img) = self.image(&self.units[uid as usize])
+                {
+                    out.decos.push(Deco::Block {
+                        unit: uid,
+                        key: img.key,
+                    });
+                }
+                return out;
+            }
+            Some(LineBlock::Image) => {}
             None => {}
         }
 
@@ -1209,9 +1301,56 @@ mod tests {
 
     #[test]
     fn images_untouched() {
-        // 이미지(MD-12)는 다음 단계: 지금은 원문 그대로.
-        let p = pieces("![**설명**](a.png)", false);
+        // 글 가운데 이미지는 원문 그대로 (썸네일은 이미지만 있는 줄만, MD-12).
+        let p = pieces("글 ![**설명**](a.png) 뒤", false);
         assert!(p[0].iter().all(|(s, _)| *s != Style::Hidden));
+    }
+
+    #[test]
+    fn image_line_block() {
+        // MD-12/IMG-5: 이미지만 있는 줄은 커서 밖에서 블록(썸네일), 커서 줄이면 원문 + 기호 색.
+        let t = "앞\n![이미지 1](/c/a.png)\n  ![**굵은** 설명](</c/b c.png>)  \n글 ![x](/c/x.png)\n- ![y](/y.png)\n> ![z](/z.png)\n![a](/a.png) ![b](/b.png)\n```\n![k](/k.png)\n```";
+        let a = analyze(t, FileMode::Markdown);
+        let kinds: Vec<Option<UnitKind>> = (0..a.line_count())
+            .map(|l| a.unit_of(l).map(|u| u.kind))
+            .collect();
+        assert_eq!(kinds[1], Some(UnitKind::Image));
+        assert_eq!(kinds[2], Some(UnitKind::Image));
+        for (l, k) in kinds.iter().enumerate().take(8).skip(3) {
+            assert_ne!(*k, Some(UnitKind::Image), "줄 {l}");
+        }
+        let u1 = a.unit_of(1).unwrap();
+        let img = a.image(u1).unwrap();
+        assert_eq!(
+            (img.url.as_str(), img.alt.as_str()),
+            ("/c/a.png", "이미지 1")
+        );
+        let img2 = a.image(a.unit_of(2).unwrap()).unwrap();
+        assert_eq!(
+            (img2.url.as_str(), img2.alt.as_str()),
+            ("/c/b c.png", "굵은 설명")
+        );
+        assert!(a.table(u1).is_none());
+        assert!(a.block_unit_of(1).is_some());
+        assert_eq!(a.block_unit_of(0), None);
+        let r = a.resolve(1, false);
+        assert!(r.spans.iter().any(|s| s.style == Style::Collapse));
+        assert!(matches!(r.decos[..], [Deco::Block { key, .. }] if key == img.key));
+        // 원문: `![`·`](경로)`만 기호 색, 설명은 그대로, 숨김 없음.
+        let p = pieces(t, true);
+        assert!(has(&p[1], Style::Syntax, "!["));
+        assert!(has(&p[1], Style::Syntax, "](/c/a.png)"));
+        assert!(p[1].iter().all(|(s, _)| *s != Style::Hidden));
+        assert!(a.resolve(1, true).decos.is_empty());
+        assert_eq!(a.raw_lines(1, 1), 1..2);
+        // 내용이 바뀌면 열쇠가 바뀐다.
+        let k = |t: &str| match analyze(t, FileMode::Markdown).resolve(0, false).decos[0] {
+            Deco::Block { key, .. } => key,
+            _ => unreachable!(),
+        };
+        assert_ne!(k("![a](/x.png)"), k("![b](/x.png)"));
+        assert_ne!(k("![a](/x.png)"), k("![a](/y.png)"));
+        assert_eq!(k("![a](/x.png)"), k("![a](/x.png)\n"));
     }
 
     #[test]

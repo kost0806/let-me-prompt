@@ -1,10 +1,11 @@
 //! 하단 안내 줄 (WIN-7, EXIT-8, EXIT-10, CFG-4, WIN-11, §4.7 안내 줄 상태).
 //!
 //! 상태는 여럿이 동시에 걸릴 수 있다. 보이는 것은 우선순위가 가장 높은 하나:
-//! 오류(빨강) > 기록 패널(회색, HIST-5) > 경고(노랑) > 정보(파랑) > 기본(회색).
-//! 기록 패널 상태는 패널이 열려 있는 동안만이고, 저장 실패 오류([다시 시도])는 패널 위에서도 보여야 해서 오류보다 아래다.
+//! 오류(빨강) > 잠깐 알림(IMG-6 "이미지를 저장했어요" 등, 몇 초 뒤 사라짐) > 기록 패널(회색, HIST-5) > 경고(노랑) > 정보(파랑) > 기본(회색).
+//! 저장 실패 오류([다시 시도])는 패널 위에서도 보여야 해서 맨 위다. 잠깐 알림은 방금 한 동작의 결과라 패널 안내보다 위에 잠깐 보이고,
+//! 사라지면 그 아래 상태(패널이 열려 있으면 패널 안내)로 돌아간다.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use gtk::prelude::*;
 
@@ -30,9 +31,32 @@ pub struct HintBar {
     panel_close_chip: gtk::Label,
     /// 기록 패널이 열려 있음 (보관 한도 값).
     panel: RefCell<Option<usize>>,
+    flash_box: gtk::Box,
+    flash_ok: gtk::DrawingArea,
+    flash_warn: gtk::DrawingArea,
+    flash_label: gtk::Label,
+    flash_undo: gtk::Box,
+    flash: RefCell<Option<Flash>>,
+    flash_gen: Cell<u32>,
     error: RefCell<Option<String>>,
     warnings: RefCell<Vec<String>>,
     info: RefCell<Option<(String, String)>>,
+}
+
+/// 잠깐 알림의 종류.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlashKind {
+    /// 파란색 + 체크 (이미지 저장, IMG-6).
+    Done,
+    /// 노란색 + 경고 (이미지가 아닌 파일 거절 등).
+    Warn,
+}
+
+struct Flash {
+    kind: FlashKind,
+    message: String,
+    /// `Ctrl+Z 되돌리기` 칩을 보이는가.
+    undo: bool,
 }
 
 fn kbd(text: &str) -> gtk::Label {
@@ -160,6 +184,24 @@ impl HintBar {
         }
         panel_box.set_visible(false);
         root.append(&panel_box);
+        // 잠깐 알림 (IMG-6, 시안 ImagePaste): 아이콘 + 문장 + [Ctrl+Z 되돌리기].
+        let flash_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        flash_box.set_hexpand(true);
+        let flash_ok = icons::widget(Icon::Saved);
+        flash_ok.add_css_class("lmp-info-icon");
+        flash_box.append(&flash_ok);
+        let flash_warn = icons::widget(Icon::Warning);
+        flash_warn.add_css_class("lmp-warn-icon");
+        flash_box.append(&flash_warn);
+        let flash_label = message_label();
+        flash_label.set_hexpand(true);
+        flash_box.append(&flash_label);
+        let flash_undo = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        flash_undo.append(&kbd("Ctrl+Z"));
+        flash_undo.append(&gtk::Label::new(Some("되돌리기")));
+        flash_box.append(&flash_undo);
+        flash_box.set_visible(false);
+        root.append(&flash_box);
 
         Self {
             root,
@@ -179,6 +221,13 @@ impl HintBar {
             info_label,
             info_cmd,
             copy,
+            flash_box,
+            flash_ok,
+            flash_warn,
+            flash_label,
+            flash_undo,
+            flash: RefCell::new(None),
+            flash_gen: Cell::new(0),
             error: RefCell::new(None),
             warnings: RefCell::new(Vec::new()),
             info: RefCell::new(None),
@@ -229,10 +278,43 @@ impl HintBar {
         self.refresh();
     }
 
+    /// 잠깐 알림을 보인다. 돌려주는 값을 [`Self::end_flash`]에 넘기면 (그사이 새 알림이 없을 때만) 거둔다.
+    pub fn flash(&self, kind: FlashKind, message: &str, undo: bool) -> u32 {
+        crate::logging::log(&format!("안내 줄 알림: {message}"));
+        *self.flash.borrow_mut() = Some(Flash {
+            kind,
+            message: message.to_string(),
+            undo,
+        });
+        let g = self.flash_gen.get().wrapping_add(1);
+        self.flash_gen.set(g);
+        self.refresh();
+        g
+    }
+
+    /// `generation`이 지금 알림이면 거둔다 (`None`이면 무엇이든).
+    pub fn end_flash(&self, generation: Option<u32>) {
+        if self.flash.borrow().is_none() {
+            return;
+        }
+        if generation.is_some_and(|g| g != self.flash_gen.get()) {
+            return;
+        }
+        *self.flash.borrow_mut() = None;
+        self.refresh();
+    }
+
+    /// 지금 `Ctrl+Z 되돌리기` 알림이 보이는가.
+    pub fn flash_has_undo(&self) -> bool {
+        self.flash.borrow().as_ref().is_some_and(|f| f.undo)
+    }
+
     /// 지금 보이는 상태 이름 (로그·테스트용).
     pub fn state_name(&self) -> &'static str {
         if self.error.borrow().is_some() {
             "error"
+        } else if self.flash.borrow().is_some() {
+            "notice"
         } else if self.panel.borrow().is_some() {
             "panel"
         } else if !self.warnings.borrow().is_empty() {
@@ -246,9 +328,10 @@ impl HintBar {
 
     fn refresh(&self) {
         let state = self.state_name();
-        for c in ["lmp-error", "lmp-warn", "lmp-info"] {
+        for c in ["lmp-error", "lmp-warn", "lmp-info", "lmp-notice"] {
             self.root.remove_css_class(c);
         }
+        self.flash_box.set_visible(state == "notice");
         self.default_box.set_visible(state == "default");
         self.panel_box.set_visible(state == "panel");
         self.error_box.set_visible(state == "error");
@@ -269,6 +352,19 @@ impl HintBar {
                     self.info_label.set_text(m);
                     self.info_cmd.set_text(cmd);
                     self.info_cmd.set_tooltip_text(Some(cmd));
+                }
+            }
+            "notice" => {
+                if let Some(f) = self.flash.borrow().as_ref() {
+                    let done = f.kind == FlashKind::Done;
+                    self.root.add_css_class("lmp-notice");
+                    self.root
+                        .add_css_class(if done { "lmp-info" } else { "lmp-warn" });
+                    self.flash_ok.set_visible(done);
+                    self.flash_warn.set_visible(!done);
+                    self.flash_label.set_text(&f.message);
+                    self.flash_label.set_tooltip_text(Some(&f.message));
+                    self.flash_undo.set_visible(f.undo);
                 }
             }
             _ => {}
