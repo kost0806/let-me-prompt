@@ -38,10 +38,29 @@ pub mod exit_code {
 /// 프로그램 전체 진입점. 종료 코드를 돌려준다.
 pub fn run() -> i32 {
     let started = Instant::now();
+    // D24: 기본 렌더러는 GTK 소프트웨어 렌더러(cairo). 사용자가 `GSK_RENDERER`를 정했으면(빈 값 포함) 그대로 둔다.
+    // GTK가 처음 초기화될 때 읽으므로 그 전에, 그리고 환경 변수를 동시에 읽을 수 있는 다른 스레드가 생기기 전에 정해야 한다.
+    let renderer_default = std::env::var_os("GSK_RENDERER").is_none();
+    if renderer_default {
+        // SAFETY: Rust 2024에서 `set_var`가 unsafe인 이유는 다른 스레드가 동시에 환경을 읽거나 쓰면
+        // (libc `getenv`·`setenv`) 경쟁이 생기기 때문이다. 여기는 `main`에서 바로 불린 `run`의 첫 부분이라
+        // 이 프로세스에는 아직 메인 스레드 하나뿐이다: GTK·GLib 초기화, 로그, 포털 조회, 설정 읽기 모두 이 뒤에 있고
+        // 그 전에 스레드를 만드는 코드가 없다. 편집 창과 설정 창(`--settings`) 모두 이 경로를 지난다.
+        unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
+    }
     // INT-8: 무엇보다 먼저 표준 출력·표준 에러를 터미널에서 떼어 낸다.
     let saved_stdout = stdio::detach_from_terminal(logging::log_path().as_deref());
     logging::init();
     logging::log(&format!("lmp {} 시작", env!("CARGO_PKG_VERSION")));
+    logging::log(&format!(
+        "렌더러: {} ({})",
+        std::env::var("GSK_RENDERER").unwrap_or_default(),
+        if renderer_default {
+            "기본값 D24"
+        } else {
+            "사용자 지정"
+        }
+    ));
 
     let args = args::parse(std::env::args_os().skip(1));
     logging::log(&format!("인자: {args:?}"));
