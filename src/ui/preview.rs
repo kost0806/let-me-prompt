@@ -371,7 +371,8 @@ impl Preview {
     }
 
     fn schedule_fold(&self, adj: &gtk::Adjustment) {
-        if (self.top_extra.get() == 0 && self.bottom_extra.get() == 0) || self.fold_scheduled.get() {
+        if (self.top_extra.get() == 0 && self.bottom_extra.get() == 0) || self.fold_scheduled.get()
+        {
             return;
         }
         self.fold_scheduled.set(true);
@@ -453,7 +454,13 @@ impl Preview {
         let max = (adj.upper() - adj.page_size()).max(0.0);
         let mut bottom = self.bottom_extra.get();
         if want > max + 0.5 {
-            bottom += (want - max).ceil() as i32;
+            // 스크롤 범위(upper)는 max(화면 높이, 내용 높이 + 위·아래 여백)이다. 문서가 화면보다 짧으면
+            // upper가 화면 높이에 붙어 있어 모자란 만큼만 더해서는 늘지 않는다 (글꼴 구성에 따라 원문 줄이
+            // 격자 행보다 몇 px 높아 아래로 밀릴 때 실제로 그랬다, F2). 그래서 내용 높이에서 바로 계산한다:
+            // upper가 want + 화면 높이가 되게 하는 아래 여백.
+            let (ey, eh) = v.line_yrange(&v.buffer().end_iter());
+            let content = (ey + eh + self.base_top + top + self.base_bottom) as f64;
+            bottom = bottom.max((want + adj.page_size() - content).ceil() as i32);
         }
         crate::logging::log(&format!(
             "커서 줄 위치 고정: 줄 {line} {delta}px (스크롤 {:.0} → {want:.0}, 위 여백 +{top}, 아래 여백 +{bottom})",
