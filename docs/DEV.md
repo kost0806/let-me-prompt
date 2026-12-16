@@ -25,6 +25,8 @@ M1 MVP 중 1a(창·종료·저장·기록)와 1b(라이브 프리뷰, 이미지 
   다시 시도 성공 시 "저장"으로(D20), 기본 렌더러 cairo(D24). 14절.
 - 이미지 (4b단계): IMG-1~7, MD-12 (붙여넣기·끌어다 놓기·이미지 버튼, 썸네일, 정리). 15절.
 - 설치·배포 (5단계): INS-1~6. "설치·배포" 절.
+- F2 수정: 표 캐시 열쇠에 줄 앞 접두, 큰 표(200행·셀 4,000개 초과)는 원문(D32), X11 Alt+Meta(D32), 상단 바 34px,
+  기록 검색 조합 중 Enter, 이미지 링크 추출 하나로, 패널이 열린 동안 Ctrl+V, 이미지 시안 색, CI 글꼴에서 표 클릭 밀림. 각 절에 "F2"로 적었다.
 
 아직 없는 것: TBL-4(표 정렬 명령, P2), 코드 문법 강조(MD-11), IMG-8(P2),
 강조색 따라가기(CFG-5), 초성 검색(HIST-9 일부, P2).
@@ -75,12 +77,12 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (166개, 성능 참고 1개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (170개, 성능 참고 1개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (93개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개 포함)
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (99개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F2 수정 6개 포함)
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
 
