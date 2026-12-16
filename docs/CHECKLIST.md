@@ -382,14 +382,22 @@ GNOME Wayland text-input에서는 reset 뒤 확정이 늦게(비동기로) 올 �
 
 ## 12. 릴리스·업데이트 (릴리스 공개 뒤)
 
-GitHub Release가 공개돼 있어야 할 수 있다. 공개(Publish)는 사람이 누른다 (D27).
+GitHub Release가 공개돼 있어야 할 수 있다. 공개는 사람이 [Run workflow]를 눌러 확인한다 (D27·D48).
 릴리스는 Actions의 "릴리스 만들기" 워크플로로 만든다 (D48). 첫 릴리스 v0.1.0부터 `lmp update`가 들어 있다.
 L1~L3은 릴리스마다 하고, L4~L8은 첫 릴리스가 공개된 뒤에 한다 (L5는 그 상태에서 0.0.9로 빌드해 확인).
 
-- [ ] **L1 태그로 릴리스 워크플로** (필수, D29·D35) — 공개 직전
-  - 하기: `Cargo.toml` 버전과 같은 태그를 건다. 예: `git tag -a v0.2.0 <커밋> -m "Let Me Prompt v0.2.0" && git push origin v0.2.0` → Actions의 release 실행 확인 → Releases 초안을 본다.
-  - 기대: 빌드·시험·publish 잡이 모두 성공. 초안에 `lmp-x86_64-linux`와 `lmp-x86_64-linux.sha256`, 출처 증명이 붙어 있다. 본문을 넣고 사람이 공개한다.
-  - 실패하면: 실패한 잡 로그 링크.
+- [ ] **L1 "릴리스 만들기" 워크플로** (필수, D29·D35·D48) — 공개 직전
+  - 하기: 기본 브랜치의 CI가 성공한 것을 본 뒤 GitHub → Actions → **릴리스 만들기** → Run workflow → 기본 브랜치, `bump` 고르기
+    (첫 릴리스는 `minor` → `v0.1.0`), `draft`는 꺼 둔다. 처음에는 `dry_run`을 켜고 한 번 돌려 잡 요약의 계획(태그, 버전 커밋 여부)을 본다.
+    그다음 `dry_run`을 끄고 다시 → 이어서 뜨는 **Release** 실행(ref가 그 태그) 확인 → Releases 페이지를 본다.
+  - 기대: 릴리스 만들기가 태그(`v0.1.0`, 주석 태그)를 만들고(버전이 바뀌면 "릴리스 vX.Y.Z" 커밋도) Release를 태그 ref로 실행한다.
+    Release의 빌드·시험·publish 잡이 모두 성공하고, 릴리스가 공개(Latest)돼 있으며 본문이 `docs/releases/<태그>.md`,
+    `lmp-x86_64-linux`와 `lmp-x86_64-linux.sha256`, 출처 증명이 붙어 있다. `gh attestation verify lmp-x86_64-linux --repo kost0806/popup-editor
+    --cert-identity https://github.com/kost0806/popup-editor/.github/workflows/release.yml@refs/tags/<태그>`가 통과한다.
+    곧바로 한 번 더 돌리면 "릴리스할 것이 없습니다"로 멈춘다.
+  - 실패하면: 실패한 잡 로그 링크. Release만 실패했거나, 릴리스 만들기가 "태그는 push됐지만 release.yml을 실행하지 못했습니다"로 끝났으면
+    bump는 다시 돌리지 말고 Actions → Release → Run workflow → Use workflow from: 그 태그, draft 끔으로 돌린다 (DEV.md "릴리스").
+    Release의 "출처 증명을 lmp update와 똑같이 확인" 단계가 실패하면 그 로그(인증서 신원)를 보낸다.
 - [ ] **L2 받은 파일 확인과 설치** (필수)
   - 하기: 빈 폴더에서 두 파일을 받아 README "미리 빌드한 실행 파일" 절차대로:
     `gh attestation verify lmp-x86_64-linux --repo kost0806/popup-editor`, `sha256sum -c lmp-x86_64-linux.sha256`,
