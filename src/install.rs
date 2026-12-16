@@ -330,35 +330,76 @@ fn gsettings(args: &[&str]) -> Result<String, String> {
 // --- 파일 쓰기 --------------------------------------------------------------------
 
 /// 같은 폴더의 임시 파일에 쓰고 rename (원자적).
+/// 임시 파일은 새로 만들 때만 연다 (O_EXCL·O_NOFOLLOW, 처음엔 0600, 다 쓴 뒤 `mode`): 미리 놓아 둔
+/// 파일·링크를 따라 쓰지 않는다 (D36).
 fn write_atomic(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::other("상위 폴더 없음"))?;
     fs::create_dir_all(dir)?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = dir.join(format!(".{name}.lmp-tmp.{}", std::process::id()));
+    let mut attempt = 0u32;
+    let (tmp, mut f) = loop {
+        let tmp = dir.join(format!(".{name}.lmp-tmp.{}.{attempt}", std::process::id()));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&tmp)
+        {
+            Ok(f) => break (tmp, f),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && attempt < 16 => attempt += 1,
+            Err(e) => return Err(e),
+        }
+    };
     let res = (|| {
-        let mut f = fs::File::create(&tmp)?;
         f.write_all(data)?;
         f.set_permissions(fs::Permissions::from_mode(mode))?;
         f.sync_all()?;
-        drop(f);
         fs::rename(&tmp, path)
     })();
+    drop(f);
     if res.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     res
 }
 
-/// 설정 파일 고치기: 권한을 유지한다 (기존 파일이 있으면 그 모드).
+/// 셸 설정 파일 고치기 (INS-3·4, D36). 권한을 유지한다 (기존 파일이 있으면 그 모드).
+/// - 심볼릭 링크(stow 등 dotfile 관리 도구)면 링크는 그대로 두고 링크가 가리키는 실제 파일을 고친다.
+///   끊긴 링크면 고치지 않는다 (링크를 일반 파일로 바꾸지 않게).
+/// - 하드 링크가 있는 파일(nlink > 1)은 inode를 바꾸지 않게 제자리에 덮어쓴다 (실패하면 원래 바이트로 되돌림).
+/// - 그 밖에는 임시 파일 + rename.
 fn rewrite_keep_mode(path: &Path, text: &str) -> io::Result<()> {
-    let mode = fs::metadata(path)
-        .map(|m| m.permissions().mode() & 0o7777)
-        .unwrap_or(0o644);
-    // 심볼릭 링크(점파일 관리 도구)면 링크가 가리키는 파일을 고친다.
-    let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    write_atomic(&real, text.as_bytes(), mode)
+    use std::os::unix::fs::MetadataExt;
+    let real = match fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => fs::canonicalize(path).map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "심볼릭 링크가 가리키는 파일이 없습니다 (링크는 그대로 둡니다)",
+                )
+            } else {
+                e
+            }
+        })?,
+        _ => path.to_path_buf(),
+    };
+    match fs::metadata(&real) {
+        Ok(m) if !m.is_file() => Err(io::Error::other("일반 파일이 아닙니다")),
+        Ok(m) if m.nlink() > 1 => {
+            let orig = fs::read(&real)?;
+            crate::document::write_in_place(&real, text.as_bytes(), Some(&orig))
+                .map_err(|e| e.error)
+        }
+        Ok(m) => write_atomic(&real, text.as_bytes(), m.permissions().mode() & 0o7777),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            write_atomic(&real, text.as_bytes(), 0o644)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 fn is_lmp_binary(path: &Path) -> bool {
@@ -997,6 +1038,76 @@ mod tests {
     fn embedded_marker_in_desktop() {
         assert!(DESKTOP_FILE.contains(std::str::from_utf8(BINARY_MARKER).unwrap()));
         assert!(ICON_SVG.starts_with(b"<svg") || ICON_SVG.starts_with(b"<?xml"));
+    }
+
+    #[test]
+    fn rewrite_follows_symlink_and_keeps_hard_links() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = std::env::temp_dir().join(format!("lmp-inst-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("dotfiles")).unwrap();
+        // 심볼릭 링크 (stow): 링크는 그대로, 실제 파일 내용·권한이 바뀐다.
+        let real = dir.join("dotfiles/bashrc");
+        fs::write(&real, "a\n").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
+        let link = dir.join(".bashrc");
+        std::os::unix::fs::symlink("dotfiles/bashrc", &link).unwrap();
+        rewrite_keep_mode(&link, "a\nb\n").unwrap();
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("dotfiles/bashrc"));
+        assert_eq!(fs::read_to_string(&real).unwrap(), "a\nb\n");
+        assert_eq!(fs::metadata(&real).unwrap().mode() & 0o777, 0o640);
+        // 끊긴 링크: 고치지 않고 링크도 그대로.
+        let dangling = dir.join(".zshrc");
+        std::os::unix::fs::symlink("dotfiles/missing", &dangling).unwrap();
+        assert!(rewrite_keep_mode(&dangling, "x").is_err());
+        assert!(
+            fs::symlink_metadata(&dangling)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(!dir.join("dotfiles/missing").exists());
+        // 하드 링크: inode 그대로, 두 이름 모두 새 내용.
+        let other = dir.join("hard");
+        fs::hard_link(&real, &other).unwrap();
+        let ino = fs::metadata(&real).unwrap().ino();
+        rewrite_keep_mode(&real, "c\n").unwrap();
+        assert_eq!(fs::metadata(&real).unwrap().ino(), ino);
+        assert_eq!(fs::read_to_string(&other).unwrap(), "c\n");
+        // 임시 파일이 남지 않는다.
+        let left: Vec<_> = fs::read_dir(dir.join("dotfiles"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains("lmp-tmp"))
+            .collect();
+        assert!(left.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn atomic_write_ignores_planted_tmp_link() {
+        // 임시 파일 자리에 링크를 미리 둬도 따라가 쓰지 않는다 (O_EXCL·O_NOFOLLOW).
+        let dir = std::env::temp_dir().join(format!("lmp-inst-tmp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim");
+        fs::write(&victim, "keep").unwrap();
+        let p = dir.join("f");
+        std::os::unix::fs::symlink(
+            &victim,
+            dir.join(format!(".f.lmp-tmp.{}.0", std::process::id())),
+        )
+        .unwrap();
+        write_atomic(&p, b"new", 0o644).unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+        assert_eq!(fs::read(&p).unwrap(), b"new");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

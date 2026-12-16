@@ -350,6 +350,10 @@ pub fn write_in_place(path: &Path, bytes: &[u8], rollback: Option<&[u8]>) -> Res
                 .open(path)
             {
                 Ok(f) => (f, true),
+                // 끊긴 심볼릭 링크: 따라가 만들지 않는다 (D32). "폴더를 찾을 수 없음"이 아니라 그대로 알린다.
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && is_dangling_symlink(path) => {
+                    return Err(io::Error::new(io::ErrorKind::NotFound, DanglingSymlink).into());
+                }
                 // 그사이 누가 만들었다: 그 파일을 연다.
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (open_existing()?, false),
                 Err(e) => return Err(e.into()),
@@ -360,7 +364,7 @@ pub fn write_in_place(path: &Path, bytes: &[u8], rollback: Option<&[u8]>) -> Res
     if created {
         crate::logging::log("파일이 없어 새로 만듦");
     }
-    match overwrite(&f, bytes, if created { None } else { rollback }) {
+    match overwrite_file(&f, bytes, if created { None } else { rollback }) {
         Ok(()) => Ok(()),
         Err(mut e) if created => {
             // 새로 만든 파일은 지우는 것이 되돌리기다.
@@ -374,8 +378,64 @@ pub fn write_in_place(path: &Path, bytes: &[u8], rollback: Option<&[u8]>) -> Res
     }
 }
 
+/// 실제 파일에 [`overwrite`]. 시험 중에는 [`FAIL_WRITES`]로 쓰기 실패를 흉내 낼 수 있다.
+fn overwrite_file(f: &File, bytes: &[u8], rollback: Option<&[u8]>) -> Result<(), SaveError> {
+    #[cfg(test)]
+    if FAIL_WRITES.with(|c| c.get()) {
+        return overwrite(&FailingWrites(f), bytes, rollback);
+    }
+    overwrite(f, bytes, rollback)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 시험용: 참이면 이 스레드의 제자리 덮어쓰기가 쓰는 도중 실패한다 (되돌리기도 실패 → [`FileState::Damaged`]).
+    pub(crate) static FAIL_WRITES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 시험용: 앞 절반만 쓰고 "디스크 공간 부족"으로 실패하는 실제 파일.
+#[cfg(test)]
+struct FailingWrites<'a>(&'a File);
+
+#[cfg(test)]
+impl Overwrite for FailingWrites<'_> {
+    fn reserve(&self, len: u64) -> io::Result<()> {
+        self.0.reserve(len)
+    }
+    fn write_at(&self, buf: &[u8], off: u64) -> io::Result<()> {
+        self.0.write_all_at(&buf[..buf.len() / 2], off)?;
+        Err(io::Error::from(io::ErrorKind::StorageFull))
+    }
+    fn set_len(&self, len: u64) -> io::Result<()> {
+        File::set_len(self.0, len)
+    }
+    fn sync(&self) -> io::Result<()> {
+        self.0.sync_all()
+    }
+}
+
+/// 저장할 경로가 끊긴 심볼릭 링크다 (L8: 따라가 만들지 않으므로 저장 실패).
+#[derive(Debug)]
+struct DanglingSymlink;
+
+impl std::fmt::Display for DanglingSymlink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("끊긴 심볼릭 링크라 저장하지 않음: 링크가 가리키는 파일이 없음")
+    }
+}
+
+impl std::error::Error for DanglingSymlink {}
+
+fn is_dangling_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+        && std::fs::metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
 /// 저장 실패 이유 (안내 줄 표시용).
 pub fn save_error_reason(e: &io::Error) -> String {
+    if e.get_ref().is_some_and(|i| i.is::<DanglingSymlink>()) {
+        return DanglingSymlink.to_string();
+    }
     match e.kind() {
         io::ErrorKind::PermissionDenied => "쓰기 권한 없음".into(),
         io::ErrorKind::NotFound => "폴더를 찾을 수 없음".into(),
@@ -609,8 +669,24 @@ mod tests {
         std::fs::remove_file(&p).unwrap();
         let elsewhere = d.join("elsewhere");
         std::os::unix::fs::symlink(&elsewhere, &p).unwrap();
-        assert!(doc.save(b"z").is_err());
+        let e = doc.save(b"z").unwrap_err();
         assert!(!elsewhere.exists());
+        // L8: 안내는 "폴더를 찾을 수 없음"이 아니라 끊긴 링크라고.
+        assert_eq!(e.state, FileState::Untouched);
+        let reason = save_error_reason(&e.error);
+        assert!(reason.contains("끊긴 심볼릭 링크"), "{reason}");
+        // 처음부터 끊긴 링크인 새 파일(INT-7)도 같다.
+        let link = d.join("new-link.md");
+        std::os::unix::fs::symlink(d.join("missing"), &link).unwrap();
+        let doc = Document::load(&link).unwrap();
+        assert!(!doc.existed);
+        let e = doc.save(b"q").unwrap_err();
+        assert!(save_error_reason(&e.error).contains("끊긴 심볼릭 링크"));
+        assert!(!d.join("missing").exists());
+        // 폴더가 없을 때는 그대로 "폴더를 찾을 수 없음".
+        let doc = Document::load(&d.join("gone").join("x.md")).unwrap();
+        let e = doc.save(b"q").unwrap_err();
+        assert_eq!(save_error_reason(&e.error), "폴더를 찾을 수 없음");
     }
 
     #[test]

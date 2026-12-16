@@ -63,12 +63,43 @@ pub fn detach_from_terminal(log_path: Option<&Path>) -> Option<File> {
             libc::dup2(t.as_raw_fd(), 1);
             libc::dup2(t.as_raw_fd(), 2);
         }
-    } else {
-        // 어떤 파일도 못 열면 그냥 닫는다. 쓰기는 EBADF로 실패하고 터미널엔 아무것도 안 간다.
+    } else if let Some(sink) = dead_pipe() {
+        // `/dev/null`도 못 열면 읽는 쪽을 닫은 파이프로 채운다: 쓰기는 EPIPE로 실패하고(Rust 런타임이
+        // SIGPIPE를 무시함) 터미널엔 아무것도 안 간다. fd 1·2를 닫아 두면 나중에 여는 파일(원본, 기록 등)이
+        // 그 번호를 받아 라이브러리 경고가 그 안으로 들어갈 수 있다 (L9).
+        // SAFETY: 유효한 fd끼리의 dup2.
         unsafe {
-            libc::close(1);
-            libc::close(2);
+            libc::dup2(sink.as_raw_fd(), 1);
+            libc::dup2(sink.as_raw_fd(), 2);
         }
     }
+    // 파이프도 못 만들면 fd 1·2를 그대로 둔다 (닫지 않는다).
     saved
+}
+
+/// 읽는 쪽을 닫은 파이프의 쓰는 쪽.
+fn dead_pipe() -> Option<File> {
+    let mut fds = [0 as libc::c_int; 2];
+    // SAFETY: 크기 2 배열에 파이프 fd 두 개를 받는다.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return None;
+    }
+    // SAFETY: 방금 만든, 우리만 가진 fd들이다.
+    unsafe {
+        libc::close(fds[0]);
+        Some(File::from_raw_fd(fds[1]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn dead_pipe_rejects_writes() {
+        let mut f = dead_pipe().unwrap();
+        let e = f.write_all(b"x").unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe);
+    }
 }

@@ -1910,10 +1910,10 @@ t_write_fail_rollback() {   # D31: 덮는 도중 실패(파일 크기 한도) �
 }
 
 t_diskfull_untouched() {   # D31: 디스크가 가득 차면 공간 확보에서 실패 → 원본을 건드리지 않음 (root: 작은 tmpfs)
-  [[ "$(id -u)" = 0 ]] || { echo "  (root가 아니어서 건너뜀)"; return 0; }
+  [[ "$(id -u)" = 0 ]] || { echo "  (root가 아니어서 건너뜀)"; return 77; }
   new_case diskfull
   local sm="$T/small"; mkdir -p "$sm"
-  mount -t tmpfs -o size=16k tmpfs "$sm" 2>/dev/null || { echo "  (tmpfs를 마운트하지 못해 건너뜀)"; return 0; }
+  mount -t tmpfs -o size=16k tmpfs "$sm" 2>/dev/null || { echo "  (tmpfs를 마운트하지 못해 건너뜀)"; return 77; }
   python3 -c "
 s=('원본 프롬프트 줄입니다 ' * 200).encode()[:4090]
 s=s.decode('utf-8','ignore').encode()
@@ -1931,6 +1931,54 @@ open('$sm/p.md','wb').write(s+b'.'*(4095-len(s))+b'\n')"
   wait_exit
   [[ "$RC" = 0 ]] || { echo "  종료 코드 $RC"; ok=0; }
   cmp -s "$sm/p.md" "$T/orig.md" || { echo "  버린 뒤 원본이 바뀜"; ok=0; }
+  umount "$sm"
+  [[ $ok = 1 ]]
+}
+
+t_signal_diskfull_draft() {   # D34 (최종 리뷰 H1): 디스크 가득 + SIGTERM → 원본 저장·기록 모두 실패 → 코드 2, 복구 초안은 남김 → 다음 실행이 "비정상 종료"로 복구
+  [[ "$(id -u)" = 0 ]] || { echo "  (root가 아니어서 건너뜀)"; return 77; }
+  command -v xclip >/dev/null || { echo "  (xclip이 없어 건너뜀)"; return 77; }
+  new_case sigfull_draft
+  local sm="$T/small"; mkdir -p "$sm"
+  mount -t tmpfs -o size=64k tmpfs "$sm" 2>/dev/null || { echo "  (tmpfs를 마운트하지 못해 건너뜀)"; return 77; }
+  # 대상 파일과 기록 폴더(XDG_DATA_HOME)가 모두 작은 tmpfs에 있다. 붙여 넣는 글은 한 페이지(4KB)보다 커서
+  # 공간 확보(D31)가 실패하게 한다.
+  printf 'orig\n' >"$sm/p.md"
+  mkdir -p "$sm/data"
+  python3 -c "print(('새로 붙여 넣은 긴 프롬프트 내용 ' * 300)[:2500], end='')" >"$T/clip.txt"
+  { printf 'orig\n'; cat "$T/clip.txt"; } >"$T/expected"
+  local dd="$sm/data/lmp/history/drafts" ok=1
+  EXTRA_ENV="XDG_DATA_HOME=$sm/data" start "$sm/p.md" || { umount "$sm"; return 1; }
+  key ctrl+End
+  clip_xclip -i "$T/clip.txt"
+  key ctrl+v
+  clip_stop
+  sleep 3   # 2초 무입력 → 복구 초안 (D30)
+  [[ "$(ls "$dd"/*.draft 2>/dev/null | wc -l)" = 1 ]] || { echo "  초안이 없음"; ok=0; }
+  head -c 200000 /dev/zero >"$sm/filler" 2>/dev/null   # 디스크를 가득 채운다
+  kill -TERM "$PID"
+  wait_exit
+  [[ "$RC" = 2 ]] || { echo "  종료 코드 $RC (기대 2)"; ok=0; }
+  expect_bytes "$sm/p.md" 'orig\n' || ok=0
+  [[ "$(ls "$sm/data/lmp/history/"*.entry 2>/dev/null | wc -l)" = 0 ]] || { echo "  기록이 생김 (디스크가 가득 차지 않았나)"; ok=0; }
+  local d; d=$(ls "$dd"/*.draft 2>/dev/null)
+  [[ -n "$d" ]] && cmp -s <(tail -n +2 "$d") "$T/expected" || { echo "  종료 뒤 초안이 없거나 내용이 다름"; ok=0; }
+  grep -aq '원본·기록 모두 남기지 못해 복구 초안을 남김' "$T/log" || { echo "  초안을 남긴 로그 없음"; ok=0; }
+  # 공간을 비우고 다음 실행: 주인 없는 초안을 "비정상 종료" 기록으로 옮긴다.
+  rm -f "$sm/filler"
+  if [[ $ok = 1 ]]; then
+    EXTRA_ENV="XDG_DATA_HOME=$sm/data" start "$sm/p.md" || { umount "$sm"; return 1; }
+    sleep 0.5
+    local e; e=$(ls "$sm/data/lmp/history/"*.entry 2>/dev/null)
+    [[ "$(echo "$e" | grep -c .)" = 1 ]] || { echo "  복구한 기록 수: $(echo "$e" | grep -c .)"; ok=0; }
+    [[ -n "$e" ]] && grep -q '"closed_by":"crashed"' "$e" || { echo "  닫은 방식이 비정상 종료가 아님"; ok=0; }
+    [[ -n "$e" ]] && cmp -s <(tail -n +2 "$e") "$T/expected" || { echo "  복구한 본문 다름"; ok=0; }
+    grep -aq '비정상 종료된 글 1개를 기록에 복구' "$T/log" || { echo "  복구 안내 없음"; ok=0; }
+    key ctrl+Return
+    wait_exit
+    [[ "$RC" = 0 ]] || { echo "  두 번째 실행 종료 코드 $RC"; ok=0; }
+  fi
+  kill_case
   umount "$sm"
   [[ $ok = 1 ]]
 }
@@ -2430,7 +2478,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   hist_search hist_search_korean hist_empty hist_disabled hist_retry_marks_saved hist_images_meta hist_nav_alt renderer_default
   table_code_pipe lone_cr_enter lone_cr_delete panic_save panic_save_failed panic_key_off
   draft_crash_recover draft_removed_on_exit draft_two_windows draft_history_off preedit_signal_during_wait
-  std_fds_closed write_fail_rollback diskfull_untouched
+  std_fds_closed write_fail_rollback diskfull_untouched signal_diskfull_draft
   image_paste image_paste_text_first image_paste_uri_list image_undo image_thumbnail image_missing
   image_cleanup image_button_dialog image_drop
   table_indent_first_line table_twin_prefix table_quoted lone_cr_paste
@@ -2439,9 +2487,15 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")
 
+SKIP=0
+SKIPPED=()
 for c in "${CASES[@]}"; do
-  if out=$("t_$c" 2>&1); then
+  # 테스트 함수가 77을 돌려주면 건너뜀(필요한 권한·도구가 없음): 통과로 세지 않고 따로 센다.
+  out=$("t_$c" 2>&1); rc=$?
+  if [[ $rc -eq 0 ]]; then
     PASS=$((PASS + 1)); echo "ok   $c"
+  elif [[ $rc -eq 77 ]]; then
+    SKIP=$((SKIP + 1)); SKIPPED+=("$c"); echo "skip $c"; [[ -n "$out" ]] && echo "$out"
   else
     FAIL=$((FAIL + 1)); FAILED+=("$c"); echo "FAIL $c"; [[ -n "$out" ]] && echo "$out"
     [[ -f "$WORK/$c/log" ]] && sed 's/^/    log: /' "$WORK/$c/log" | tail -5
@@ -2453,5 +2507,6 @@ for c in "${CASES[@]}"; do
 done
 
 echo
-echo "통과 $PASS, 실패 $FAIL"
+echo "통과 $PASS, 실패 $FAIL, 건너뜀 $SKIP"
+[[ $SKIP -eq 0 ]] || echo "건너뜀: ${SKIPPED[*]}"
 [[ $FAIL -eq 0 ]] || { echo "실패: ${FAILED[*]}"; exit 1; }

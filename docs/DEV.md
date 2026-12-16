@@ -80,12 +80,12 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (191개, 성능 참고 1개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (202개, 성능 참고 1개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (107개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개 포함)
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (108개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -110,7 +110,11 @@ cargo test --release -- --ignored --nocapture bench   # 분석 모듈만 (순수
   기록(`closed_by` `crashed`)으로 옮기고 안내 줄이 경고 상태인지, 두 창이 서로의 초안을 가져가지 않는지 본다.
   `write_fail_rollback`은 `ulimit -f 64` + `trap "" XFSZ` 래퍼로 실행해 64KB를 넘는 쓰기를 EFBIG로 만들고(70KB 문서는 Alt+↑로 넣음),
   덮는 도중 실패 → 원본 바이트로 되돌림을 확인한다 (root 불필요). `diskfull_untouched`는 root일 때만 16KB tmpfs를 마운트해
-  공간 확보(fallocate) 실패 → 원본을 건드리지 않음을 본다 (root가 아니면 건너뛰고 통과로 셈, 끝나면 umount).
+  공간 확보(fallocate) 실패 → 원본을 건드리지 않음을 본다 (끝나면 umount). `signal_diskfull_draft`(D34)는 64KB tmpfs에 대상 파일과
+  `XDG_DATA_HOME`을 두고 4KB 넘는 글을 붙여 넣은 뒤 디스크를 채우고 SIGTERM → 종료 코드 2, 기록 없음, 초안은 마지막 내용 그대로 남음,
+  공간을 비운 다음 실행이 "비정상 종료"로 복구하는지 본다 (리뷰 3 `signal_diskfull_draft.sh` 재현. 고치기 전에는 초안까지 지워 글이 어디에도 없었다).
+- **건너뜀**: 테스트 함수가 77을 돌려주면 통과로 세지 않고 `skip`으로 따로 세어 요약에 "건너뜀 N"과 이름을 보인다
+  (root가 아님·tmpfs 마운트 실패·xclip 없음 등: `diskfull_untouched`, `signal_diskfull_draft`. `tests/install.sh`의 `interactive`는 `script`가 없을 때).
   `std_fds_closed`는 `0<&- 1>&- 2>&-`로 띄우고 `/proc/<pid>/fd/0~2`가 `/dev/null`(또는 로그)인지 본다.
   `preedit_signal_during_wait`는 쓰기 권한 없는 파일에서 조합 중 `Ctrl+Enter` 직후 SIGTERM → 종료 코드 2.
 - IME(ibus-hangul)는 이 테스트로 검증되지 않는다. 조합 상태는 GTK 기본 입력기의 유니코드 입력(`Ctrl+Shift+U`)으로만 흉내 낸다 (아래 "조합 중 닫기").
@@ -233,7 +237,8 @@ data/lmp.desktop, data/lmp.svg   WIN-8
   - 원본 바이트는 시작 때 읽은 것이다. 편집 중 다른 프로그램이 파일을 바꿨다면 되돌리기는 시작 때 내용으로 돌아간다 (어차피 저장으로 덮을 참이었음).
   - 한계: 복사 시 쓰기(btrfs 등) 파일 시스템에서는 확보한 블록이 덮어쓰기 공간을 보장하지 않는다 (이때는 되돌리기 경로에 기댄다).
 - **파일이 없을 때 (D32)**: 시작 때 없던 새 파일(INT-7)이거나 편집 중 지워졌으면 `O_CREAT|O_EXCL|O_NOFOLLOW`(`create_new`)로 만든다.
-  편집 중 지워진 파일을 다시 만들 때는 0600, 새 파일은 0666(umask 적용). 그 자리에 끊긴 심볼릭 링크가 있으면 만들지 않고 실패한다.
+  편집 중 지워진 파일을 다시 만들 때는 0600, 새 파일은 0666(umask 적용). 그 자리에 끊긴 심볼릭 링크가 있으면 만들지 않고 실패한다
+  (안내 줄 이유는 "끊긴 심볼릭 링크라 저장하지 않음: 링크가 가리키는 파일이 없음", `document::DanglingSymlink`. 예전에는 "폴더를 찾을 수 없음"으로 보였다).
   그사이 누가 만들었으면(EEXIST) 그 파일을 연다. 새로 만든 파일에 쓰다 실패하면 지운다 (= 되돌리기).
 - 확인: 통합 테스트 `write_fail_rollback`(파일 크기 한도로 덮는 도중 실패 → 원본 그대로), `diskfull_untouched`(root, 작은 tmpfs:
   리뷰 2 `diskfull_discard.sh` 재현. 고치기 전에는 원본 앞부분이 `NEWTEXT123`으로 덮인 채 `Shift+Esc`가 0으로 끝났다).
@@ -244,8 +249,9 @@ data/lmp.desktop, data/lmp.svg   WIN-8
 |---|---|
 | 0 | 저장 종료, 버리고 종료, 신호 받고 저장 성공 |
 | 1 | 시작할 때 파일을 읽지 못한 상태에서 닫음 (신호 포함) — 파일 그대로, 기록 없음 |
-| 2 | 신호로 종료하는데 저장 실패 — 내용은 기록에 남김 |
-| 2 | 덮다가 실패하고 되돌리기도 실패한 뒤 버리고 닫음 (D31) — 원본이 손상됐을 수 있음, 내용은 기록에 |
+| 2 | 신호·패닉으로 종료하는데 원본 저장 실패 — 내용은 기록에 남김. 기록도 못 쓰면(디스크 가득 등) 복구 초안을 지우지 않고 마지막 내용으로 갱신해 둠 (D34): 다음 실행이 "비정상 종료"로 기록에 옮김 |
+| 2 | 덮다가 실패하고 되돌리기도 실패한 뒤 버리고 닫음 (D31) — 원본이 손상됐을 수 있음, 내용은 기록에 (기록 메타 `original_damaged`) |
+| 1 | **예외 (D34)**: 디스플레이 연결이 끊겨 GTK가 프로세스를 끝냄 (Xvfb·Wayland 컴포지터 종료 등). GTK가 `exit(1)`을 부르므로 앱이 가로챌 수 없고, 읽기 실패의 1과 겹친다. 글은 복구 초안(최대 2초 늦음)으로 다음 실행 때 "비정상 종료"로 복구된다 |
 
 사용자가 닫다가 저장에 실패하면 종료하지 않는다 (EXIT-10): 내용을 바로 기록에 남기고, 안내 줄을 빨간 오류 상태
 ("저장하지 못했어요 (쓰기 권한 없음). 내용은 기록에 남겨 두었어요." + [다시 시도])로 바꾼다. [다시 시도]와 `Ctrl+Enter`·✕는 같은 경로다.
@@ -266,6 +272,8 @@ data/lmp.desktop, data/lmp.svg   WIN-8
   남은 부분부터 **실제로 다시 쓴다** (예전에는 출력 파일을 버려서 다시 시도가 아무것도 쓰지 않고 성공으로 보고했다). 내보낸 앞부분과
   다른 내용이면 이어 쓸 수 없으므로 오류로 둔다 (뒤에 덧붙이기만 했으면 이어 씀).
 - **표준 출력·에러 차단**: `main` 첫 줄에서 fd 1을 복제해 두고(파이프 모드용), fd 1·2를 `/dev/null`(또는 `LMP_LOG` 파일)로 `dup2`한다.
+  `/dev/null`도 못 열면 읽는 쪽을 닫은 파이프로 채운다(쓰기는 EPIPE, Rust 런타임이 SIGPIPE를 무시). 파이프도 못 만들면 그대로 둔다:
+  fd 1·2를 닫지 않는다 (닫으면 나중에 여는 파일이 그 번호를 받는다).
   GTK·GLib·Mesa가 직접 쓰는 경고(`Gtk-WARNING`, `libEGL warning` 등)까지 막는다. 통합 테스트가 매번 stdout/stderr가 비었는지 본다.
 - 참고: 세션 버스가 없는 X11에서 GtkApplication이 `dbus-launch`로 버스를 띄우려다 실패하는 경고를 남긴다 (로그에만 보임). GNOME에서는 해당 없음.
 
@@ -310,9 +318,13 @@ data/lmp.desktop, data/lmp.svg   WIN-8
   (`markdown::image_refs` → `images::image_dir_refs`, 4a단계부터. 폴더 **바로 아래** 파일만, 구성 요소 단위 비교라 `images-old/`는 아님, `..`가 든 경로·상대 경로는 뺌,
   `file://` 주소는 경로로 풀어 담음 — F2에서 이미지 정리와 같은 함수로 합침: 링크 뽑기 `images::referenced_files`, 폴더 안 판정 `images::name_in_dir`).
   IMG-7이 "고정한 기록이 참조하는 이미지는 남긴다"에 쓰고, 기록 목록의 "이미지 N"도 이 개수다. 3단계까지 남긴 항목은 모든 이미지 링크를 담고 있을 수 있다.
-- `id`는 UTC 밀리초 시각 + 무작위 16진수 4자리. 파일 이름 사전순 = 시간순.
+- `id`는 UTC 밀리초 시각 + 16진수 4자리. 파일 이름 사전순 = 시간순. 뒷자리는 보통 무작위(0~7fff)지만, 가장 최근 항목이 같은 밀리초이면
+  그 뒷자리 + 1을 쓴다 (D34, `history::new_id`): 같은 밀리초에 생긴 기록도 생긴 순서대로 정렬된다 (예전에는 무작위라 순서가 뒤바뀔 수 있어
+  단위 테스트 `retry_with_changed_text_keeps_failed_entry`가 가끔 실패했다). ffff를 넘으면 다음 밀리초로.
 - 쓰기: `.<id>.tmp`(0600, `O_EXCL`)에 쓰고 `rename`. `saved`가 아닌 항목(버림·실패)은 기록이 유일한 사본이라 `fsync`한다.
-- 생략: 빈 내용(BOM 뗀 뒤 공백뿐), 가장 최근 항목과 바이트가 같은 내용.
+- 생략: 빈 내용(BOM 뗀 뒤 공백뿐), 가장 최근 항목과 바이트가 같은 내용. 단 원본이 손상됐을 수 있는 상태(D31)의 기록은 같은 내용이어도
+  남긴다 (메타 `original_damaged`가 남아야 함). [다시 시도] 성공(D20)은 그 항목을 `HistoryStore::mark_saved`로 "저장" + 손상 표시 내림.
+- 메타만 다시 쓸 때(고정, D20): `.<id>.meta.tmp`를 `O_EXCL|O_NOFOLLOW`, 0600으로 새로 만든다 (남은 것이 있으면 지우고 다시, D36).
 - 순서: 원본 저장 → 기록 (HIST-1). 저장 실패면 실패 직후 기록.
 - 정리 (HIST-7): 기록을 남길 때마다 고정하지 않은 항목 중 최신 200개(`history::DEFAULT_LIMIT`)만 남긴다. 머리줄이 깨진 파일은 지우지 않고 건너뛴다.
   1시간 넘은 임시 파일은 지운다. **방금 쓴 항목은 지우지 않는다** (D32, `prune_keeping`): 시계가 뒤로 가서(또는 복구 초안처럼 지난 시각으로 남겨서)
@@ -337,8 +349,11 @@ data/lmp.desktop, data/lmp.svg   WIN-8
   파일이 있으면 건너뛴다. 공백뿐이면 초안을 지운다. `.<이름>.tmp`에 쓰고 `rename`. **fsync는 하지 않는다** (대비 대상이 프로세스가 죽는 경우라
   커널 캐시로 충분하고, 편집 중 디스크를 기다리지 않게. 전원이 나가면 마지막 초안이 없을 수 있음).
   기록 설정이 꺼져 있으면 쓰지 않는다 (`set_history_enabled(false)`가 초안 쓰기를 없앰). 파일을 못 읽어 편집을 막은 상태도 쓰지 않는다.
-- 지우기: `Session::close`가 종료(`Exit`)를 정하면 언제나 지운다 = 저장·버리기·신호·패닉 비상 저장·읽기 실패 닫기. 저장 실패로 창이 남는 동안(EXIT-10)은 둔다.
-  닫은 뒤에는 다시 쓰지 않는다.
+- 지우기: `Session::close`가 종료(`Exit`)를 정하고 **글이 원본이나 기록에 남았으면** 지운다 = 원본 저장 성공, 또는 기록이
+  `Written`·`SkippedDuplicate`(그 밖에 빈 내용·기록 꺼짐), 읽기 실패 닫기. 저장 실패로 창이 남는 동안(EXIT-10)은 둔다.
+  **원본 저장(또는 버림)과 기록이 모두 실패하면 (D34)** 지우지 않고 마지막 내용으로 한 번 더 갱신해 둔다(`Session::exit_keeping`):
+  신호·패닉 종료(코드 2), 저장 실패 뒤 `Shift+Esc`. 갱신마저 실패하면(디스크 가득) 그 전 초안(최대 2초 늦음)이 남는다.
+  다음 실행이 주인 없는 초안으로 보고 "비정상 종료"로 기록에 옮긴다. 닫은 뒤에는 다시 쓰지 않는다.
 - 주인 확인: `/proc/<pid>/stat`의 상태와 22번째 값(프로세스 시작 시각, 부팅 뒤 클록 틱)이 초안과 같고 좀비(`Z`)가 아니며, 부팅 id
   (`/proc/sys/kernel/random/boot_id`)도 같아야 살아 있는 주인이다 (pid 재사용·재부팅 대비). `/proc`가 없으면 `kill(pid, 0)`로만 본다.
 - 복구: 첫 프레임 뒤 확인(`run_checks`, 12절)에서 `draft::recover`. 주인이 없는 초안을 `.<이름>.claim-<내 pid>`로 이름을 바꿔 차지한 뒤
@@ -919,7 +934,8 @@ src/fallback.rs  화면 없을 때 대체 에디터 exec (INS-6)
 tests/install.sh        설치·삭제·대체 에디터 통합 테스트 (화면 필요 없음, 임시 HOME, 가짜 gsettings·vi)
 tests/gtk_min_version.py 실행 파일이 부르는 GTK·GLib·Pango 함수의 도입 버전 (INS-5)
 .github/workflows/ci.yml       push·PR: fmt, clippy -D warnings, test, 최소 GTK 확인, install.sh, integration.sh(Xvfb)
-.github/workflows/release.yml  v* 태그: 버전 확인 → release 빌드 → lmp-x86_64-linux + .sha256을 Release **초안**에
+.github/workflows/release.yml  v* 태그: build 잡(읽기 권한) 버전 확인 → 시험 → release 빌드 → 아티팩트, publish 잡(쓰기 권한, gh만)
+                               출처 증명 → lmp-x86_64-linux + .sha256을 Release **초안**에 (공개된 릴리스면 실패)
 ```
 
 `main.rs`의 순서: ① `fallback::exec_if_headless()` (GTK·환경 변수 설정보다 먼저) ② `cli::run_terminal_mode()`
@@ -938,8 +954,11 @@ tests/gtk_min_version.py 실행 파일이 부르는 GTK·GLib·Pango 함수의 �
 - 셸 설정: `$SHELL`의 이름으로 bash(`~/.bashrc`)·zsh(`$ZDOTDIR/.zshrc`)·fish(`$XDG_CONFIG_HOME/fish/conf.d/lmp.fish`) 중 하나.
   넣는 내용은 `# >>> lmp (Let Me Prompt) >>>` … `# <<< lmp (Let Me Prompt) <<<` 사이 한 줄이고, 파일이 비어 있지 않으면
   앞에 빈 줄 하나를 둔다. 삭제는 표식 사이와 그 앞 빈 줄 하나만 지워 원래 바이트로 돌아간다 (원래 파일이 줄바꿈으로
-  끝났을 때. 아니면 줄바꿈 하나가 남는다). 끝 표식이 없으면 건드리지 않는다. 심볼릭 링크면 가리키는 파일을 고치고,
-  원래 권한을 유지한다. 표식 블록이 이미 있으면 건너뛰고, 블록 밖에 다른 `VISUAL=` 줄이 있으면 알려만 준다.
+  끝났을 때. 아니면 줄바꿈 하나가 남는다). 끝 표식이 없으면 건드리지 않는다. 원래 권한을 유지한다.
+  **심볼릭 링크(stow 등 dotfile 관리 도구, D36)면 링크는 그대로 두고 가리키는 실제 파일을 고친다** (`install::rewrite_keep_mode`).
+  끊긴 링크면 고치지 않는다 (링크를 일반 파일로 바꾸지 않게). **하드 링크가 있는 파일(nlink > 1)은 inode를 바꾸지 않게
+  제자리에 덮어쓴다** (`document::write_in_place`, 실패하면 원래 바이트로 되돌림). 그 밖에는 임시 파일 + rename.
+  임시 파일은 `O_EXCL|O_NOFOLLOW`, 처음 0600으로 만들고 다 쓴 뒤 대상 권한으로 바꾼다 (`install::write_atomic`, 실행 파일·.desktop·아이콘도 같음). 표식 블록이 이미 있으면 건너뛰고, 블록 밖에 다른 `VISUAL=` 줄이 있으면 알려만 준다.
 - GNOME 판별은 `XDG_CURRENT_DESKTOP`(콜론 목록에 `GNOME`). 값 확인·변경은 `gsettings` 명령을 실행한다
   (설치 모드는 GTK를 초기화하지 않는다). `gsettings`가 없거나 스키마가 없으면 안내만.
 - 질문은 `isatty(0)`일 때만 읽는다. `--yes`는 모두 예, 터미널이 아니면 모두 아니요(안내만). 답은 `y`/`yes`/`예`/`네`/`ㅛ`.
@@ -985,7 +1004,7 @@ tests/gtk_min_version.py 실행 파일이 부르는 GTK·GLib·Pango 함수의 �
 
 ```sh
 cargo build --release
-tests/install.sh                  # 16개. 대화형 질문은 util-linux `script`로 의사 터미널을 만들어 확인
+tests/install.sh                  # 17개 (끝에 "통과 N, 실패 N, 건너뜀 N"). 대화형 질문은 util-linux `script`로 의사 터미널을 만들어 확인
 tests/install.sh fallback_exec    # 일부만, KEEP=1이면 임시 폴더를 남김
 tests/gtk_min_version.py -v       # 버전별 함수 목록
 actionlint .github/workflows/*.yml
@@ -1002,6 +1021,19 @@ actionlint .github/workflows/*.yml
 
 `Cargo.toml` 버전을 올리고 같은 이름의 태그(`v0.1.0`)를 push하면 `release.yml`이 초안을 만든다. 공개(Publish)는
 GitHub에서 사람이 누른다 (D27: 외부 공개는 할 때마다 사용자 확인). 태그와 버전이 다르면 실패한다. aarch64는 아직 없다.
+
+워크플로 보안 (D35, `ci.yml`도 같은 원칙):
+- 최상위 `permissions: {}`(ci.yml은 `contents: read`). 저장소 코드(빌드 스크립트·테스트)를 돌리는 잡은 `contents: read`만,
+  `actions/checkout`은 `persist-credentials: false`(토큰을 `.git/config`에 남기지 않음). release의 결과물은 `actions/upload-artifact`로 넘긴다.
+- `publish` 잡만 `contents: write`·`id-token: write`·`attestations: write`. 저장소를 checkout하지 않고, 받은 아티팩트의 sha256을 확인한 뒤
+  `actions/attest-build-provenance`로 실행 파일에 출처 증명을 붙이고 gh만 실행한다.
+- 올리기 전에 `gh release view "$TAG" --json isDraft`: 없으면 초안을 만들어 올리고, 초안이면 `--clobber`로 덮고(같은 태그 재실행),
+  **이미 공개된 릴리스면 실패**한다 (덮어쓰기 금지). "not found" 말고 다른 오류면 멈춘다.
+- 액션은 커밋 SHA로 고정하고 옆에 태그를 주석으로 둔다. SHA는 `git ls-remote https://github.com/<owner>/<action> refs/tags/<tag> 'refs/tags/<tag>^{}'`로
+  확인한다 (annotated 태그면 `^{}` 쪽 커밋). `dtolnay/rust-toolchain`은 태그가 없어 master 커밋을 고정하고 `toolchain: 1.97.0`으로
+  버전을 고정한다 (로컬 `rustc --version`과 같게). 올릴 때는 같은 방법으로 새 SHA를 확인하고 `actionlint`로 검사한다.
+  지금 고정: checkout v7.0.1, upload-artifact v7.0.2, download-artifact v8.0.2, attest-build-provenance v4.2.2, rust-cache v2.9.3.
+- 받는 사람 확인: `gh attestation verify lmp-x86_64-linux --repo <owner>/<repo>`. sha256 파일은 같은 곳에서 받으므로 전송 중 손상 확인용이다 (README).
 
 ## 시작 시간 (NFR-2, 참고치)
 

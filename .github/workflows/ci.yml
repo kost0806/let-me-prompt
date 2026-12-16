@@ -1,4 +1,5 @@
 # 푸시·PR마다: 형식, clippy, 단위 테스트, 설치 테스트, Xvfb 통합 테스트 (docs/DEV.md "설치·배포").
+# 읽기 권한만, checkout은 토큰을 남기지 않는다. 액션은 커밋 SHA(옆 주석이 태그), 툴체인은 버전으로 고정 (D35).
 name: CI
 
 on:
@@ -21,15 +22,18 @@ jobs:
     name: fmt · clippy · test
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: 빌드에 필요한 패키지
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev fonts-noto-cjk
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-12)
         with:
+          toolchain: 1.97.0
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
@@ -38,7 +42,9 @@ jobs:
     name: 설치·통합 테스트 (Xvfb)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: 테스트에 필요한 패키지
         # tests/integration.sh: Xvfb, xdotool, xprop(x11-utils), import·convert(imagemagick), python3 + PIL,
         # xclip(있으면 클립보드 확인), 한글 글꼴. tests/install.sh: script(util-linux), zsh·fish는 있으면 씀.
@@ -46,8 +52,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev \
             xvfb xdotool x11-utils imagemagick fonts-noto-cjk python3-pil xclip zsh fish
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-12)
+        with:
+          toolchain: 1.97.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --locked --release --bins --examples   # 통합 테스트가 examples(clip_offer·drag_source)를 씀
       - name: 최소 GTK 버전 확인 (INS-5)
         run: tests/gtk_min_version.py target/release/lmp

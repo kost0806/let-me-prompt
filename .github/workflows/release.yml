@@ -1,28 +1,46 @@
-# 태그(v*)를 푸시하면 x86_64 실행 파일과 sha256을 GitHub Release **초안**에 올린다 (D27).
+# 태그(v*)를 푸시하면 x86_64 실행 파일과 sha256을 GitHub Release **초안**에 올린다 (D27, D29).
 # 공개(Publish)는 사람이 GitHub에서 직접 누른다: 외부 공개는 할 때마다 사용자가 확인한다.
+#
+# 보안 (D35):
+# - 빌드·시험 잡(build)은 읽기 권한만 갖고, checkout이 저장소 토큰을 남기지 않는다 (persist-credentials: false).
+#   저장소 코드(빌드 스크립트·테스트)는 이 잡에서만 돈다. 결과물은 아티팩트로 넘긴다.
+# - 올리기 잡(publish)만 쓰기 권한을 갖고, 저장소 코드를 받지도 실행하지도 않는다 (gh와 출처 증명만).
+# - 액션은 커밋 SHA로 고정한다 (옆 주석이 태그). Rust 툴체인은 버전으로 고정한다.
+# - 이미 공개된 릴리스에는 올리지 않는다 (초안일 때만 올리고, 덮어쓰기(--clobber)도 초안일 때만).
+# - 실행 파일에 빌드 출처 증명(attestation)을 붙인다: `gh attestation verify`로 확인.
 name: Release
 
 on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: write
+# 기본은 아무 권한도 없음. 잡마다 필요한 것만 준다.
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  release:
-    name: x86_64 실행 파일
+  build:
+    name: 빌드·시험 (x86_64)
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: 빌드에 필요한 패키지
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-12)
+        with:
+          toolchain: 1.97.0
       - name: 태그와 Cargo.toml 버전이 같은지
         run: |
           version="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
@@ -41,13 +59,64 @@ jobs:
           (cd dist && sha256sum lmp-x86_64-linux > lmp-x86_64-linux.sha256)
           ./dist/lmp-x86_64-linux --version
           cat dist/lmp-x86_64-linux.sha256
-      - name: Release 초안에 올리기
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Release 초안에 올리기
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write      # 릴리스 초안 만들기·파일 올리기
+      id-token: write      # 출처 증명 서명 (Sigstore)
+      attestations: write  # 출처 증명 저장
+    steps:
+      # 저장소 코드는 받지 않는다: 빌드 잡의 결과물만.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: 받은 파일 확인
+        working-directory: dist
+        run: |
+          ls -l
+          sha256sum -c lmp-x86_64-linux.sha256
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/lmp-x86_64-linux
+      - name: Release 초안에 올리기 (공개된 릴리스면 멈춤)
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
         run: |
-          tag="$GITHUB_REF_NAME"
-          if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --draft --verify-tag --title "Let Me Prompt $tag" \
-              --notes "x86_64 Linux 실행 파일. 받은 뒤: \`chmod +x lmp-x86_64-linux && ./lmp-x86_64-linux --install\` (README 참고). 시스템 GTK 4.14 이상 필요."
+          set -euo pipefail
+          # 릴리스 상태: none(없음) | true(초안) | false(공개됨)
+          if state="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>view.err)"; then
+            :
+          elif grep -qi 'not found' view.err; then
+            state=none
+          else
+            cat view.err >&2
+            exit 1
           fi
-          gh release upload "$tag" dist/lmp-x86_64-linux dist/lmp-x86_64-linux.sha256 --clobber
+          echo "릴리스 $TAG 상태: $state"
+          case "$state" in
+            none)
+              gh release create "$TAG" --draft --verify-tag --title "Let Me Prompt $TAG" \
+                --notes "x86_64 Linux 실행 파일. 받은 뒤: \`gh attestation verify lmp-x86_64-linux --repo $GH_REPO\`로 출처를 확인하고 \`chmod +x lmp-x86_64-linux && ./lmp-x86_64-linux --install\` (README 참고). sha256은 받는 중 손상만 확인합니다. 시스템 GTK 4.14 이상 필요."
+              gh release upload "$TAG" dist/lmp-x86_64-linux dist/lmp-x86_64-linux.sha256
+              ;;
+            true)
+              # 초안일 때만 덮어쓴다 (같은 태그로 다시 돌린 경우).
+              gh release upload "$TAG" dist/lmp-x86_64-linux dist/lmp-x86_64-linux.sha256 --clobber
+              ;;
+            *)
+              echo "::error::릴리스 $TAG 는 이미 공개돼 있어 올리지 않습니다 (덮어쓰기 금지). 새 버전 태그를 쓰세요."
+              exit 1
+              ;;
+          esac

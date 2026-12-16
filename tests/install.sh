@@ -8,6 +8,7 @@
 # 화면이 필요 없다 (설치 모드는 DISPLAY 값만 보고 연결하지 않는다). 모든 테스트는 임시 HOME·XDG_* 폴더에서
 # 돌고, 진짜 홈 폴더와 셸 설정은 건드리지 않는다. 가짜 gsettings·vi·대체 에디터를 PATH 앞에 둔다.
 # 대화형 질문 테스트는 util-linux `script`로 의사 터미널을 만든다 (없으면 그 테스트만 건너뜀).
+# 테스트 함수가 77을 돌려주면 "건너뜀"으로 따로 센다 (통과로 세지 않는다).
 set -u
 # 바깥 XDG 설정(GitHub 러너는 XDG_CONFIG_HOME 등을 미리 정해 둠)이 테스트의 HOME 대신 쓰이지 않게 비운다.
 unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CONFIG_DIRS 2>/dev/null || true
@@ -139,7 +140,7 @@ t_noninteractive() {
 
 # 터미널에서 묻는다: GNOME은 기본 N(빈 줄), 셸은 y.
 t_interactive() {
-  command -v script >/dev/null || { echo "  (script 없음: 건너뜀)"; return 0; }
+  command -v script >/dev/null || { echo "  (script 없음: 건너뜀)"; return 77; }
   new_case interactive
   # 의사 터미널에 미리 넣은 답: 빈 줄(center-new-windows: 기본 아니요), y(셸).
   { sleep 1; printf '\n'; sleep 0.5; printf 'y\n'; sleep 1; } \
@@ -198,6 +199,44 @@ t_zsh_fish_xdg() {
   [[ ! -s "$T/zdot/.zshrc" ]] || fail "zshrc 블록 남음: $(cat "$T/zdot/.zshrc")" || return 1
   [[ ! -e "$T/xconf/fish/conf.d/lmp.fish" ]] || fail "fish 파일 남음" || return 1
   [[ ! -e "$T/xdata/applications/lmp.desktop" ]] || fail ".desktop 남음"
+}
+
+# D36: 셸 설정 파일이 심볼릭 링크(stow 등)면 링크는 그대로 두고 가리키는 파일을 고친다. 하드 링크는 inode 그대로.
+t_shell_rc_symlink() {
+  new_case shell_rc_symlink
+  mkdir -p "$T/home/dotfiles/bash" "$T/home/dotfiles/zsh" "$T/zdot"
+  printf 'alias ll="ls -l"\n' >"$T/home/dotfiles/bash/.bashrc"
+  printf 'setopt autocd\n' >"$T/home/dotfiles/zsh/.zshrc"
+  chmod 600 "$T/home/dotfiles/zsh/.zshrc"
+  ln -s dotfiles/bash/.bashrc "$T/home/.bashrc"
+  ln -s "$T/home/dotfiles/zsh/.zshrc" "$T/zdot/.zshrc"
+  ln "$T/home/dotfiles/bash/.bashrc" "$T/home/dotfiles/bashrc.hard"
+  local ino; ino=$(stat -c %i "$T/home/dotfiles/bash/.bashrc")
+  # (함수 앞 TSHELL=…·EXTRA=(…)는 남으므로 경우마다 명시한다.)
+  TSHELL=/bin/bash; EXTRA=(); run_lmp --install --yes </dev/null; expect_rc 0 || return 1
+  TSHELL=/usr/bin/zsh; EXTRA=("ZDOTDIR=$T/zdot"); run_lmp --install --yes </dev/null; expect_rc 0 || return 1
+  [[ -L "$T/home/.bashrc" && "$(readlink "$T/home/.bashrc")" == dotfiles/bash/.bashrc ]] || fail ".bashrc 링크가 바뀜" || return 1
+  [[ -L "$T/zdot/.zshrc" ]] || fail ".zshrc 링크가 일반 파일이 됨" || return 1
+  grep -qxF 'export VISUAL="$HOME/.local/bin/lmp"' "$T/home/dotfiles/bash/.bashrc" || fail "실제 bashrc에 없음" || return 1
+  grep -qxF 'export VISUAL="$HOME/.local/bin/lmp"' "$T/home/dotfiles/zsh/.zshrc" || fail "실제 zshrc에 없음" || return 1
+  head -1 "$T/home/dotfiles/zsh/.zshrc" | grep -qxF 'setopt autocd' || fail "기존 zshrc 줄이 사라짐" || return 1
+  [[ "$(mode_of "$T/home/dotfiles/zsh/.zshrc")" == 600 ]] || fail "zshrc 권한 $(mode_of "$T/home/dotfiles/zsh/.zshrc")" || return 1
+  # 하드 링크가 있는 파일: inode 그대로, 다른 이름에도 같은 내용.
+  [[ "$(stat -c %i "$T/home/dotfiles/bash/.bashrc")" == "$ino" ]] || fail "bashrc inode가 바뀜" || return 1
+  cmp -s "$T/home/dotfiles/bash/.bashrc" "$T/home/dotfiles/bashrc.hard" || fail "하드 링크가 끊김" || return 1
+  [[ -z "$(find "$T/home" "$T/zdot" -name '*.lmp-tmp.*')" ]] || fail "임시 파일 남음" || return 1
+  # 삭제도 링크를 따라 실제 파일에서 블록만 지운다.
+  TSHELL=/bin/bash; EXTRA=(); run_lmp --uninstall </dev/null; expect_rc 0 || return 1
+  TSHELL=/usr/bin/zsh; EXTRA=("ZDOTDIR=$T/zdot"); run_lmp --uninstall </dev/null; expect_rc 0 || return 1
+  [[ -L "$T/home/.bashrc" && -L "$T/zdot/.zshrc" ]] || fail "삭제 뒤 링크가 바뀜" || return 1
+  [[ "$(cat "$T/home/dotfiles/bash/.bashrc")" == 'alias ll="ls -l"' ]] || fail "bashrc 원래대로가 아님: $(cat -A "$T/home/dotfiles/bash/.bashrc")" || return 1
+  [[ "$(cat "$T/home/dotfiles/zsh/.zshrc")" == 'setopt autocd' ]] || fail "zshrc 원래대로가 아님" || return 1
+  # 끊긴 링크: 고치지 않고(실패 안내) 링크도, 가리키는 자리도 그대로.
+  rm "$T/home/.bashrc"; ln -s dotfiles/missing/.bashrc "$T/home/.bashrc"
+  TSHELL=/bin/bash; EXTRA=(); run_lmp --install --yes </dev/null
+  [[ -L "$T/home/.bashrc" && ! -e "$T/home/dotfiles/missing" ]] || fail "끊긴 링크를 바꿈" || return 1
+  expect_out "가리키는 파일이 없습니다" || return 1
+  unset TSHELL
 }
 
 # ~/.local/bin/lmp가 다른 프로그램(LAMMPS)이면 덮어쓰지도 지우지도 않는다.
@@ -404,21 +443,25 @@ t_headless_install() {
 }
 
 ALL=(install_yes install_twice noninteractive interactive no_shell_no_gnome gnome_paths zsh_fish_xdg
-  foreign_binary uninstall purge help_version fallback_exec fallback_vi fallback_loop headless_modes
+  shell_rc_symlink foreign_binary uninstall purge help_version fallback_exec fallback_vi fallback_loop headless_modes
   headless_install)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")
 
+SKIP=0
 for c in "${CASES[@]}"; do
-  if out=$("t_$c" 2>&1); then
+  out=$("t_$c" 2>&1); rc=$?
+  if [[ $rc -eq 0 ]]; then
     PASS=$((PASS + 1)); echo "ok   $c"
     [[ -n "$out" ]] && echo "$out"
+  elif [[ $rc -eq 77 ]]; then
+    SKIP=$((SKIP + 1)); echo "skip $c"; [[ -n "$out" ]] && echo "$out"
   else
     FAIL=$((FAIL + 1)); FAILED+=("$c"); echo "FAIL $c"; [[ -n "$out" ]] && echo "$out"
   fi
 done
 
 echo
-echo "통과 $PASS, 실패 $FAIL"
+echo "통과 $PASS, 실패 $FAIL, 건너뜀 $SKIP"
 [[ $FAIL -eq 0 ]] || { echo "실패: ${FAILED[*]}"; exit 1; }

@@ -5,8 +5,9 @@
 //! **형식**: 항목 하나 = 파일 하나 `<id>.entry`.
 //! 첫 줄은 메타데이터 JSON 한 줄([`EntryMeta`]), 줄바꿈 하나, 그 뒤는 원문 바이트 그대로
 //! (저장했다면 파일에 쓴 바이트와 같다: BOM·CRLF 포함).
-//! `id`는 `20261216T030405678Z-1a2b` 형태(UTC 시각 + 무작위 4자리 16진수)라서 파일 이름의
-//! 사전순이 시간순이다. 쓰기는 같은 폴더의 임시 파일에 쓴 뒤 `rename`으로 바꿔치기한다.
+//! `id`는 `20261216T030405678Z-1a2b` 형태(UTC 시각 + 4자리 16진수)라서 파일 이름의
+//! 사전순이 시간순이다. 뒷자리는 보통 무작위지만, 같은 밀리초에 앞선 항목이 있으면 그 + 1이라
+//! 같은 밀리초 안에서도 생긴 순서대로 정렬된다 (D34). 쓰기는 같은 폴더의 임시 파일에 쓴 뒤 `rename`으로 바꿔치기한다.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -164,8 +165,12 @@ impl HistoryStore {
             return Ok(RecordOutcome::SkippedEmpty);
         }
         self.ensure_dir()?;
-        if let Some(latest) = self.latest_id()?
-            && let Ok((_, content)) = self.read(&latest)
+        let latest = self.latest_id()?;
+        // 원본이 손상됐을 수 있는 상태(D31)는 같은 내용이어도 남긴다: 그 사실(메타 `original_damaged`)이
+        // 기록에 있어야 한다.
+        if !e.original_damaged
+            && let Some(latest) = &latest
+            && let Ok((_, content)) = self.read(latest)
             && content == e.content
         {
             return Ok(RecordOutcome::SkippedDuplicate);
@@ -178,11 +183,7 @@ impl HistoryStore {
             .unwrap_or_default();
         let mut attempt = 0u32;
         let id = loop {
-            let id = format!(
-                "{}-{:04x}",
-                crate::timeutil::compact(e.now_ms),
-                random16(attempt)
-            );
+            let id = new_id(e.now_ms, latest.as_deref(), attempt);
             let meta = EntryMeta {
                 format: FORMAT_VERSION,
                 id: id.clone(),
@@ -318,7 +319,17 @@ impl HistoryStore {
         self.rewrite_meta(id, |m| m.closed_by = closed_by)
     }
 
+    /// 저장 실패 항목을 "저장"으로 고친다 (D20: [다시 시도]로 저장에 성공). 저장에 성공했으니 원본은
+    /// 더 이상 손상된 상태가 아니다 (D31 메타 `original_damaged`도 내린다).
+    pub fn mark_saved(&self, id: &str) -> io::Result<()> {
+        self.rewrite_meta(id, |m| {
+            m.closed_by = ClosedBy::Saved;
+            m.original_damaged = false;
+        })
+    }
+
     /// 메타데이터만 바꿔 다시 쓴다 (본문 바이트는 그대로). 바뀐 것이 없으면 쓰지 않는다.
+    /// 임시 파일은 새로 만들 때만 연다 (O_EXCL·O_NOFOLLOW, 0600): 남이 미리 둔 파일·링크를 따라 쓰지 않는다 (D36).
     fn rewrite_meta(&self, id: &str, change: impl FnOnce(&mut EntryMeta)) -> io::Result<()> {
         let (mut meta, content) = self.read(id)?;
         let before = meta.clone();
@@ -327,16 +338,31 @@ impl HistoryStore {
             return Ok(());
         }
         let tmp = self.dir.join(format!(".{id}.meta.tmp"));
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        write_entry(&mut f, &meta, &content)?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&tmp, self.entry_path(id))?;
+        let open = || {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+                .open(&tmp)
+        };
+        let mut f = match open() {
+            // 앞선 실행이 남긴 임시 파일(또는 링크): 지우고 한 번 더. 지우기는 링크 자체를 지운다.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                fs::remove_file(&tmp)?;
+                open()?
+            }
+            r => r?,
+        };
+        let r = (|| -> io::Result<()> {
+            write_entry(&mut f, &meta, &content)?;
+            f.sync_all()?;
+            fs::rename(&tmp, self.entry_path(id))
+        })();
+        if r.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        r?;
         sync_dir(&self.dir);
         Ok(())
     }
@@ -454,6 +480,29 @@ fn write_entry(f: &mut File, meta: &EntryMeta, content: &[u8]) -> io::Result<()>
 fn parse_header(line: &[u8]) -> io::Result<EntryMeta> {
     let line = line.strip_suffix(b"\n").unwrap_or(line);
     serde_json::from_slice(line).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+/// 새 항목 id: `<UTC 시각>-<4자리 16진수>`.
+///
+/// 같은 밀리초에 앞선 항목(`latest` = 지금 가장 큰 id)이 있으면 그 뒷자리 + 1을 써서, 사전순 = 생긴 순서가
+/// 같은 밀리초 안에서도 지켜진다 (D34). 아니면 무작위 값(위쪽 절반은 비워 두어 + 1이 넘치지 않게).
+/// `attempt`(같은 이름이 이미 있어 다시 만드는 횟수)만큼 더 뒤로 간다.
+fn new_id(now_ms: i64, latest: Option<&str>, attempt: u32) -> String {
+    let stamp = crate::timeutil::compact(now_ms);
+    let next = latest
+        .and_then(|l| l.strip_prefix(stamp.as_str()))
+        .and_then(|rest| rest.strip_prefix('-'))
+        .and_then(|hex| u16::from_str_radix(hex, 16).ok())
+        .map(|n| u32::from(n) + 1);
+    match next {
+        Some(n) if n + attempt <= 0xffff => format!("{stamp}-{:04x}", n + attempt),
+        // 뒷자리를 다 썼다 (같은 밀리초에 수만 개): 다음 밀리초로.
+        Some(_) => new_id(now_ms + 1, None, attempt),
+        None => format!(
+            "{stamp}-{:04x}",
+            (random16(attempt) & 0x7fff) as u32 + attempt
+        ),
+    }
 }
 
 /// 겹침 방지용 16비트 값 (암호용 아님).
@@ -715,6 +764,73 @@ mod tests {
         s.record(&entry("b", 2, ClosedBy::Saved)).unwrap();
         assert!(bad.exists());
         assert_eq!(s.list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn same_ms_entries_sort_in_creation_order() {
+        // D34: 같은 밀리초에 생긴 기록도 생긴 순서대로 (뒷자리가 무작위면 순서가 뒤바뀔 수 있었다).
+        for round in 0..50 {
+            let s = store(&format!("same-ms-{round}"), 200);
+            let mut ids = Vec::new();
+            for i in 0..5 {
+                let c = format!("item {i}");
+                let RecordOutcome::Written(id) =
+                    s.record(&entry(&c, 7_000, ClosedBy::Saved)).unwrap()
+                else {
+                    panic!()
+                };
+                ids.push(id);
+            }
+            let mut sorted = ids.clone();
+            sorted.sort();
+            assert_eq!(ids, sorted, "생긴 순서와 정렬 순서가 다름");
+            let list = s.list().unwrap();
+            assert_eq!(list[0].id, ids[4]);
+            assert_eq!(s.latest_id().unwrap().as_deref(), Some(ids[4].as_str()));
+            let _ = fs::remove_dir_all(s.dir());
+        }
+        // 뒷자리를 다 쓴 경우: 다음 밀리초로 넘어가 여전히 뒤에 온다.
+        let last = format!("{}-ffff", crate::timeutil::compact(7_000));
+        let next = new_id(7_000, Some(&last), 0);
+        assert!(next > last, "{next} <= {last}");
+    }
+
+    #[test]
+    fn damaged_entry_is_not_deduplicated_and_mark_saved_clears_it() {
+        // L7: 원본이 손상된 상태의 기록은 바로 앞과 같은 내용이어도 남긴다 (메타가 남아야 함).
+        let s = store("damaged-dedupe", 200);
+        s.record(&entry("same", 1, ClosedBy::SaveFailed)).unwrap();
+        let mut e = entry("same", 2, ClosedBy::SaveFailed);
+        e.original_damaged = true;
+        let RecordOutcome::Written(id) = s.record(&e).unwrap() else {
+            panic!("손상 상태인데 중복으로 건너뜀")
+        };
+        assert!(s.read_meta(&id).unwrap().original_damaged);
+        // D20 다시 시도 성공: 닫은 방식은 저장, 손상 표시는 내림.
+        s.mark_saved(&id).unwrap();
+        let (m, body) = s.read(&id).unwrap();
+        assert_eq!(m.closed_by, ClosedBy::Saved);
+        assert!(!m.original_damaged);
+        assert_eq!(body, b"same");
+    }
+
+    #[test]
+    fn rewrite_meta_does_not_follow_planted_tmp_link() {
+        // L10: 임시 파일 자리에 링크가 있어도 따라가 쓰지 않는다.
+        let s = store("meta-link", 200);
+        let RecordOutcome::Written(id) = s.record(&entry("x", 1, ClosedBy::SaveFailed)).unwrap()
+        else {
+            panic!()
+        };
+        let victim = s.dir().parent().unwrap().join("victim");
+        fs::write(&victim, b"keep").unwrap();
+        std::os::unix::fs::symlink(&victim, s.dir().join(format!(".{id}.meta.tmp"))).unwrap();
+        s.mark_saved(&id).unwrap();
+        assert_eq!(fs::read(&victim).unwrap(), b"keep");
+        assert_eq!(s.read_meta(&id).unwrap().closed_by, ClosedBy::Saved);
+        let p = s.dir().join(format!("{id}.entry"));
+        assert!(!fs::symlink_metadata(&p).unwrap().is_symlink());
+        assert_eq!(fs::metadata(&p).unwrap().mode() & 0o777, 0o600);
     }
 
     #[test]
