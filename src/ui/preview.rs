@@ -147,8 +147,6 @@ pub struct Preview {
     /// 문서 끝에서 아래로 스크롤할 수 없어 늘린 아래 여백 px. 화면 밖으로 나가면 접는다.
     bottom_extra: Cell<i32>,
     base_bottom: i32,
-    /// 아래 여백을 늘린 뒤 맞출 스크롤 값 (값, 기다린 레이아웃 횟수).
-    pending_scroll: Cell<Option<(f64, u8)>>,
     /// 여백 접기(`fold_extras`)를 유휴 시간에 하기로 예약했다.
     fold_scheduled: Cell<bool>,
     /// 블록 대체 표시물 캐시 (표 격자).
@@ -273,7 +271,6 @@ impl Preview {
             base_top: view.top_margin(),
             bottom_extra: Cell::new(0),
             base_bottom: view.bottom_margin(),
-            pending_scroll: Cell::new(None),
             fold_scheduled: Cell::new(false),
             blocks: RefCell::new(BlockCache::default()),
             images: images.clone(),
@@ -333,17 +330,21 @@ impl Preview {
         this
     }
 
-    /// 커서 줄 위치 고정: 프레임 시계의 레이아웃 단계(GTK가 줄 높이를 다시 잰 뒤)에 차이만큼 스크롤한다.
+    /// 커서 줄 위치 고정: 프레임 시계의 레이아웃 단계에서, GTK가 창 크기를 배정하며 줄 높이를 다시 잰 **뒤**에
+    /// 차이만큼 스크롤한다. 창(GtkRoot)의 레이아웃 처리기는 크기 배정이 필요할 때마다 새로 붙어 우리 것보다 뒤에 불리므로
+    /// `connect_after`로 붙인다. 고정할 줄을 기억할 때 `queue_allocate`로 이번 프레임에 TextView가 크기 배정(=화면 줄 검증,
+    /// `gtk_text_view_validate_onscreen`)을 받게 한다. 둘이 없으면 태그를 바꾼 뒤 GTK의 검증 유휴(idle)보다 프레임이 먼저 오는
+    /// 때 바뀌기 전 줄 높이로 재서 엉뚱하게 스크롤했다 (G3, `table_click_cell` "72 → 52", docs/DEV.md 9절).
     fn attach_anchor(self: &Rc<Self>) {
         let w = Rc::downgrade(self);
         self.view.connect_map(move |v| {
             let Some(clock) = v.frame_clock() else { return };
             let w2 = w.clone();
-            clock.connect_layout(move |clock| {
+            clock.connect_local("layout", true, move |_| {
                 if let Some(p) = w2.upgrade() {
-                    p.apply_pending_scroll(clock);
-                    p.restore_anchor(clock);
+                    p.restore_anchor();
                 }
+                None
             });
             // 늘려 둔 여백은 화면 밖으로 나가면 접는다 (화면은 그대로).
             // 신호 안에서 바로 접지 않는다: GtkTextView는 줄 높이를 다시 재는 도중(validate_onscreen)에도
@@ -398,35 +399,15 @@ impl Preview {
             adj.set_value(adj.value() - top as f64);
         }
         let bottom = self.bottom_extra.get();
-        if bottom > 0
-            && self.pending_scroll.get().is_none()
-            && adj.value() + adj.page_size() <= adj.upper() - bottom as f64
-        {
+        if bottom > 0 && adj.value() + adj.page_size() <= adj.upper() - bottom as f64 {
             self.set_bottom_extra(0);
-        }
-    }
-
-    /// 아래 여백을 늘린 뒤 GTK가 스크롤 범위를 다시 잡으면 기억해 둔 위치로 스크롤한다.
-    fn apply_pending_scroll(&self, clock: &gdk::FrameClock) {
-        let Some((want, tries)) = self.pending_scroll.get() else {
-            return;
-        };
-        let Some(adj) = self.view.vadjustment() else {
-            return;
-        };
-        if adj.upper() - adj.page_size() + 0.5 >= want || tries >= 3 {
-            self.pending_scroll.set(None);
-            adj.set_value(want);
-        } else {
-            self.pending_scroll.set(Some((want, tries + 1)));
-            clock.request_phase(gdk::FrameClockPhase::LAYOUT);
         }
     }
 
     /// 커서 줄을 전환 전 화면 위치로 되돌린다 (MD-R3, 결함 B2). 스크롤로 안 되는 만큼은 여백으로:
     /// 문서 맨 위에서 위로 스크롤할 수 없으면 위 여백을 늘리고, 문서 끝에서 아래로 스크롤할 수 없으면
     /// 아래 여백을 늘린다. 반대로 움직일 때는 늘려 둔 여백부터 쓴다.
-    fn restore_anchor(&self, clock: &gdk::FrameClock) {
+    fn restore_anchor(&self) {
         let Some((line, rel)) = self.anchor.take() else {
             return;
         };
@@ -471,10 +452,12 @@ impl Preview {
         }
         if bottom != self.bottom_extra.get() {
             self.set_bottom_extra(bottom);
-            // 스크롤 범위가 늘어난 뒤(다음 레이아웃)에 맞춘다.
-            self.pending_scroll.set(Some((want, 0)));
-            clock.request_phase(gdk::FrameClockPhase::LAYOUT);
-            return;
+            // GtkTextView는 늘어난 여백을 다음 크기 배정에서야 스크롤 범위에 넣는다. 그때까지 기다리면 한 프레임이
+            // 밀린 자리로 그려지고, 기다리는 횟수가 프레임 타이밍에 달린다. 범위를 지금 같은 값(내용 + 여백)으로 넓혀 바로 스크롤한다.
+            let upper = want + adj.page_size();
+            if adj.upper() < upper {
+                adj.set_upper(upper);
+            }
         }
         if (want - adj.value()).abs() >= 1.0 {
             adj.set_value(want);
@@ -638,6 +621,8 @@ impl Preview {
                 && y < vis.y() + vis.height()
             {
                 self.anchor.set(Some((ins.line(), y - vis.y())));
+                // 이번 프레임 레이아웃에서 TextView가 바뀐 줄 높이를 다시 재게 한다 (`attach_anchor`).
+                self.view.queue_allocate();
                 if let Some(c) = self.view.frame_clock() {
                     c.request_phase(gtk::gdk::FrameClockPhase::LAYOUT);
                 }

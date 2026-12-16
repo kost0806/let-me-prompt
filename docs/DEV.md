@@ -522,7 +522,9 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
   커서만 움직여 원문 줄이 바뀔 때 새 커서 줄의 화면 y(`visual_line_y`: 격자 안이면 격자에서 그 행의 y)를 기억했다가,
   프레임 시계 레이아웃 단계(`restore_anchor`)에서 차이만큼 스크롤한다.
   - 스크롤로 다 못 받는 경우(3단계, 결함 B2): 문서 맨 위에서 위로 스크롤해야 하면 그만큼 **위 여백**(`top_extra`, `set_top_margin`)을 늘리고,
-    문서 끝에서 아래로 더 스크롤해야 하면 **아래 여백**(`bottom_extra`)을 늘린 뒤 다음 레이아웃에서 스크롤한다(`pending_scroll`).
+    문서 끝에서 아래로 더 스크롤해야 하면 **아래 여백**(`bottom_extra`)을 늘리고 스크롤 범위(upper)를 같은 값으로 바로 넓혀 스크롤한다
+    (G3 전에는 GTK가 upper를 다시 잡을 때까지 레이아웃을 거듭 요청하며 기다렸다(`pending_scroll`): 그동안 한 프레임이 밀린 자리로 그려지고
+    GDK "layout continuously requested" 경고가 났다).
     로그 "커서 줄 위치 고정: 줄 L Δpx (스크롤 a → b, 위 여백 +t, 아래 여백 +b)".
   - 여백은 화면 밖으로 나가면 접는다(`fold_extras`, 스크롤 `value-changed` 뒤 **유휴 시간에**, `schedule_fold`).
     신호 안에서 바로 접으면 안 된다: GtkTextView는 줄 높이를 다시 재는 도중(`gtk_text_view_validate_onscreen`)에도 스크롤 값을 바꾸고,
@@ -538,6 +540,14 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
     원문 행이 2px 위로(위 여백으로 받음), Noto Sans CJK + DejaVu(CI와 같음)는 3px, Noto CJK만이면 6px 아래로 밀린다.
     재현: `FONTCONFIG_FILE`로 글꼴 폴더를 `/usr/share/fonts/opentype/noto`(+ `truetype/dejavu`)만 둔 설정을 만들어
     `tests/integration.sh table_click_cell`. 고친 뒤 세 구성 모두 같은 자리(±0px).
+  - **바뀌기 전 줄 높이로 재던 경합** (G3, CI에서 `table_click_cell` "72 → 52", 이 컨테이너에서 가끔 "72 → 55"): 클릭 → 마크 이동 →
+    HIGH_IDLE 다시 칠하기(격자 → 원문 태그) 다음, GtkTextView가 바뀐 줄 높이를 다시 재는 것은 자기 유휴 처리(first_validate)나
+    크기 배정(`size_allocate` → `validate_onscreen`)에서다. `restore_anchor`는 프레임 시계 `layout` 신호에 먼저 붙어 있어 창(GtkRoot)의
+    크기 배정보다 **앞서** 불렸고, 유휴 처리보다 프레임이 먼저 오면 줄 높이가 격자 상태 그대로(받침 줄 94px, 접힌 줄 2px)였다.
+    그래서 누른 행을 `y=98`로 재 38px 스크롤하려 했고, 원문 문서는 그만큼 스크롤할 수 없어 26px에서 멈춰 행이 20px 위로 올라갔다
+    (`LMP_LOG_LINE_Y`로 본 그 프레임도 겹친 줄로 그려짐). 글꼴 구성에 관계없이 생기고, 부하를 걸면 G2 전(b157bef)에도 20회 중 7~10회 실패했다.
+    고침: `restore_anchor`를 `layout` 신호에 **뒤에**(`connect_after`) 붙이고, 고정할 줄을 기억할 때 `queue_allocate`로 그 프레임에
+    TextView가 크기 배정(=화면 줄 검증)을 받게 한다. 이제 늘 검증이 끝난 줄 높이로 잰다. 여백은 여전히 스크롤 신호 밖(레이아웃 단계, 접기는 유휴)에서만 바꾼다.
   - 통합 테스트 `top_click_no_shift`, `table_click_cell`(누른 행이 ±2px 안에 남음).
 
 #### 조합 중 (MD-R5)
@@ -627,10 +637,9 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
 - 원문 표의 칸 맞춤은 줄바꿈이 생길 만큼 긴 행에서는 맞지 않을 수 있다 (줄바꿈된 줄은 그대로).
 - 표에서 커서를 옮겨 원문↔격자가 바뀌며 커서 줄 위치 고정이 아래 여백을 늘리는 프레임에 `Gtk-WARNING Trying to snapshot GtkGizmo … without a
   current allocation`이 한 번 나올 수 있다 (G2 L12 조사, 고치지 않음). 경고의 위젯은 스크롤 막대의 `trough`(GtkGizmo ← GtkRange ← GtkScrollbar ←
-  GtkScrolledWindow, gdb로 확인). 같은 프레임에 "gdk-frame-clock: layout continuously requested, giving up after 4 tries"가 먼저 나온다:
-  `restore_anchor`가 프레임 시계 레이아웃 단계에서 여백을 바꾸고 `apply_pending_scroll`이 같은 프레임에 레이아웃을 거듭 요청해 GDK가 4번 만에
-  포기하고 그린다. 요청을 다음 프레임으로 미루면 앞 경고는 없어졌지만 trough 경고는 남아(스크롤 막대를 늘 보이게 해도 남음), 그림 단계 중
-  조정값이 바뀌는 GTK 안쪽 순서로 보인다. 화면·바이트에는 영향이 없고 다음 프레임에 맞는다. 위치 고정 타이밍을 바꾸는 위험이 커서 그대로 두었다.
+  GtkScrolledWindow, gdb로 확인). G2 때는 같은 프레임에 "gdk-frame-clock: layout continuously requested, giving up after 4 tries"도 났는데
+  (`apply_pending_scroll`이 같은 프레임에 레이아웃을 거듭 요청), G3에서 스크롤 범위를 바로 넓히게 바꿔 그 경고는 없어졌다. trough 경고는 남는다
+  (창의 크기 배정 뒤 레이아웃 단계에서 조정값 범위가 바뀌는 순서). 화면·바이트에는 영향이 없다.
 
 ### 10. 설정 파일 (CFG-1/2/4, SET-3/5, HIST-7)
 
