@@ -1,7 +1,14 @@
-# 태그(v*)를 푸시하면 x86_64 실행 파일과 sha256을 GitHub Release **초안**에 올린다 (D27, D29).
-# 공개(Publish)는 사람이 GitHub에서 직접 누른다: 외부 공개는 할 때마다 사용자가 확인한다.
+# v* 태그의 x86_64 실행 파일과 sha256을 GitHub Release에 올린다 (D27, D29, D48).
+# - "릴리스 만들기"(bump.yml)가 태그를 만들고 이 워크플로를 그 태그 ref로 실행한다 (workflow_dispatch, 입력 draft).
+#   사람이 [Run workflow]를 누른 것이 공개 확인이다 (D27·D48). draft가 꺼져 있으면 모든 단계가 성공한 뒤에만 공개한다.
+# - 손으로 태그를 push하면(push 이벤트) 예전처럼 초안만 만든다. 공개는 사람이 GitHub에서 누른다.
+# - 직접 [Run workflow]로 돌릴 때(같은 태그 재시도 등)는 ref를 태그로 고른다. draft는 기본 켜짐(초안).
+# 늘 초안으로 먼저 만들고·파일과 증명을 다 붙인 뒤에만 공개로 바꾼다: 공개된 릴리스에 파일이 빠져 있는 일이 없게.
+# 본문은 docs/releases/<태그>.md(빌드 잡이 아티팩트에 넣음, 데이터로만 씀), 없으면 GitHub 자동 노트.
 #
 # 보안 (D35):
+# - 태그(refs/tags/v*)가 아닌 ref의 실행은 거절한다. 출처 증명 신원이 release.yml@refs/tags/<태그>여야
+#   lmp update가 확인한다 (D44 ①).
 # - 빌드·시험 잡(build)은 읽기 권한만 갖고, checkout이 저장소 토큰을 남기지 않는다 (persist-credentials: false).
 #   저장소 코드(빌드 스크립트·테스트)는 이 잡에서만 돈다. 결과물은 아티팩트로 넘긴다.
 # - 올리기 잡(publish)만 쓰기 권한을 갖고, 저장소 코드를 받지도 실행하지도 않는다 (gh와 출처 증명만).
@@ -13,6 +20,12 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: "초안으로 두기 (끄면 모든 단계가 성공한 뒤 공개). ref는 태그(vX.Y.Z)로 고를 것"
+        type: boolean
+        default: true
 
 # 기본은 아무 권한도 없음. 잡마다 필요한 것만 준다.
 permissions: {}
@@ -31,6 +44,15 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: 태그 ref에서 실행했는지
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/v*) ;;
+            *)
+              echo "::error::release.yml은 v* 태그 ref에서만 돕니다 (지금: $GITHUB_REF). [Run workflow]의 Use workflow from에서 태그를 고르세요."
+              exit 1
+              ;;
+          esac
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -73,6 +95,13 @@ jobs:
           (cd dist && sha256sum lmp-x86_64-linux > lmp-x86_64-linux.sha256)
           ./dist/lmp-x86_64-linux --version
           cat dist/lmp-x86_64-linux.sha256
+          # 릴리스 본문(데이터). 없으면 publish 잡이 GitHub 자동 노트를 쓴다.
+          if [ -f "docs/releases/$GITHUB_REF_NAME.md" ]; then
+            cp "docs/releases/$GITHUB_REF_NAME.md" dist/release-notes.md
+            echo "본문: docs/releases/$GITHUB_REF_NAME.md"
+          else
+            echo "본문 파일 docs/releases/$GITHUB_REF_NAME.md 없음: 자동 노트를 씀"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
@@ -81,11 +110,11 @@ jobs:
           retention-days: 7
 
   publish:
-    name: Release 초안에 올리기
+    name: Release에 올리기
     needs: build
     runs-on: ubuntu-24.04
     permissions:
-      contents: write      # 릴리스 초안 만들기·파일 올리기
+      contents: write      # 릴리스 만들기·파일 올리기·공개
       id-token: write      # 출처 증명 서명 (Sigstore)
       attestations: write  # 출처 증명 저장
     steps:
@@ -109,6 +138,13 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          # 본문: docs/releases/<태그>.md, 없으면 GitHub 자동 노트 + 설치 안내.
+          if [ -f dist/release-notes.md ]; then
+            cp dist/release-notes.md notes.md
+          else
+            gh api -X POST "repos/$GH_REPO/releases/generate-notes" -f tag_name="$TAG" --jq .body >notes.md
+            printf '\n\n%s\n' "x86_64 Linux 실행 파일. 받은 뒤: \`gh attestation verify lmp-x86_64-linux --repo $GH_REPO\`로 출처를 확인하고 \`chmod +x lmp-x86_64-linux && ./lmp-x86_64-linux --install\` (README 참고). sha256은 받는 중 손상만 확인합니다. 시스템 GTK 4.14 이상 필요." >>notes.md
+          fi
           # 릴리스 상태: none(없음) | true(초안) | false(공개됨)
           if state="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>view.err)"; then
             :
@@ -121,12 +157,12 @@ jobs:
           echo "릴리스 $TAG 상태: $state"
           case "$state" in
             none)
-              gh release create "$TAG" --draft --verify-tag --title "Let Me Prompt $TAG" \
-                --notes "x86_64 Linux 실행 파일. 받은 뒤: \`gh attestation verify lmp-x86_64-linux --repo $GH_REPO\`로 출처를 확인하고 \`chmod +x lmp-x86_64-linux && ./lmp-x86_64-linux --install\` (README 참고). sha256은 받는 중 손상만 확인합니다. 시스템 GTK 4.14 이상 필요."
+              gh release create "$TAG" --draft --verify-tag --title "Let Me Prompt $TAG" --notes-file notes.md
               gh release upload "$TAG" dist/lmp-x86_64-linux dist/lmp-x86_64-linux.sha256
               ;;
             true)
-              # 초안일 때만 덮어쓴다 (같은 태그로 다시 돌린 경우).
+              # 초안일 때만 덮어쓴다 (같은 태그로 다시 돌린 경우). 본문도 새로.
+              gh release edit "$TAG" --title "Let Me Prompt $TAG" --notes-file notes.md
               gh release upload "$TAG" dist/lmp-x86_64-linux dist/lmp-x86_64-linux.sha256 --clobber
               ;;
             *)
@@ -134,3 +170,34 @@ jobs:
               exit 1
               ;;
           esac
+          # 두 파일이 다 붙었는지 (공개 전 마지막 확인).
+          assets="$(gh release view "$TAG" --json assets --jq '[.assets[].name] | sort | join(" ")')"
+          echo "붙은 파일: $assets"
+          if [ "$assets" != "lmp-x86_64-linux lmp-x86_64-linux.sha256" ]; then
+            echo "::error::릴리스 $TAG 의 파일이 예상과 다릅니다: $assets"
+            exit 1
+          fi
+      - name: 공개 (bump.yml 또는 직접 실행에서 draft를 끈 경우만)
+        # push 이벤트(손으로 push한 태그)는 늘 초안으로 둔다. 앞 단계가 모두 성공했을 때만 여기에 온다.
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.draft }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release edit "$TAG" --draft=false --latest
+          gh release view "$TAG" --json isDraft,url --jq '"공개됨: \(.url) (isDraft=\(.isDraft))"'
+      - name: 요약
+        if: ${{ always() }}
+        env:
+          TAG: ${{ github.ref_name }}
+          SERVER: ${{ github.server_url }}
+          GH_REPO: ${{ github.repository }}
+          PUBLISH: ${{ github.event_name == 'workflow_dispatch' && !inputs.draft }}
+        run: |
+          {
+            echo "## 릴리스 $TAG"
+            if [ "$PUBLISH" = true ]; then echo "- 공개 요청 (모든 단계가 성공하면 공개)"; else echo "- 초안 (공개는 GitHub에서 직접)"; fi
+            echo "- $SERVER/$GH_REPO/releases/tag/$TAG"
+          } >>"$GITHUB_STEP_SUMMARY"

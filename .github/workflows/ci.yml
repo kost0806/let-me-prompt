@@ -37,6 +37,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: 릴리스 버전 계산 시험 (bump.yml, D48)
+        # cargo clippy·test 뒤에: 내려받아 둔 레지스트리로 cargo metadata --locked --offline을 돌린다.
+        run: python3 -I tests/release_version_test.py
 
   integration:
     name: 설치·통합 테스트 (Xvfb)
