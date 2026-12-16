@@ -231,7 +231,7 @@ h1 .accent { color: var(--accent); }
 .window {
   border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow);
   border: 1px solid var(--win-line); background: var(--surface);
-  aspect-ratio: 630 / 511;
+  aspect-ratio: 630 / 510;
 }
 .window img, .window video { width: 100%; height: 100%; object-fit: cover; }
 .caption { font-size: 13px; color: var(--muted); margin: 12px 4px 0; text-align: center; }

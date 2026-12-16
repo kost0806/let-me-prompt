@@ -2,7 +2,7 @@
 # 홍보 페이지(site/)에 쓰는 스크린샷과 데모 영상을 실제 lmp 창으로 다시 찍는다.
 #
 #   cargo build --release && site/tools/shots.sh            # site/img/ 에 저장
-#   site/tools/shots.sh main history                        # 일부만 (main, history, demo)
+#   site/tools/shots.sh main history                        # 일부만 (main, history, image, demo, og)
 #   LMP_BIN=target/debug/lmp OUT=/tmp/shots site/tools/shots.sh
 #   KEEP=1 site/tools/shots.sh                               # 임시 폴더(원본 캡처 포함)를 지우지 않음
 #
@@ -27,6 +27,7 @@ WIN_W="${WIN_W:-640}"
 WIN_H="${WIN_H:-520}"
 SCALE=2
 FRAME=$(( 4 * SCALE ))   # 창 관리자 없는 X11에서 GTK가 그리는 바깥 틀 (잘라 냄)
+BORDER=$(( 1 * SCALE ))  # 그 안쪽 1px 창 테두리 (잘라 냄). 화면이 바뀌면 KEEP=1로 원본(*.raw.png)을 보고 고친다.
 
 WORK="$(mktemp -d /tmp/lmp-shots.XXXXXX)"
 DISP=":$(( 500 + RANDOM % 400 ))"
@@ -85,8 +86,8 @@ shot() {
   sleep 0.5
   local raw="$T/$1.raw.png"
   import -window "$WID" "$raw"
-  # 바깥 틀(FRAME)과, 창 관리자가 없을 때만 보이는 좌우·아래 테두리(2px)를 잘라 낸다. 둥근 모서리·테두리는 페이지 CSS가 그린다.
-  convert "$raw" -shave "${FRAME}x${FRAME}" -gravity south -chop 0x2 -gravity east -chop 2x0 -gravity west -chop 2x0 +repage "$T/$1.png"
+  # 바깥 틀(FRAME)과, 창 관리자가 없을 때 보이는 네 변의 테두리(BORDER)를 잘라 낸다. 둥근 모서리·테두리는 페이지 CSS가 그린다.
+  convert "$raw" -shave "$(( FRAME + BORDER ))x$(( FRAME + BORDER ))" +repage "$T/$1.png"
   convert "$T/$1.png" -quality 90 -define webp:method=6 "$OUT/$1@2x.webp"
   convert "$T/$1.png" -filter Lanczos -resize 50% -quality 92 -define webp:method=6 "$OUT/$1.webp"
   echo "  $1: $(identify -format '%wx%h' "$OUT/$1@2x.webp") $(du -h "$OUT/$1@2x.webp" | cut -f1) / $(du -h "$OUT/$1.webp" | cut -f1)"
@@ -161,6 +162,50 @@ s_history() {
   done
 }
 
+# 이미지 썸네일 (IMG-5): 붙여넣은 이미지 줄은 썸네일로, 커서가 있는 줄은 원문 링크로 보인다.
+make_sample_images() {
+  local d="$1"; mkdir -p "$d"; chmod 700 "$d"
+  # 1: 브라우저 오류 화면 비슷한 그림
+  convert -size 960x540 xc:'#ffffff' \
+    -fill '#f1f3f4' -draw 'rectangle 0,0 960,56' -fill '#ffffff' -draw 'roundrectangle 120,12 840,44 16,16' \
+    -fill '#5f6368' -font Noto-Sans-CJK-KR -pointsize 18 -annotate +140+35 'localhost:3000/dashboard' \
+    -fill '#dadce0' -draw 'circle 30,28 38,28' -draw 'circle 58,28 66,28' -draw 'circle 86,28 94,28' \
+    -fill '#5f6368' -draw 'roundrectangle 120,140 184,204 10,10' -fill '#ffffff' -draw 'rectangle 148,152 156,180' -draw 'rectangle 148,188 156,196' \
+    -fill '#202124' -font Noto-Sans-CJK-KR-Bold -pointsize 34 -annotate +120+270 '이 페이지가 작동하지 않습니다' \
+    -fill '#5f6368' -font Noto-Sans-CJK-KR -pointsize 22 -annotate +120+320 'localhost에서 리디렉션한 횟수가 너무 많습니다.' \
+    -fill '#5f6368' -font JetBrains-Mono-Regular -pointsize 18 -annotate +120+370 'ERR_TOO_MANY_REDIRECTS' \
+    -fill '#1a73e8' -draw 'roundrectangle 120,420 280,468 8,8' -fill '#ffffff' -font Noto-Sans-CJK-KR-Bold -pointsize 20 -annotate +158+452 '새로고침' \
+    "$d/20261216-101010-ab12.png"
+  # 2: 개발자 도구 콘솔 비슷한 그림
+  convert -size 960x360 xc:'#202124' \
+    -fill '#292a2d' -draw 'rectangle 0,0 960,44' -fill '#9aa0a6' -font JetBrains-Mono-Regular -pointsize 17 -annotate +20+29 'Console   Network   Application' \
+    -fill '#f28b82' -annotate +20+90 'GET /dashboard 302 -> /login' \
+    -fill '#f28b82' -annotate +20+130 'GET /login 302 -> /dashboard' \
+    -fill '#fdd663' -annotate +20+170 '[auth] token expired at 10:09:58, refresh skipped' \
+    -fill '#f28b82' -annotate +20+210 'GET /dashboard 302 -> /login   (x20)' \
+    -fill '#9aa0a6' -annotate +20+260 '> document.cookie' \
+    -fill '#8ab4f8' -annotate +20+300 '"session=; refresh=eyJhbGciOi..."' \
+    "$d/20261216-101205-c3d4.png"
+  chmod 600 "$d"/*.png
+}
+
+s_image() {
+  local theme dir
+  for theme in light dark; do
+    new_case "image_$theme"
+    dir="$T/home/.cache/lmp/images"
+    make_sample_images "$dir"
+    printf '%s\n' '# 새로고침 무한 리다이렉트' '' '새로고침하면 이 화면이 나와.' '' \
+      "![이미지 1]($dir/20261216-101010-ab12.png)" '' '콘솔에는 이렇게 찍혀. 원인을 찾아 고쳐 줘.' '' \
+      "![이미지 2]($dir/20261216-101205-c3d4.png)" >"$T/claude-prompt-2b9e.md"
+    start --theme "$theme" "$T/claude-prompt-2b9e.md"
+    key ctrl+End Up End   # 마지막 이미지 줄에 커서 → 그 줄만 원문 링크
+    sleep 0.8   # 썸네일은 따로 디코딩한다 (IMG-5)
+    shot "image-$theme"
+    stop
+  done
+}
+
 # 데모 영상: 빈 문서에 한글 마크다운을 치면 줄을 떠날 때마다 렌더링된 모양으로 바뀐다.
 s_demo() {
   local theme
@@ -193,8 +238,8 @@ demo_one() {
   sleep 1.6
   kill -INT "$ff"; wait "$ff" 2>/dev/null || true
   stop
-  # 좌우·아래 테두리(왼쪽 4px, 오른쪽 2px, 아래 2px)를 잘라 내고 짝수 크기로 맞춘다.
-  local vf="crop=trunc((iw-6)/2)*2:trunc((ih-2)/2)*2:4:0,format=yuv420p"
+  # 네 변의 테두리(BORDER)를 잘라 내고 짝수 크기로 맞춘다.
+  local vf="crop=trunc((iw-2*$BORDER)/2)*2:trunc((ih-2*$BORDER)/2)*2:$BORDER:$BORDER,format=yuv420p"
   ffmpeg -loglevel error -y -i "$T/demo.mkv" -vf "$vf" -an -c:v libx264 -preset veryslow -crf 26 -tune stillimage \
     -movflags +faststart "$OUT/demo-$theme.mp4"
   ffmpeg -loglevel error -y -i "$T/demo.mkv" -vf "$vf" -an -c:v libvpx-vp9 -b:v 0 -crf 36 -row-mt 1 -deadline good \
@@ -231,7 +276,7 @@ s_og() {
 }
 
 SCENES=("$@")
-[[ ${#SCENES[@]} -gt 0 ]] || SCENES=(main history demo og)
+[[ ${#SCENES[@]} -gt 0 ]] || SCENES=(main history image demo og)
 for s in "${SCENES[@]}"; do
   echo "$s"
   "s_$s"
