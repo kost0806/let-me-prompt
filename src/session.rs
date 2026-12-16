@@ -42,6 +42,8 @@ pub enum CloseOutcome {
 pub struct Session {
     target: Result<Target, (PathBuf, LoadError)>,
     history: Option<HistoryStore>,
+    /// 설정 "기록 남기기" (HIST-7). 꺼져 있어도 저장 실패·신호·패닉 종료는 기록한다 (D11).
+    history_enabled: bool,
 }
 
 impl Session {
@@ -53,7 +55,16 @@ impl Session {
                 .map_err(|e| (p.to_owned(), e)),
             None => Ok(Target::Stdout(stdout)),
         };
-        Self { target, history }
+        Self {
+            target,
+            history,
+            history_enabled: true,
+        }
+    }
+
+    /// 설정 "기록 남기기"를 끈다/켠다 (HIST-7).
+    pub fn set_history_enabled(&mut self, on: bool) {
+        self.history_enabled = on;
     }
 
     /// 버퍼에 넣을 처음 문자열. 읽기 실패면 빈 문자열.
@@ -112,6 +123,11 @@ impl Session {
         closed_by: ClosedBy,
         trigger: Trigger,
     ) -> io::Result<RecordOutcome> {
+        let must_keep = closed_by == ClosedBy::SaveFailed || trigger != Trigger::User;
+        if !self.history_enabled && !must_keep {
+            crate::logging::log("기록 남기기 꺼짐: 기록하지 않음");
+            return Ok(RecordOutcome::SkippedDisabled);
+        }
         let Some(h) = &self.history else {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -352,6 +368,31 @@ mod tests {
         let mut s = Session::open(None, Some(f), Some(env.store()));
         assert_eq!(s.close(CloseRequest::Discard, "x"), CloseOutcome::Exit(0));
         assert_eq!(fs::read(&out).unwrap(), b"");
+    }
+
+    #[test]
+    fn history_disabled_keeps_only_failures_and_signals() {
+        let env = Env::new("histoff");
+        let p = env.dir.join("p.md");
+        let mut s = Session::open(Some(&p), None, Some(env.store()));
+        s.set_history_enabled(false);
+        assert_eq!(s.close(CloseRequest::Save, "a"), CloseOutcome::Exit(0));
+        assert_eq!(s.close(CloseRequest::Discard, "b"), CloseOutcome::Exit(0));
+        assert!(env.history().is_empty());
+        // 신호 종료는 기록한다 (D11).
+        assert_eq!(s.close(CloseRequest::Signal, "c"), CloseOutcome::Exit(0));
+        assert_eq!(env.history().len(), 1);
+        // 저장 실패도 기록한다.
+        let q = env.dir.join("gone").join("q.md");
+        let mut s = Session::open(Some(&q), None, Some(env.store()));
+        s.set_history_enabled(false);
+        assert!(matches!(
+            s.close(CloseRequest::Save, "d"),
+            CloseOutcome::Stay { .. }
+        ));
+        let h = env.history();
+        assert_eq!(h.len(), 2);
+        assert!(h.iter().any(|e| e.0.closed_by == ClosedBy::SaveFailed));
     }
 
     #[test]

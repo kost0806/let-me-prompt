@@ -84,6 +84,8 @@ pub enum RecordOutcome {
     Written(String),
     SkippedEmpty,
     SkippedDuplicate,
+    /// 설정에서 기록 남기기를 꺼서 남기지 않음 (HIST-7).
+    SkippedDisabled,
 }
 
 #[derive(Debug, Clone)]

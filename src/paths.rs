@@ -32,14 +32,29 @@ pub fn history_dir(env: EnvFn) -> Option<PathBuf> {
     data_dir(env).map(|p| p.join("history"))
 }
 
-/// `$XDG_CONFIG_HOME/lmp/config.toml` (CFG-2, 다음 단계).
+/// `$XDG_CONFIG_HOME/lmp/config.toml` (CFG-2).
 pub fn config_file(env: EnvFn) -> Option<PathBuf> {
     xdg(env, "XDG_CONFIG_HOME", ".config").map(|p| p.join("lmp").join("config.toml"))
+}
+
+/// `$XDG_STATE_HOME/lmp` (기본 `~/.local/state/lmp`). 마지막 창 크기(WIN-9)를 둔다.
+pub fn state_dir(env: EnvFn) -> Option<PathBuf> {
+    xdg(env, "XDG_STATE_HOME", ".local/state").map(|p| p.join("lmp"))
 }
 
 /// `$XDG_CACHE_HOME/lmp/images` (IMG-1, 다음 단계).
 pub fn image_dir(env: EnvFn) -> Option<PathBuf> {
     xdg(env, "XDG_CACHE_HOME", ".cache").map(|p| p.join("lmp").join("images"))
+}
+
+/// 사용자에게 보여줄 경로: 홈 폴더 아래면 `~/...`.
+pub fn display(env: EnvFn, p: &std::path::Path) -> String {
+    if let Some(home) = env("HOME").map(PathBuf::from).filter(|h| h.is_absolute())
+        && let Ok(rest) = p.strip_prefix(&home)
+    {
+        return format!("~/{}", rest.display());
+    }
+    p.display().to_string()
 }
 
 #[cfg(test)]
@@ -69,6 +84,25 @@ mod tests {
         assert_eq!(
             image_dir(&e),
             Some(PathBuf::from("/home/u/.cache/lmp/images"))
+        );
+        assert_eq!(
+            state_dir(&e),
+            Some(PathBuf::from("/home/u/.local/state/lmp"))
+        );
+    }
+
+    /// 사용자에게 보여줄 때 홈 폴더를 `~`로 줄인다.
+    #[test]
+    fn tilde() {
+        let e = env_of(&[("HOME", "/home/u")]);
+        assert_eq!(
+            display(&e, std::path::Path::new("/home/u/.config/lmp/config.toml")),
+            "~/.config/lmp/config.toml"
+        );
+        assert_eq!(display(&e, std::path::Path::new("/etc/x")), "/etc/x");
+        assert_eq!(
+            display(&e, std::path::Path::new("/home/user2/x")),
+            "/home/user2/x"
         );
     }
 
