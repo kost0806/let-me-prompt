@@ -1,3 +1,5 @@
+홈페이지: https://kost0806.github.io/popup-editor/
+
 # Let Me Prompt (`lmp`)
 
 Claude Code, Codex CLI 같은 터미널 에이전트의 외부 에디터(`$VISUAL`)로 쓰는 작은 마크다운 편집 창입니다.
@@ -30,6 +32,8 @@ lmp --install                               # ~/.cargo/bin/lmp 를 ~/.local/bin/
 ```
 
 ### 미리 빌드한 실행 파일
+
+> 첫 릴리스는 준비 중입니다. 지금은 위의 소스 설치를 써 주세요.
 
 [Releases](https://github.com/kost0806/popup-editor/releases)에서 x86_64 실행 파일 `lmp-x86_64-linux`와
 `lmp-x86_64-linux.sha256`을 받습니다.
