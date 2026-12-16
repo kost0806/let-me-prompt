@@ -32,9 +32,17 @@ pub fn mode(args: &[OsString]) -> Mode {
         let Some(s) = a.to_str() else { continue };
         match s {
             "--" => break,
-            // 값을 받는 유일한 옵션 (args.rs와 같게): 값은 건너뛴다.
+            // 값을 받는 유일한 옵션 (args.rs와 같게): 올바른 값일 때만 건너뛴다 (D32).
             "--theme" => {
-                it.next();
+                if it
+                    .clone()
+                    .next()
+                    .and_then(|v| v.to_str())
+                    .and_then(crate::theme::ThemeChoice::parse)
+                    .is_some()
+                {
+                    it.next();
+                }
             }
             "--help" | "-h" => help = true,
             "--version" | "-V" => version = true,
@@ -94,7 +102,7 @@ Let Me Prompt (lmp) {ver} — 터미널 에이전트용 마크다운 프롬프�
 
 화면이 없을 때 (WAYLAND_DISPLAY·DISPLAY 둘 다 없음, 예: SSH):
   편집은 LMP_FALLBACK_EDITOR(없으면 vi)로 넘긴다. 값에 인자를 넣어도 된다 (예: \"nano -w\").
-  --settings·--install은 오류로 끝난다.
+  --settings는 오류로 끝난다. --install·--uninstall은 그대로 동작한다 (GNOME 창 배치 확인만 건너뜀).
 
 환경 변수:
   LMP_FALLBACK_EDITOR   화면이 없을 때 쓸 에디터
@@ -148,7 +156,9 @@ mod tests {
     #[test]
     fn positional_not_mode() {
         assert_eq!(m(&["--", "--install"]), Mode::Edit);
-        assert_eq!(m(&["--theme", "--install", "f.md"]), Mode::Edit);
+        assert_eq!(m(&["--theme", "dark", "f.md"]), Mode::Edit);
+        // D32: 올바른 값이 아니면 다음 인자를 먹지 않는다 (args.rs와 같게).
+        assert_eq!(m(&["--theme", "--install", "f.md"]), Mode::Install);
     }
 
     #[test]

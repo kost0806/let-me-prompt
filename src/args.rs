@@ -2,7 +2,8 @@
 //!
 //! GTK/GApplication에는 인자를 넘기지 않고 여기서 직접 해석한다.
 //! 알 수 없는 옵션은 무시한다 (INT-9). 값을 받는 옵션은 아는 것(`--theme`)만
-//! 다음 인자를 값으로 먹는다. 모르는 옵션은 값이 없는 플래그로 본다
+//! 다음 인자를 값으로 먹는다. 그것도 다음 인자가 올바른 값(light·dark·system)일 때만이다 (D32:
+//! `lmp --theme /tmp/p.md`에서 파일 경로를 값으로 먹지 않게). 모르는 옵션은 값이 없는 플래그로 본다
 //! (`--foo=bar` 형태는 그대로 무시된다).
 
 use std::ffi::OsString;
@@ -27,7 +28,7 @@ where
     I: IntoIterator<Item = OsString>,
 {
     let mut out = Args::default();
-    let mut it = args.into_iter();
+    let mut it = args.into_iter().peekable();
     let mut only_positional = false;
     while let Some(arg) = it.next() {
         if !only_positional && let Some(s) = arg.to_str() {
@@ -40,11 +41,17 @@ where
                 continue;
             }
             if s == "--theme" {
-                match it.next() {
-                    Some(v) => match v.to_str().and_then(ThemeChoice::parse) {
-                        Some(t) => out.theme = Some(t),
-                        None => out.ignored.push(format!("--theme {}", v.to_string_lossy())),
-                    },
+                // D32: 올바른 값일 때만 다음 인자를 먹는다. 아니면 `--theme`만 모르는 옵션처럼 무시하고
+                // 다음 인자는 그대로 해석한다 (파일 경로일 수 있다).
+                match it
+                    .peek()
+                    .and_then(|v| v.to_str())
+                    .and_then(ThemeChoice::parse)
+                {
+                    Some(t) => {
+                        out.theme = Some(t);
+                        it.next();
+                    }
                     None => out.ignored.push(s.to_string()),
                 }
                 continue;
@@ -103,6 +110,27 @@ mod tests {
         assert_eq!(a.file, Some(PathBuf::from("f.md")));
         let a = p(&["--theme=light", "f.md"]);
         assert_eq!(a.theme, Some(ThemeChoice::Light));
+    }
+
+    #[test]
+    fn theme_without_valid_value_does_not_eat_next() {
+        // D32: 파일 경로를 값으로 먹지 않는다.
+        let a = p(&["--theme", "/tmp/claude-prompt-1.md"]);
+        assert_eq!(a.theme, None);
+        assert_eq!(a.file, Some(PathBuf::from("/tmp/claude-prompt-1.md")));
+        assert_eq!(a.ignored, vec!["--theme"]);
+        let a = p(&["--theme", "blue", "f.md"]);
+        assert_eq!(a.theme, None);
+        assert_eq!(a.file, Some(PathBuf::from("blue")));
+        assert_eq!(a.ignored, vec!["--theme", "f.md"]);
+        let a = p(&["--theme", "--", "-x.md"]);
+        assert_eq!(a.file, Some(PathBuf::from("-x.md")));
+        let a = p(&["f.md", "--theme"]);
+        assert_eq!(a.file, Some(PathBuf::from("f.md")));
+        assert_eq!(a.ignored, vec!["--theme"]);
+        let a = p(&["--theme", "system", "f.md"]);
+        assert_eq!(a.theme, Some(ThemeChoice::System));
+        assert_eq!(a.file, Some(PathBuf::from("f.md")));
     }
 
     #[test]
