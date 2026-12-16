@@ -90,7 +90,7 @@ cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (136개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 2개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 6개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (137개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 2개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -1178,18 +1178,28 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
 - 자리 (`files::compose`): 요청한 때의 커서(놓기는 놓은 자리). 커서 앞(같은 줄)에 글자가 있으면 새 줄에서 시작하고, 조각 사이 줄바꿈,
   **블록(파일 내용)이 마지막이면 늘 줄바꿈으로 끝내고** 커서를 그다음 줄 처음에 둔다 (닫는 펜스 뒤에 이어 치면 펜스가 깨지므로. 결정).
   이미지 링크 한 줄은 예전 이미지 규칙 그대로(뒤에 글자가 있을 때만 줄바꿈, 커서는 그 줄 끝 — 조각이 이미지뿐이면 `images::insertion`과 같은 결과, 단위 테스트).
-  **`@/경로`가 마지막 조각이면** (`Piece::Path`, D43 ⑤) 뒤 글자를 다음 줄로 보내지 않고, 뒤가 줄 끝이거나 공백이 아닌 글자면 경로 뒤에 공백 하나를 두고
-  커서를 그 뒤에 둔다 (`@/p/README.md참고`처럼 붙으면 Claude Code의 `@([^\s]+)`가 잘못 읽으므로). 뒤가 공백·탭이면 공백을 더하지 않고 커서는 경로 바로 뒤.
-  커서 앞에 글자가 있으면 새 줄에서 시작하는 규칙은 그대로다 (`(^|\s)@`가 지켜지게. D43 ⑤는 뒤쪽만 정함). 여럿이면 줄마다, 공백은 마지막 뒤에만.
+  **경로만 넣기(조각이 모두 `Piece::Path`)는 줄을 바꾸지 않고 커서 자리에 넣는다** (D43 ⑩): 커서 앞 글자가 공백이 아니면(줄 처음이 아니면) 앞에 공백 하나
+  (`(^|\s)@`가 지켜지게), 경로 여럿은 공백 하나로 잇는다. 뒤가 줄 끝이거나 공백이 아닌 글자면 경로 뒤에 공백 하나를 두고 커서를 그 뒤에 둔다
+  (D43 ⑤: `@/p/README.md참고`처럼 붙으면 Claude Code의 `@([^\s]+)`가 잘못 읽으므로). 뒤가 공백·탭이면 공백을 더하지 않고 커서는 경로 바로 뒤.
+  예: `이것|봐` → `이것 @/p/a.md 봐`. 내용 블록·이미지와 섞이면 조각마다 줄을 차지하는 규칙 그대로이고, 마지막이 경로면 뒤 공백만 위와 같다.
 - **선택 영역** (D43 ⑥): 넣기를 요청할 때 선택 영역이 있으면 자리표가 선택 시작(왼쪽 gravity 마크)과 끝(오른쪽 gravity 마크 `Ticket::sel_end`)을 기억하고,
   넣을 때 같은 사용자 동작 안에서 그 영역을 지우고 넣는다 → `Ctrl+Z` 한 번에 선택했던 글까지 되돌아간다 (로그 "선택 영역을 넣은 것으로 바꿈",
   통합 `file_replace_selection`: 파일·이미지 각각 바꾸기·되돌리기). 끌어다 놓기는 놓은 자리에 넣고 선택은 그대로 둔다 (GTK 글자 놓기와 같게. 결정).
   로컬 파일이 없는 클립보드의 글자 붙여넣기 경로는 선택을 다시 잡고 GTK 기본 붙여넣기로 선택을 바꾼다.
-- **한글 조합 중** (D43 ③): 자리를 정하기 전에(`ImageInput::ticket`, 놓기는 좌표로 자리를 정하기 전) `behavior::commit_preedit_now`로 조합을 확정한다:
-  `reset_im_context()` — 확정하는 입력기(ibus-hangul)는 이때 버퍼에 넣고, 확정하지 않고 지우는 입력기면 조합 문자열을 직접 넣는다
-  (`behavior::insert_if_not_committed`, 닫기·패널 열기와 같은 함수, 유니코드 입력 문자열 `u…`는 빼기 D32). Ctrl+O·파일 버튼·이미지 버튼·
-  Ctrl+V·Ctrl+Shift+V·[경로만 넣기]·놓기 모두 이 길로 온다. 로그 "조합 중 넣기: \"…\" 먼저 확정".
-  확정은 동기로 본다(패널 열기와 같음): reset 뒤 늦게(비동기로) 확정하는 입력기가 있으면 조합 문자열이 두 번 들어갈 수 있다 (닫기 경로처럼 기다리지 않음).
+- **한글 조합 중** (D43 ③·⑪): 자리를 정하기 전에 `ImageInput::settle_then` → `behavior::settle_preedit`로 조합을 확정하고, **자리표는 확정이 들어온 뒤에** 만든다:
+  1. `reset_im_context()`. reset 안에서(동기로) 확정이 들어왔으면 바로 이어 간다 (로그 "조합 확정: reset 안에서 들어옴").
+  2. 아니면 `PREEDIT_COMMIT_WAIT`(150ms, 닫기와 같은 값)까지 10ms마다 확정(`commits`가 늘고 조합 중이 아님)을 기다린다.
+     GNOME Wayland text-input + ibus-hangul처럼 다음 메인 루프 이후에 확정하는 입력기가 이 경우다 (로그 "조합 확정: 늦게 들어옴 (Nms)").
+  3. 끝내 오지 않으면(확정하지 않고 지우는 입력기) 조합 문자열을 직접 넣는다 (`behavior::insert_if_not_committed`, 닫기와 같은 함수, `u…`는 빼기 D32).
+  넣을 자리는 그다음에 정하므로 늦게 온 확정도 넣을 자리 앞에 들어가고, 직접 넣기와 겹쳐 두 번 들어가지 않는다 (방식 (b): 자리 정하기를 미룸.
+  (a) "직접 넣은 뒤 같은 확정을 삼키기"는 같은 음절을 곧바로 다시 친 입력까지 삼킬 수 있고 GtkTextView의 확정을 가로챌 공개 API가 없어 고르지 않음).
+  기다리는 동안은 진행 중 작업으로 센다 (`pending`, 닫기가 기다림 D33). 그사이 문서가 통째로 바뀌면(세대) 직접 넣지 않는다.
+  파일 선택 창은 기다린 뒤 닫기·패널이 시작됐으면 열지 않는다 (`Editor::choose_files`). 놓기는 `drop`에서 `true`를 돌려주고 자리(좌표 → iter)는 기다린 뒤 정한다.
+  Ctrl+O·파일 버튼·이미지 버튼·Ctrl+V·Ctrl+Shift+V·[경로만 넣기]·놓기 모두 이 길로 온다. 로그 "조합 중 넣기: \"…\" 먼저 확정".
+  **기록 패널 열기**도 같은 함수를 쓰되 패널은 바로 연다 (늦은 확정도 편집 영역 커서 자리에 들어가므로, 직접 넣기만 기다린 뒤로 미룸).
+  한계: 150ms를 넘겨 더 늦게 오는 확정은 직접 넣은 것과 겹칠 수 있다 (닫기 경로와 같은 한계).
+  시험용 장치 `LMP_TEST_LATE_COMMIT_MS`(reset N ms 뒤 조합 문자열을 입력기 확정처럼 넣음) + 통합 `preedit_late_commit`
+  (Ctrl+O·Ctrl+Shift+V·기록 패널: 글자 하나만, 넣은 것 앞에. 기다림을 0으로 줄인 빌드에서는 실패하는 것을 확인함).
   통합 `file_preedit_insert`는 GTK 기본 입력기의 데드 키(´)로 조합을 만든다 (이 입력기는 reset 때 지우므로 직접 넣는 길이 돈다).
   보통 `Ctrl+V`는 그 입력기가 조합 중에 키를 먹어 붙여넣기 신호까지 오지 않아 통합 테스트로 못 보고, 창 단축키인 `Ctrl+Shift+V`로 같은 길을 본다.
 
@@ -1255,10 +1265,12 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
   3초 지연이면 머물고 알림, Shift+Esc는 원본 그대로), `file_settings`(설정 창 단축키 줄 캡처·겹침 거부·주석 보존 → 편집 창 반영).
   기존 `image_paste_uri_list`·`image_drop`은 텍스트 파일이 이제 들어가므로 거절 예를 NUL 파일로 바꾸고, 이미지 + 텍스트 차례대로를 더했다.
   설정 창 좌표: 파일 넣기 [변경] (533, 423) (단축키 줄 간격 51px), "파일 넣기" 절은 편집 페이지 맨 아래(스크롤).
-- M4 리뷰 수정 (D43 ③~⑧) 통합 6개: `file_preedit_insert`(조합 중 Ctrl+O·파일 버튼·이미지 버튼·Ctrl+Shift+V → "ab´" 뒤에 넣음),
+- M4 리뷰 수정 (D43 ③~⑪) 통합 7개: `file_preedit_insert`(조합 중 Ctrl+O·파일 버튼·이미지 버튼·Ctrl+Shift+V → "ab´" 뒤에 넣음),
   `file_lone_cr`(단독 CR 파일 → LF·CRLF 문서, 뒤 글 태그가 코드 아님), `file_unreadable`(경로만 넣기 = `chmod 000`도 경로, 내용 넣기 = 읽은 것만 + 실패 수),
   `file_drop_url`(http URI 놓기 → URL 글자), `file_replace_selection`(파일·이미지가 선택을 바꿈, Ctrl+Z 한 번), `file_in_code_block`(바깥 백틱 블록 안 → 물결 펜스, 바깥 블록 끝 그대로).
-  바뀐 기대값 (명세 변경): `file_paste_uri`의 `…README.mdplain` → `…README.md plain`, `file_shortcut`·`file_drop`·`file_too_big`의 `@/경로` 뒤 공백 하나.
+  + `preedit_late_commit`(D43 ⑪, 위).
+  바뀐 기대값 (명세 변경): `file_paste_uri`의 `…README.mdplain` → `…README.md plain`, `file_shortcut`·`file_drop`·`file_too_big`의 `@/경로` 뒤 공백 하나,
+  `file_shortcut`·`file_drop`의 경로는 새 줄이 아니라 같은 줄에 공백 하나 뒤 (D43 ⑩: `B @"…/run.log" `, `앞 줄 @…/a.py `).
   `file_too_big`의 바이트 한도 파일은 3,000B → 2,049B (한도 + 1B, 반올림하면 "2KB (한도 2KB)"가 되는 크기).
   단위: `files::tests::fence_inside_outer_block`·`line_endings_follow_document`(단독 CR)·`compose_pieces`(경로 공백), `images::tests`(`human_size_ceil`),
   `ui::image_input::tests`(`too_big_sizes_never_look_equal`, `drop_without_local_files_falls_through`, `path_mode_does_not_need_read_access`, `messages` 실패 수), `markdown::tests`(`open_fence`).

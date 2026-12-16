@@ -324,7 +324,8 @@ pub fn content_block(path: &Path, content: &str, eol: &'static str) -> String {
 pub enum Piece {
     /// 한 줄 (이미지 링크). 뒤에 글자가 없으면 줄바꿈 없이 끝난다 (이미지 IMG-5와 같음).
     Line(String),
-    /// 경로 참조 `@/경로` (FILE-3). 마지막 조각이면 뒤에 공백 하나를 두고 같은 줄의 뒤 글자는 그대로 이어진다 (D43 ⑤).
+    /// 경로 참조 `@/경로` (FILE-3). 조각이 모두 경로면 줄을 바꾸지 않고 커서 자리에 공백으로 이어 넣는다 (D43 ⑩).
+    /// 마지막 조각이면 뒤에 공백 하나를 두고 같은 줄의 뒤 글자는 그대로 이어진다 (D43 ⑤).
     Path(String),
     /// 여러 줄 블록 (파일 내용). 닫는 펜스 뒤에 글자를 이어 치지 않게 늘 줄바꿈으로 끝낸다.
     Block(String),
@@ -336,12 +337,45 @@ pub enum Piece {
 /// (`@/경로참고`처럼 붙으면 Claude Code가 참조를 잘못 읽음). 커서는 그 공백 뒤.
 /// 돌려주는 값: (넣을 글, 넣은 뒤 커서 위치 = 넣을 글 시작부터 센 글자 수).
 /// 조각이 모두 [`Piece::Line`]이고 `eol`이 `\n`이면 [`crate::images::insertion`]과 같은 결과다.
+///
+/// 조각이 모두 경로 참조면(경로만 넣기, D43 ⑩) 줄을 바꾸지 않는다: 커서 앞 글자가 공백이 아니면(줄 처음이 아니면) 앞에 공백 하나,
+/// 경로 사이는 공백 하나, 뒤는 위 ⑤ 규칙 (`(^|\s)@`가 지켜진다).
 pub fn compose(
     before_on_line: &str,
     after_on_line: &str,
     pieces: &[Piece],
     eol: &str,
 ) -> (String, usize) {
+    let trail = |s: &mut String| {
+        if after_on_line
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_whitespace())
+        {
+            s.push(' ');
+        }
+    };
+    if !pieces.is_empty() && pieces.iter().all(|p| matches!(p, Piece::Path(_))) {
+        let mut s = String::new();
+        if before_on_line
+            .chars()
+            .next_back()
+            .is_some_and(|c| !c.is_whitespace())
+        {
+            s.push(' ');
+        }
+        for (i, p) in pieces.iter().enumerate() {
+            if i > 0 {
+                s.push(' ');
+            }
+            if let Piece::Path(t) = p {
+                s.push_str(t);
+            }
+        }
+        trail(&mut s);
+        let cursor = s.chars().count();
+        return (s, cursor);
+    }
     let mut s = String::new();
     if !before_on_line.trim().is_empty() {
         s.push_str(eol);
@@ -361,13 +395,7 @@ pub fn compose(
             (s, cursor)
         }
         Some(Piece::Path(_)) => {
-            if after_on_line
-                .chars()
-                .next()
-                .is_none_or(|c| !c.is_whitespace())
-            {
-                s.push(' ');
-            }
+            trail(&mut s);
             let cursor = s.chars().count();
             (s, cursor)
         }
@@ -614,15 +642,23 @@ mod tests {
         let at = Piece::Path("@/p/a.md".into());
         let path = std::slice::from_ref(&at);
         assert_eq!(compose("", "", path, "\n"), ("@/p/a.md ".into(), 9));
-        assert_eq!(compose("앞", "", path, "\n"), ("\n@/p/a.md ".into(), 10));
+        // 줄을 바꾸지 않고 커서 자리에 (D43 ⑩): 앞 글자가 공백이 아니면 앞에 공백, 공백이면 그대로.
+        assert_eq!(compose("앞", "", path, "\n"), (" @/p/a.md ".into(), 10));
+        assert_eq!(compose("앞 ", "", path, "\n"), ("@/p/a.md ".into(), 9));
+        assert_eq!(compose("이 ", "를 봐", path, "\n"), ("@/p/a.md ".into(), 9));
+        assert_eq!(compose("이", " 봐", path, "\n"), (" @/p/a.md".into(), 9));
         assert_eq!(compose("", "참고", path, "\n"), ("@/p/a.md ".into(), 9));
         assert_eq!(compose("", " 참고", path, "\n"), ("@/p/a.md".into(), 8));
         assert_eq!(compose("", "\t", path, "\n"), ("@/p/a.md".into(), 8));
-        // 여럿이면 줄마다, 마지막 뒤에만 공백.
+        // 여럿이면 같은 줄에 공백 하나로 잇는다.
         let two = [at.clone(), Piece::Path("@/p/b.md".into())];
         assert_eq!(
             compose("", "", &two, "\r\n"),
-            ("@/p/a.md\r\n@/p/b.md ".into(), 19)
+            ("@/p/a.md @/p/b.md ".into(), 18)
+        );
+        assert_eq!(
+            compose("앞", "뒤", &two, "\n"),
+            (" @/p/a.md @/p/b.md ".into(), 19)
         );
         // 경로 뒤에 블록이 오면 블록 규칙, 블록 뒤 경로면 경로 규칙.
         assert_eq!(

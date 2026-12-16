@@ -68,19 +68,93 @@ pub fn insert_if_not_committed(
     }
 }
 
-/// 조합 중이면 지금 확정한다: 입력기를 reset하고(확정하는 입력기는 이때 버퍼에 넣는다),
-/// 확정하지 않고 지우는 입력기면 조합 문자열을 직접 넣는다. 조합 중이었으면 `true`.
-/// 넣을 자리를 정하기 전에 부른다 (D43 ③: 조합 중 글자가 넣은 블록 뒤로 가지 않게).
-pub fn commit_preedit_now(view: &gtk::TextView, state: &EditState, why: &str) -> bool {
+/// 조합 확정이 버퍼에 들어오기를 기다리는 최대 시간 (닫기 EXIT-9, 넣기·패널 D43 ⑪).
+pub const PREEDIT_COMMIT_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// reset 뒤 입력기가 확정해 넣었는가: `commits` 뒤로 확정이 들어왔고 지금 조합 중이 아니다.
+fn committed_since(state: &EditState, commits: u64) -> bool {
+    state.commits.get() != commits && !state.composing()
+}
+
+/// 조합 중이면 먼저 확정한 뒤 `then`을 부른다 (D43 ③·⑪). 조합 중이 아니면 바로 부른다.
+///
+/// 입력기를 reset한다. 확정하는 입력기는 reset 안에서(동기) 넣기도 하고, GNOME Wayland text-input처럼
+/// 다음 메인 루프 이후에(비동기) 넣기도 한다. 그래서 바로 넣지 않고:
+/// 1. reset 안에서 확정이 들어왔으면 바로 `then`.
+/// 2. 아니면 [`PREEDIT_COMMIT_WAIT`]까지 10ms마다 확정을 기다린다. 들어오면 `then`.
+/// 3. 끝내 안 들어오면(확정하지 않고 지우는 입력기) 조합 문자열을 직접 넣고 `then` (유니코드 입력 문자열은 빼기 D32).
+///
+/// 넣을 자리는 `then` 안에서 정하므로, 늦게 온 확정도 넣을 자리 앞에 들어가고 직접 넣기와 겹치지 않는다
+/// (기다림을 넘겨 더 늦게 오는 확정은 막지 못한다: 닫기 경로와 같은 한계).
+/// `valid`가 거짓이면(그사이 문서가 통째로 바뀜) 직접 넣지 않는다. 창이 사라지면 `then`도 부르지 않는다.
+pub fn settle_preedit(
+    view: &gtk::TextView,
+    state: &Rc<EditState>,
+    why: &str,
+    valid: impl Fn() -> bool + 'static,
+    then: impl FnOnce() + 'static,
+) {
     if !state.composing() || !view.is_editable() {
-        return false;
+        then();
+        return;
     }
     let pending = state.preedit.borrow().clone();
     let commits = state.commits.get();
     crate::logging::log(&format!("조합 중 {why}: {pending:?} 먼저 확정"));
     view.reset_im_context();
-    insert_if_not_committed(view, state, commits, &pending);
-    true
+    test_late_commit(view, &pending);
+    if committed_since(state, commits) {
+        crate::logging::log("조합 확정: reset 안에서 들어옴");
+        then();
+        return;
+    }
+    let start = std::time::Instant::now();
+    let (view, state) = (view.downgrade(), state.clone());
+    let mut then = Some(then);
+    glib::timeout_add_local(std::time::Duration::from_millis(10), move || {
+        let Some(view) = view.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        let done = committed_since(&state, commits);
+        if !done && start.elapsed() < PREEDIT_COMMIT_WAIT {
+            return glib::ControlFlow::Continue;
+        }
+        if done {
+            crate::logging::log(&format!(
+                "조합 확정: 늦게 들어옴 ({:.0}ms)",
+                start.elapsed().as_secs_f64() * 1000.0
+            ));
+        } else if valid() {
+            insert_if_not_committed(&view, &state, commits, &pending);
+        }
+        if let Some(f) = then.take() {
+            f();
+        }
+        glib::ControlFlow::Break
+    });
+}
+
+/// 시험용 장치: `LMP_TEST_LATE_COMMIT_MS`가 있으면 reset 뒤 그만큼 지나서 조합 문자열을 입력기 확정처럼 커서 자리에 넣는다
+/// (GNOME Wayland text-input + ibus-hangul처럼 늦게 확정하는 입력기 흉내, D43 ⑪ 통합 테스트용. 없으면 아무 일도 없음).
+fn test_late_commit(view: &gtk::TextView, pending: &str) {
+    static MS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let ms = *MS.get_or_init(|| {
+        std::env::var("LMP_TEST_LATE_COMMIT_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+    });
+    let Some(ms) = ms else { return };
+    if pending.is_empty() || is_unicode_entry_preedit(pending) {
+        return;
+    }
+    let (view, text) = (view.downgrade(), pending.to_owned());
+    glib::timeout_add_local_once(std::time::Duration::from_millis(ms), move || {
+        if let Some(v) = view.upgrade() {
+            crate::logging::log(&format!("시험용 늦은 확정: {text:?}"));
+            // GtkTextView가 입력기 commit을 받을 때처럼 커서 자리에 사용자 입력으로 넣는다 (확정 횟수에 셈).
+            v.buffer().insert_interactive_at_cursor(&text, true);
+        }
+    });
 }
 
 pub fn attach(view: &gtk::TextView, state: &Rc<EditState>) {

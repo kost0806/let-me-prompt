@@ -2858,7 +2858,7 @@ t_file_shortcut() {   # FILE-1·3: Ctrl+O = 파일 선택 창, Ctrl+Shift+O = �
   grep -aq '안내 줄 알림: 파일 경로를 넣었어요 · run.log' "$T/log" || { echo "  안내:"; grep -a '알림' "$T/log"; return 1; }
   key ctrl+Return; wait_exit
   expect_rc 0 || return 1
-  expect_bytes "$T/p.md" "A\n\`$T/conf.toml\`\n\`\`\`toml\nx = 1\n\`\`\`\nB\n@\"$T/my dir/run.log\" " || return 1
+  expect_bytes "$T/p.md" "A\n\`$T/conf.toml\`\n\`\`\`toml\nx = 1\n\`\`\`\nB @\"$T/my dir/run.log\" " || return 1
   # 설정: 경로만이 기본이면 Ctrl+O가 경로, 단축키를 바꾸면 그 키.
   write_config <<'EOF2'
 [shortcuts]
@@ -2894,7 +2894,7 @@ t_file_drop() {   # FILE-1·3: 텍스트 파일을 끌어다 놓으면 놓은 �
   grep -aq '끌어다 놓기: 파일 1개 (Shift)' "$T/log" || return 1
   xdotool windowfocus --sync "$WID"; sleep 0.2
   key ctrl+Return; wait_exit
-  expect_rc 0 && expect_bytes "$T/p.md" "앞 줄\n@$T/a.py \n\`$T/a.py\`\n\`\`\`python\nprint(\"a\")\n\`\`\`\n\`$T/b.json\`\n\`\`\`json\n{\"k\": 1}\n\`\`\`\n\n뒤 줄"
+  expect_rc 0 && expect_bytes "$T/p.md" "앞 줄 @$T/a.py \n\`$T/a.py\`\n\`\`\`python\nprint(\"a\")\n\`\`\`\n\`$T/b.json\`\n\`\`\`json\n{\"k\": 1}\n\`\`\`\n\n뒤 줄"
 }
 
 t_file_paste_uri() {   # FILE-1·3: 복사한 텍스트 파일(text/uri-list) 붙여넣기 = 내용, Ctrl+Shift+V = 경로만, 펜스 길이, 경로 백틱
@@ -3134,7 +3134,7 @@ t_file_preedit_insert() {   # D43 ③: 조합 중 Ctrl+O·파일 버튼·이미�
     if [[ $how = image_button ]]; then
       expect_bytes "$T/p.md" "ab´\n![이미지 1]($(img_dir)/$(img_files | tail -1))" || { echo "  ($how)"; return 1; }
     elif [[ $how = paste_path ]]; then
-      expect_bytes "$T/p.md" "ab´\n@$T/x.txt " || { echo "  ($how)"; return 1; }
+      expect_bytes "$T/p.md" "ab´ @$T/x.txt " || { echo "  ($how)"; return 1; }
     else
       expect_bytes "$T/p.md" "ab´\n\`$T/x.txt\`\n\`\`\`\nx\n\`\`\`\n" || { echo "  ($how)"; return 1; }
     fi
@@ -3191,7 +3191,7 @@ t_file_unreadable() {   # D43 ⑤·⑧: 경로만 넣기는 읽을 수 없는(ch
   clip_stop
   key ctrl+Return; wait_exit
   expect_rc 0 && expect_quiet || return 1
-  expect_bytes "$T/p.md" "@$T/ok.txt\n@$T/secret.txt \n\`$T/ok.txt\`\n\`\`\`\nok\n\`\`\`\n"
+  expect_bytes "$T/p.md" "@$T/ok.txt @$T/secret.txt \n\`$T/ok.txt\`\n\`\`\`\nok\n\`\`\`\n"
 }
 
 t_file_drop_url() {   # D43 ⑧: 파일이 아닌 URI(http)만 끌어다 놓으면 받지 않고 기본 동작(글자 놓기)으로 넘긴다
@@ -3260,6 +3260,41 @@ t_file_in_code_block() {   # D43 ⑦: 커서가 펜스 코드 블록 안이면 �
   expect_rc 0 && expect_bytes "$T/p.md" "\`\`\`text\nA\n\`$T/a.py\`\n~~~python\nx = 1\n~~~\n\n\`\`\`\n뒤\n"
 }
 
+t_preedit_late_commit() {   # D43 ⑪: reset 뒤 늦게(비동기로) 확정하는 입력기 → 넣기·기록 패널 열기에서 글자가 두 번 들어가거나 넣은 것 뒤로 가지 않는다
+  # 시험용 장치 LMP_TEST_LATE_COMMIT_MS: reset 80ms 뒤 조합 문자열을 입력기 확정처럼 커서 자리에 넣는다 (GNOME Wayland text-input 흉내).
+  # GTK 기본 입력기 자체는 reset 때 조합을 지우므로, 들어오는 확정은 이 늦은 확정 하나뿐이다.
+  new_case preedit_late
+  printf 'x\n' >"$T/x.txt"
+  local how
+  for how in shortcut paste_path panel; do
+    printf 'a' >"$T/p.md"
+    rm -f "$T/log"
+    EXTRA_ENV="LMP_TEST_LATE_COMMIT_MS=80" start "$T/p.md" || return 1
+    typ 'b'
+    key dead_acute
+    sleep 0.2
+    case $how in
+      shortcut) key ctrl+o ;;
+      paste_path) clip_uris "$T/x.txt"; key ctrl+shift+v ;;
+      panel) key ctrl+r ;;
+    esac
+    wait_log '조합 확정: 늦게 들어옴' || { clip_stop; echo "  ($how)"; return 1; }
+    grep -aq '입력기가 확정하지 않아 조합 문자열을 직접 넣음' "$T/log" && { clip_stop; echo "  ($how) 늦은 확정이 왔는데 직접 넣음"; return 1; }
+    case $how in
+      shortcut) dialog_pick "$T/x.txt" '파일 넣음' || return 1 ;;
+      paste_path) wait_log '파일 넣음' || { clip_stop; return 1; }; clip_stop ;;
+      panel) sleep 0.3; key ctrl+r; sleep 0.2 ;;
+    esac
+    key ctrl+Return; wait_exit
+    expect_rc 0 && expect_quiet || return 1
+    case $how in
+      shortcut) expect_bytes "$T/p.md" "ab´\n\`$T/x.txt\`\n\`\`\`\nx\n\`\`\`\n" || { echo "  ($how)"; return 1; } ;;
+      paste_path) expect_bytes "$T/p.md" "ab´ @$T/x.txt " || { echo "  ($how)"; return 1; } ;;
+      panel) expect_bytes "$T/p.md" "ab´" || { echo "  ($how)"; return 1; } ;;
+    esac
+  done
+}
+
 # --- M4 합치기: 파일 넣기가 넣은 코드 블록도 문법 강조 (FILE-2 + SYN-1) ---
 t_syntax_inserted_file() {   # 파일 넣기(Ctrl+O)로 들어온 ```python 블록이 칠해진다 (밝은·어두운 테마), 바이트는 넣은 그대로
   new_case syntax_inserted_file
@@ -3312,6 +3347,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   file_button_dialog file_shortcut file_drop file_paste_uri file_too_big file_reject file_crlf file_undo
   file_panel_defer file_close_wait file_settings syntax_inserted_file
   file_preedit_insert file_lone_cr file_unreadable file_drop_url file_replace_selection file_in_code_block
+  preedit_late_commit
 
   update_notice update_check_off)
 

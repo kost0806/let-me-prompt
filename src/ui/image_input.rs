@@ -446,24 +446,40 @@ impl ImageInput {
         }
     }
 
-    /// 한글 조합 중이면 먼저 확정한다 (D43 ③). 넣을 자리를 정하기 전에 부른다.
-    fn settle_preedit(&self) {
-        super::behavior::commit_preedit_now(&self.view, &self.state, "넣기");
+    /// 한글 조합 중이면 먼저 확정한 뒤 `then`을 부른다 (D43 ③·⑪, [`super::behavior::settle_preedit`]).
+    /// 조합 중이 아니면 바로 부른다. 넣을 자리(자리표)는 `then` 안에서 정한다: 늦게(비동기로) 오는 확정도 자리 앞에 들어가게.
+    /// 기다리는 동안은 진행 중 작업으로 센다 (닫기가 기다림, D33). 그사이 문서가 통째로 바뀌면 조합 문자열을 직접 넣지 않는다.
+    pub fn settle_then(&self, why: &str, then: impl FnOnce(&ImageInput) + 'static) {
+        let generation = self.generation.get();
+        self.pending.set(self.pending.get() + 1);
+        let (wv, wt) = (self.me.clone(), self.me.clone());
+        super::behavior::settle_preedit(
+            &self.view,
+            &self.state,
+            why,
+            move || {
+                wv.upgrade()
+                    .is_some_and(|t| t.generation.get() == generation)
+            },
+            move || {
+                if let Some(this) = wt.upgrade() {
+                    this.pending.set(this.pending.get().saturating_sub(1));
+                    then(&this);
+                }
+            },
+        );
     }
 
-    /// 자리표를 만든다 (`it` 자리, 없으면 커서 자리: 조합을 먼저 확정하고, 선택 영역이 있으면 그 영역).
+    /// 자리표를 만든다 (`it` 자리, 없으면 커서 자리: 선택 영역이 있으면 그 영역). 조합은 [`Self::settle_then`]으로 먼저 확정해 둔다.
     /// `count`면 바로 진행 중으로 센다.
     fn ticket(&self, it: Option<gtk::TextIter>, count: bool, flip: bool) -> Ticket {
         let b = self.view.buffer();
         let (it, sel_end) = match it {
             Some(it) => (it, None),
-            None => {
-                self.settle_preedit();
-                match b.selection_bounds() {
-                    Some((s, e)) => (s, Some(b.create_mark(None, &e, false))),
-                    None => (b.iter_at_mark(&b.get_insert()), None),
-                }
-            }
+            None => match b.selection_bounds() {
+                Some((s, e)) => (s, Some(b.create_mark(None, &e, false))),
+                None => (b.iter_at_mark(&b.get_insert()), None),
+            },
         };
         if count {
             self.pending.set(self.pending.get() + 1);
@@ -516,58 +532,62 @@ impl ImageInput {
         let cb = self.view.clipboard();
         let (has_files, has_text, has_image) = clipboard_kinds(&cb);
         if has_files {
-            let t = self.ticket(None, true, flip);
-            let w = self.me.clone();
-            glib::MainContext::default().spawn_local(async move {
-                let r = cb
-                    .read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT)
-                    .await;
-                let Some(this) = w.upgrade() else { return };
-                let files: Vec<PathBuf> = r
-                    .ok()
-                    .and_then(|v| v.get::<gdk::FileList>().ok())
-                    .map(|l| l.files().iter().filter_map(|f| f.path()).collect())
-                    .unwrap_or_default();
-                if files.is_empty() {
-                    // 로컬 파일이 없음(원격 URI 등): 글자가 있으면 글자를 붙여 넣는다 (GTK 기본 동작과 같게).
-                    // 그사이 패널이 열렸거나 문서가 통째로 바뀌었으면 넣지 않는다 (D33).
-                    if has_text && !this.hold.get() && !this.stale(&t) {
-                        let b = this.view.buffer();
-                        let at = b.iter_at_mark(&t.mark);
-                        match t.sel_end.as_ref().map(|m| b.iter_at_mark(m)) {
-                            // 선택 영역이 그대로면 GTK 기본 붙여넣기처럼 선택을 바꾼다.
-                            Some(e) if e.offset() > at.offset() => {
-                                b.select_range(&at, &e);
-                                b.paste_clipboard(&cb, None, true);
+            self.settle_then("넣기", move |this| {
+                let t = this.ticket(None, true, flip);
+                let w = this.me.clone();
+                glib::MainContext::default().spawn_local(async move {
+                    let r = cb
+                        .read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT)
+                        .await;
+                    let Some(this) = w.upgrade() else { return };
+                    let files: Vec<PathBuf> = r
+                        .ok()
+                        .and_then(|v| v.get::<gdk::FileList>().ok())
+                        .map(|l| l.files().iter().filter_map(|f| f.path()).collect())
+                        .unwrap_or_default();
+                    if files.is_empty() {
+                        // 로컬 파일이 없음(원격 URI 등): 글자가 있으면 글자를 붙여 넣는다 (GTK 기본 동작과 같게).
+                        // 그사이 패널이 열렸거나 문서가 통째로 바뀌었으면 넣지 않는다 (D33).
+                        if has_text && !this.hold.get() && !this.stale(&t) {
+                            let b = this.view.buffer();
+                            let at = b.iter_at_mark(&t.mark);
+                            match t.sel_end.as_ref().map(|m| b.iter_at_mark(m)) {
+                                // 선택 영역이 그대로면 GTK 기본 붙여넣기처럼 선택을 바꾼다.
+                                Some(e) if e.offset() > at.offset() => {
+                                    b.select_range(&at, &e);
+                                    b.paste_clipboard(&cb, None, true);
+                                }
+                                _ => b.paste_clipboard(&cb, Some(&at), true),
                             }
-                            _ => b.paste_clipboard(&cb, Some(&at), true),
+                        } else {
+                            crate::logging::log("붙여넣기: 넣을 로컬 파일이 없음");
                         }
-                    } else {
-                        crate::logging::log("붙여넣기: 넣을 로컬 파일이 없음");
+                        this.abandon(t);
+                        return;
                     }
-                    this.abandon(t);
-                    return;
-                }
-                this.run(Job::Files(files), t);
+                    this.run(Job::Files(files), t);
+                });
             });
             return true;
         }
         if has_text || !has_image {
             return false;
         }
-        let t = self.ticket(None, true, false);
-        let w = self.me.clone();
-        glib::MainContext::default().spawn_local(async move {
-            let r = cb.read_texture_future().await;
-            let Some(this) = w.upgrade() else { return };
-            match r {
-                Ok(Some(tex)) => this.run(Job::Texture(tex), t),
-                Ok(None) => this.abandon(t),
-                Err(e) => {
-                    this.abandon(t);
-                    this.notify(Notice::Failed(e.to_string()));
+        self.settle_then("넣기", move |this| {
+            let t = this.ticket(None, true, false);
+            let w = this.me.clone();
+            glib::MainContext::default().spawn_local(async move {
+                let r = cb.read_texture_future().await;
+                let Some(this) = w.upgrade() else { return };
+                match r {
+                    Ok(Some(tex)) => this.run(Job::Texture(tex), t),
+                    Ok(None) => this.abandon(t),
+                    Err(e) => {
+                        this.abandon(t);
+                        this.notify(Notice::Failed(e.to_string()));
+                    }
                 }
-            }
+            });
         });
         true
     }
@@ -607,45 +627,52 @@ impl ImageInput {
                 },
                 Err(_) => None,
             };
-            // 조합 중이면 먼저 확정한다 (D43 ③). 놓은 자리는 그 뒤에 좌표로 정한다.
-            this.settle_preedit();
-            let (bx, by) =
-                v.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
-            // 글자 위가 아니면(줄 끝 오른쪽 등) 그 줄의 끝(왼쪽 여백이면 처음).
-            let it = v.iter_at_location(bx, by).unwrap_or_else(|| {
-                let (mut it, _) = v.line_at_y(by);
-                if bx >= v.left_margin() && !it.ends_line() {
-                    it.forward_to_line_end();
+            let job = match files {
+                Some(files) => {
+                    let flip = shift_held(v);
+                    crate::logging::log(&format!(
+                        "끌어다 놓기: 파일 {}개{}",
+                        files.len(),
+                        if flip { " (Shift)" } else { "" }
+                    ));
+                    (Job::Files(files), flip)
                 }
-                it
-            });
-            crate::logging::log(&format!(
-                "놓은 자리: ({x:.0}, {y:.0}) → {}:{}",
-                it.line(),
-                it.line_offset()
-            ));
-            if let Some(files) = files {
-                let flip = shift_held(v);
+                None => match value.get::<gdk::Texture>() {
+                    Ok(tex) => {
+                        crate::logging::log("끌어다 놓기: 그림");
+                        (Job::Texture(tex), false)
+                    }
+                    Err(_) => return false,
+                },
+            };
+            // 조합 중이면 먼저 확정한다 (D43 ③·⑪). 놓은 자리는 그 뒤에 좌표로 정한다.
+            this.settle_then("넣기", move |this| {
+                let v = &this.view;
+                let (bx, by) =
+                    v.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+                // 글자 위가 아니면(줄 끝 오른쪽 등) 그 줄의 끝(왼쪽 여백이면 처음).
+                let it = v.iter_at_location(bx, by).unwrap_or_else(|| {
+                    let (mut it, _) = v.line_at_y(by);
+                    if bx >= v.left_margin() && !it.ends_line() {
+                        it.forward_to_line_end();
+                    }
+                    it
+                });
                 crate::logging::log(&format!(
-                    "끌어다 놓기: 파일 {}개{}",
-                    files.len(),
-                    if flip { " (Shift)" } else { "" }
+                    "놓은 자리: ({x:.0}, {y:.0}) → {}:{}",
+                    it.line(),
+                    it.line_offset()
                 ));
-                this.run(Job::Files(files), this.ticket(Some(it), true, flip));
-                true
-            } else if let Ok(tex) = value.get::<gdk::Texture>() {
-                crate::logging::log("끌어다 놓기: 그림");
-                this.run(Job::Texture(tex), this.ticket(Some(it), true, false));
-                true
-            } else {
-                false
-            }
+                let (job, flip) = job;
+                this.run(job, this.ticket(Some(it), true, flip));
+            });
+            true
         });
         self.view.add_controller(dt);
     }
 
     /// 파일 선택 창 → 고른 파일을 넣는다. 이미지 버튼(IMG-4)은 이미지 필터, 파일 넣기(FILE-1)는 모든 파일.
-    /// `flip`: 반대 방식으로 넣기 (Shift + 버튼·단축키).
+    /// `flip`: 반대 방식으로 넣기 (Shift + 버튼·단축키). 조합은 부르는 쪽이 [`Self::settle_then`]으로 먼저 확정한다.
     pub fn choose_files(&self, parent: &gtk::Window, kind: Chooser, flip: bool) {
         if !self.view.is_editable() {
             return;
@@ -705,9 +732,11 @@ impl ImageInput {
         if !self.view.is_editable() || files.is_empty() {
             return;
         }
-        let mut t = self.ticket(None, true, false);
-        t.mode = InsertMode::Path;
-        self.run(Job::Files(files), t);
+        self.settle_then("넣기", move |this| {
+            let mut t = this.ticket(None, true, false);
+            t.mode = InsertMode::Path;
+            this.run(Job::Files(files), t);
+        });
     }
 
     /// 무거운 일을 메인 스레드 밖에서 하고, 끝나면 자리표 자리에 넣는다.
