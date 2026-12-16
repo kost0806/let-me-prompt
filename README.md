@@ -222,3 +222,4 @@ lmp --uninstall --purge      # 위 + 기록·이미지·설정·상태 폴더 (�
 
 - [`docs/DEV.md`](docs/DEV.md): 빌드, 테스트, 모듈 구조, 설계 결정
 - [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md): 요구사항
+- [`docs/CHECKLIST.md`](docs/CHECKLIST.md): 실기기 확인 목록 (GNOME Wayland + ibus-hangul)
