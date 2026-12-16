@@ -73,12 +73,12 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (120개, 성능 참고 1개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (147개, 성능 참고 1개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (78개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개 포함)
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (84개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개 포함)
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
 
@@ -233,7 +233,14 @@ data/lmp.desktop, data/lmp.svg   WIN-8
   ibus-hangul(GNOME Wayland는 text-input-v3)에서 reset이 확정인지 버림인지, 확정이 비동기로 늦게 오는지는 **이 컨테이너에서 확인하지 못했다.**
   확정이 150ms 안에 버퍼에 들어오면 직접 넣지 않는다 ("버퍼가 바뀌었으면 넣지 않음"). 150ms 뒤에 오는 확정은 이미 종료했으므로 반영되지 않는다.
   실제 기계에서 §6.2 시나리오 4로 확인할 것.
-- 패닉(NFR-8): 패닉 훅이 버퍼 문자열로 `Session::close(Panic)`을 시도한다(원본 저장 + 기록). 검증하지 못했다.
+- 패닉(NFR-8): 패닉 훅이 버퍼 문자열로 `Session::close(Panic)`을 시도하고(원본 저장 + 기록), 끝나면 훅 안에서 바로
+  `process::exit`한다. 패닉은 대개 GTK 콜백(C 경계) 안에서 나서 풀려 나가지 못하고 abort(134)되기 때문이다.
+  종료 코드는 신호 종료와 같은 규칙(INT-3 ②): 원본 저장 성공 0, 실패 2(내용은 기록에), 파일을 못 읽은 상태 1.
+  편집기가 아직 없거나 이미 종료 중이거나 상태를 빌릴 수 없으면 저장하지 못하고 기본 동작(abort)대로다.
+  시험용 장치: 환경 변수 `LMP_TEST_PANIC`이 있을 때만 `F12`가 패닉을 일으킨다 (없으면 아무 일도 없음, 릴리스 포함).
+  통합 테스트 `panic_save`(0, 저장 + 기록 trigger `panic`), `panic_save_failed`(2), `panic_key_off`.
+- C 수준 abort(예: GTK에 글자 가운데 바이트 위치를 넘김)는 패닉 훅이 돌지 않아 아무것도 남지 않는다. 그래서 GTK에 줄 안
+  바이트를 넘기는 곳은 모두 안전장치를 거친다 (9절 "줄 경계와 GTK 위치 안전장치").
 
 ### 6. 기록 형식 (HIST-1, HIST-2)
 
@@ -298,9 +305,9 @@ data/lmp.desktop, data/lmp.svg   WIN-8
                                   │ 5. 장식은 LmpTextView::snapshot_layer(BelowText)에서 applied를 보고 그린다
 ```
 
-- **순수 모듈 `preview.rs`**: `(원문, 원문으로 보일 줄) → 줄별 스타일 구간 목록`. GTK 없이 단위 테스트한다 (19개).
-  줄 나누기는 GtkTextBuffer와 같고(`\n`, `\r\n`, `\r`, U+2029), 구간은 **줄 시작 기준 바이트**라서 GTK에서는
-  `iter_at_line_index`로 바로 옮긴다. `analyze`는 분석 단계 표시(Mark: 기호/굵게/글머리표/체크박스 …)와 줄 단위 블록
+- **순수 모듈 `preview.rs`**: `(원문, 줄 경계, 원문으로 보일 줄) → 줄별 스타일 구간 목록`. GTK 없이 단위 테스트한다 (24개).
+  줄 경계는 **GTK 버퍼에서 받는다** (아래 "줄 경계와 GTK 위치 안전장치"). 구간은 **줄 시작 기준 바이트**라서 GTK에서는
+  `iter_at_line_index`로 옮긴다 (안전장치를 거쳐). `analyze`는 분석 단계 표시(Mark: 기호/굵게/글머리표/체크박스 …)와 줄 단위 블록
   (제목·코드·표·인용 깊이)을 만들고, `resolve(줄, raw)`가 원문/렌더링에 따라 최종 `Style`과 `Deco`(장식)로 바꾼다.
 - 원문 줄(커서 줄, 선택이 걸친 줄, 그 줄이 속한 여러 줄 블록 전체)은 기호를 `Syntax`(보조 색)로 보이고, 나머지는 기호를 `Hidden`으로 숨긴다.
   **원문 줄에서도 굵게·제목 크기 같은 스타일은 그대로 둔다** (시안 Main: `**`만 보조 색). 그래서 전환 때 가로로만 조금 움직인다.
@@ -324,6 +331,30 @@ data/lmp.desktop, data/lmp.svg   WIN-8
 - 강조 규칙은 pulldown-cmark(CommonMark) 그대로다. `**결과(예시)**를`처럼 닫는 `**` 앞이 문장 부호이고 뒤에 글자가 붙으면 굵게가 아니다
   (단위 테스트 `korean_punctuation_flanking`). 고치지 않았다.
 - 역슬래시 이스케이프(`\*`)의 `\`는 숨기지 않는다.
+
+#### 줄 경계와 GTK 위치 안전장치 (NFR-8, INT-6)
+
+- **줄 경계는 문자열로 추정하지 않는다.** GtkTextBuffer는 글을 넣는 순간 넣은 글 안의 `\n`·`\r`·`\r\n`·U+2029로
+  줄을 끊고, 나중에 붙은 글자끼리는 다시 합치지 않는다. 그래서 단독 `\r` 바로 뒤에 `\n`이 들어오면(Enter, 사이 글자 삭제,
+  `\r`로 끝나는 붙여넣기) 문자열은 `\r\n`이어도 GTK에서는 두 줄이다 (GTK 4.14 실측: `"가\r나다"`의 둘째 줄 처음에 `\n`
+  → 줄 바이트 4, 1, 6). 예전에는 문자열 규칙(`split_lines`)으로 나눠 뒤 줄 번호가 하나씩 밀렸고, 다른 줄의 바이트 위치를
+  넘겨 GTK가 abort했다.
+- 그래서 `render`가 원문을 다시 분석할 때 `buffer_lines`가 줄마다 `bytes_in_line`(줄 끝 문자 포함)을 모아
+  `preview::lines_from_lengths`로 줄 목록을 만들고 `analyze_with_lines`에 넘긴다. 내용 끝은 GTK `ends_line`과 같게
+  "줄 안 처음 나오는 `\r`·`\n`·U+2029 앞". 합이 원문 길이와 다르면(있어서는 안 됨) 로그를 남기고 `split_lines`로 대신한다.
+  비용은 줄마다 iter 하나 옮기기다 (`tests/perf.sh` 2,000줄: 글자 입력 다시 칠하기 p95 3.6ms, Enter 4.3ms — 위 표와 비슷). `split_lines`·`analyze`는 한 번에 넣은 글(처음 열 때, 단위 테스트)의 규칙으로 남겨 두었다.
+  원문 바이트(`\r`, `\r\n`)는 바꾸지 않는다 (INT-6, D19).
+- **위치 안전장치**: GTK는 줄 안 바이트 위치가 글자 가운데면 경고 뒤 `gtk_text_byte_begins_utf8_char` 단언으로 abort한다
+  (C 수준이라 패닉 훅도 돌지 않아 쓰던 글이 사라진다). 그래서 `ui/preview.rs`에서 줄 안 바이트를 GTK에 넘기는 곳은 모두
+  `LineText::get(버퍼, 줄)` → `LineText::iter(버퍼, 바이트, 최대, 이유)`를 거친다. 그 줄의 실제 원문을 버퍼에서 읽어
+  `preview::fit_offset`으로 줄 길이(또는 내용 끝)를 넘지 않게 자르고 글자 가운데면 앞쪽 글자 경계로 내린다. 보정하면
+  로그 "줄 안 위치 보정 (이유): 줄 L 바이트 a → b"를 남긴다 (보정이 생기면 위치 계산 버그다; 통합 테스트는 이 로그가 없어야 통과).
+  쓰는 곳: `apply_line`(칠하기), `char_runs`(취소선), `glyph_rect`(글머리표·체크박스 자리, 체크박스 누름 판정), 블록 클릭 → `place_cursor`
+  (내용 끝까지만: `\r`과 `\n` 사이에 커서를 두지 않음), `toggle_checkbox`(그 자리가 `[ ]`·`[x]`가 아니면 아무것도 바꾸지 않음).
+  줄 번호만 받는 `iter_at_line`은 범위를 넘어도 `None`일 뿐 abort하지 않는다.
+- 표 셀 인라인 코드 (결함): GFM은 표 안 코드의 `\|`를 `|`로 바꿔 보이는 글자가 원문보다 짧다. `table::code_pieces`가
+  `\|`와 앞뒤 공백 떼기를 반영해 원문 ↔ 표시를 조각으로 맞추고(보이는 `|`는 원문 `\`를 가리킴), 맞추지 못하면 1:1이 아닌
+  조각 하나(누르면 코드 시작)로 둔다. 통합 테스트 `table_code_pipe`, `lone_cr_enter`, `lone_cr_delete`.
 
 #### 숨김 방식: `invisible`을 쓰지 않는다
 

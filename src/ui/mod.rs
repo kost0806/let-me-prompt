@@ -422,6 +422,10 @@ impl Editor {
             let Some(ed) = w.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            if keyval == gdk::Key::F12 && test_panic_enabled() {
+                // 통합 테스트 전용 (`LMP_TEST_PANIC`): 패닉 비상 저장 경로를 확인한다.
+                panic!("LMP_TEST_PANIC: 시험용 패닉");
+            }
             let display = ctl
                 .widget()
                 .map(|w| w.display())
@@ -1031,24 +1035,48 @@ fn since_exec_ms() -> Option<u64> {
     Some(((uptime - start) * 1000.0).max(0.0) as u64)
 }
 
+/// 통합 테스트용 패닉 장치: 환경 변수 `LMP_TEST_PANIC`이 있을 때만 `F12`가 패닉을 일으킨다.
+/// 없으면 아무 일도 하지 않는다 (릴리스 빌드 포함).
+fn test_panic_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LMP_TEST_PANIC").is_some())
+}
+
 /// NFR-8: 패닉이 나면 가능한 한 저장한다. 원래 파일에 저장하고 기록에도 남긴다.
+///
+/// 패닉은 대개 GTK 콜백(C 함수 경계) 안에서 나므로 풀려 나가지 못하고 abort(종료 코드 134)된다.
+/// 그래서 저장을 시도했으면 훅에서 바로 `process::exit`로 끝낸다. 종료 코드는 신호 종료와 같은 규칙
+/// (INT-3): 원본 저장 성공 0, 저장 실패 2 (내용은 기록에), 시작할 때 파일을 못 읽은 상태 1.
+/// 저장을 시도하지 못한 경우(편집기가 아직 없음, 이미 종료 중, 상태를 빌릴 수 없음)는 기본 동작 그대로다.
 fn install_panic_hook() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         crate::logging::log(&format!("패닉: {info}"));
-        EDITOR.with(|e| {
-            if let Ok(slot) = e.try_borrow()
-                && let Some(ed) = slot.as_ref()
-                && !ed.finished.get()
-            {
-                let b = ed.view.buffer();
-                let text = b.text(&b.start_iter(), &b.end_iter(), true).to_string();
-                if let Ok(mut s) = ed.session.try_borrow_mut() {
-                    let r = s.close(CloseRequest::Panic, &text);
-                    crate::logging::log(&format!("비상 저장: {r:?}"));
-                }
+        let outcome = EDITOR.with(|e| {
+            let slot = e.try_borrow().ok()?;
+            let ed = slot.as_ref()?;
+            if ed.finished.get() {
+                return None;
             }
+            let b = ed.view.buffer();
+            let text = b.text(&b.start_iter(), &b.end_iter(), true).to_string();
+            let mut s = ed.session.try_borrow_mut().ok()?;
+            ed.finished.set(true);
+            let r = s.close(CloseRequest::Panic, &text);
+            crate::logging::log(&format!("비상 저장: {r:?}"));
+            Some(r)
         });
-        default(info);
+        match outcome {
+            Some(r) => {
+                let code = match r {
+                    CloseOutcome::Exit(c) => c,
+                    // 패닉 저장은 머무르지 않는다 (Session::close는 Save만 Stay를 준다).
+                    _ => crate::exit_code::SIGNAL_SAVE_FAILED,
+                };
+                crate::logging::log(&format!("패닉 뒤 종료 (종료 코드 {code})"));
+                std::process::exit(code);
+            }
+            None => default(info),
+        }
     }));
 }

@@ -1596,6 +1596,139 @@ t_renderer_default() {   # D24: GSK_RENDERER가 없으면 cairo, 있으면 그�
   true
 }
 
+# GTK가 글자 가운데 위치를 받으면 경고 뒤 abort한다. 그 경고가 로그에 없어야 하고, 안전장치 보정도 없어야 한다.
+expect_no_midchar() {
+  if grep -aq 'Incorrect byte offset\|gtk_text_byte_begins_utf8_char' "$T/log"; then
+    echo "  GTK 글자 가운데 경고:"; grep -a 'Incorrect byte offset' "$T/log" | head -2; return 1
+  fi
+  if grep -aq '줄 안 위치 보정' "$T/log"; then
+    echo "  안전장치가 위치를 보정함 (계산 버그):"; grep -a '줄 안 위치 보정' "$T/log" | head -2; return 1
+  fi
+}
+
+t_table_code_pipe() {   # 결함: 표 셀 코드 안 `\|` 뒤 한글을 누르면 한 바이트 밀린 위치로 GTK가 abort (MD-R6, NFR-8)
+  new_case table_code_pipe
+  printf '| `가\\|나다라마바사` | b |\n|---|---|\n| 1 | 2 |\n\n끝' >"$T/p.md"
+  cp "$T/p.md" "$T/orig.md"
+  export LMP_LOG_LINE_Y=0
+  start "$T/p.md" || return 1
+  local x y n
+  # 셀 글자는 창 x 38부터. 코드 글자 여러 자리를 차례로 누른다 (누를 때마다 표가 원문이 되므로 문서 끝으로 나갔다 온다).
+  for x in 50 64 78 92 106 120 134 150; do
+    y=$(line_y 0)
+    [[ -n "$y" ]] || { echo "  격자 위치 로그 없음"; return 1; }
+    click_at "$x" $(( WIN_Y0 + y + 13 ))
+    alive || { wait "$PID"; echo "  x=$x 누른 뒤 죽음 (rc=$?)"; return 1; }
+    n=$(grep -a '블록 클릭 → 0:' "$T/log" | tail -1 | sed 's/.*0://')
+    python3 -c "import sys;l=open(sys.argv[1],'rb').read().split(b'\n')[0];n=int(sys.argv[2]);l[:n].decode();l[n:].decode()" "$T/orig.md" "$n" \
+      || { echo "  x=$x → 0:$n 글자 경계 아님"; return 1; }
+    key ctrl+End
+    sleep 0.2
+  done
+  # '나' 바로 뒤 글자('다')를 누르고 친다: '다' 앞에 들어가야 한다.
+  grep -a '블록 클릭 → 0:' "$T/log" | sed 's/.*0://' | sort -un | tr '\n' ' ' >"$T/hits"
+  grep -qw 13 "$T/hits" && { echo "  한글 가운데(0:13)로 감: $(cat "$T/hits")"; return 1; }
+  y=$(line_y 0)
+  click_at 78 $(( WIN_Y0 + y + 13 ))
+  n=$(grep -a '블록 클릭 → 0:' "$T/log" | tail -1 | sed 's/.*0://')
+  typ 'Z'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_quiet && expect_no_midchar || return 1
+  python3 - "$T/orig.md" "$T/p.md" "$n" <<'PY' || return 1
+import sys
+o, f, n = open(sys.argv[1], 'rb').read(), open(sys.argv[2], 'rb').read(), int(sys.argv[3])
+want = o[:n] + b'Z' + o[n:]
+if f != want:
+    print("  내용 다름:", f, "기대", want); sys.exit(1)
+f.decode()
+PY
+}
+
+t_lone_cr_enter() {   # 결함: 단독 `\r` 뒤에 Enter로 `\n`이 들어오면 문자열은 `\r\n`이어도 GTK는 두 줄 — 줄 번호가 어긋나 abort (INT-6, NFR-8)
+  new_case lone_cr_enter
+  printf '가\r가나다라마바사아자차\na**b** c\n끝' >"$T/p.md"
+  export LMP_LOG_TAGS=1
+  start "$T/p.md" || return 1
+  key ctrl+Home Down Home
+  typ 'XY'
+  key Left Left Return
+  typ 'Z'
+  sleep 0.3
+  alive || { wait "$PID"; echo "  Enter 뒤 죽음 (rc=$?)"; return 1; }
+  # 넷째 버퍼 줄 `a**b** c`의 `**`는 렌더링되어 숨어 있어야 한다 (줄 번호가 버퍼와 같음).
+  local t; t=$(tags_at 3:1)
+  [[ "$t" == *lmp-Hidden* ]] || { echo "  3:1 태그: $t"; return 1; }
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_quiet && expect_no_midchar || return 1
+  expect_bytes "$T/p.md" '가\r\nZXY가나다라마바사아자차\na**b** c\n끝'
+}
+
+t_lone_cr_delete() {   # 단독 `\r`과 `\n` 사이 글자를 지워 `\r\n`이 붙어도 GTK 줄 그대로 따라간다 (원문 바이트 그대로)
+  new_case lone_cr_delete
+  printf '가\rX\n나다**굵게** 라\n끝' >"$T/p.md"
+  export LMP_LOG_TAGS=1
+  start "$T/p.md" || return 1
+  key ctrl+Home Down Home Delete
+  sleep 0.2
+  key Down Down End
+  typ '한'
+  sleep 0.3
+  alive || { wait "$PID"; echo "  죽음 (rc=$?)"; return 1; }
+  local t; t=$(tags_at 2:6)
+  [[ "$t" == *lmp-Hidden* ]] || { echo "  2:6 태그: $t"; return 1; }
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_quiet && expect_no_midchar || return 1
+  expect_bytes "$T/p.md" '가\r\n나다**굵게** 라\n끝한'
+}
+
+t_panic_save() {   # NFR-8, INT-3: 패닉 → 원본 저장 + 기록 + 종료 코드 0 (시험용 장치 LMP_TEST_PANIC + F12)
+  new_case panic_save
+  printf 'p\n' >"$T/p.md"
+  EXTRA_ENV="LMP_TEST_PANIC=1" start "$T/p.md" || return 1
+  typ '한글abc'
+  key F12
+  wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'p\n한글abc' || return 1
+  grep -q '"trigger":"panic"' "$(hist_latest)" || { echo "  기록 trigger: $(head -1 "$(hist_latest)")"; return 1; }
+  [[ "$(hist_body "$(hist_latest)")" = $'p\n한글abc' ]] || { echo "  기록 본문 다름"; return 1; }
+  grep -aq '패닉 뒤 종료 (종료 코드 0)' "$T/log" || { echo "  로그 없음"; return 1; }
+}
+
+t_panic_save_failed() {   # 패닉 + 원본 저장 실패 → 기록에 남기고 종료 코드 2 (INT-3 ②와 같은 취급)
+  new_case panic_save_failed
+  printf 'ro\n' >"$T/p.md"
+  local as=""
+  if [[ "$(id -u)" = 0 ]]; then
+    chmod 644 "$T/p.md"
+    as="setpriv --reuid=65534 --regid=65534 --clear-groups"
+  else
+    chmod 444 "$T/p.md"
+  fi
+  EXTRA_ENV="LMP_TEST_PANIC=1" AS_USER="$as" start "$T/p.md" || return 1
+  typ 'more'
+  key F12
+  wait_exit
+  expect_rc 2 && expect_quiet && expect_bytes "$T/p.md" 'ro\n' || return 1
+  grep -q '"closed_by":"save_failed"' "$(hist_latest)" || { echo "  실패 기록 없음"; return 1; }
+  [[ "$(hist_body "$(hist_latest)")" = $'ro\nmore' ]] || { echo "  기록 본문 다름"; return 1; }
+}
+
+t_panic_key_off() {   # 시험용 장치는 환경 변수가 없으면 아무 일도 하지 않는다
+  new_case panic_key_off
+  printf 'q' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key F12
+  typ 'r'
+  alive || { echo "  F12에 죽음"; return 1; }
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'qr' || return 1
+  ! grep -aq '패닉' "$T/log" || { echo "  패닉 로그"; return 1; }
+}
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
@@ -1609,7 +1742,8 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   fence_deferred raw_task_marker settings_single settings_button_once
   hist_open_close hist_insert hist_insert_button hist_replace_undo hist_insert_undo hist_replace_saved
   hist_escape_noop hist_save_close_in_panel hist_discard_in_panel hist_window_close_in_panel hist_pin
-  hist_search hist_search_korean hist_empty hist_disabled hist_retry_marks_saved hist_images_meta hist_nav_alt renderer_default)
+  hist_search hist_search_korean hist_empty hist_disabled hist_retry_marks_saved hist_images_meta hist_nav_alt renderer_default
+  table_code_pipe lone_cr_enter lone_cr_delete panic_save panic_save_failed panic_key_off)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")

@@ -116,6 +116,73 @@ impl Table {
     }
 }
 
+/// 인라인 코드 원문 내용 `raw`(백틱 안)과 파서가 준 글자 `disp`의 대응 조각.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodePiece {
+    /// `disp` 안 범위.
+    pub disp: Range<usize>,
+    /// `raw` 안 시작.
+    pub src: usize,
+    /// 원문 바이트가 글자와 1:1인가 (`\|` → `|`은 아니다).
+    pub exact: bool,
+}
+
+/// 표 안 인라인 코드의 원문 ↔ 표시 대응 (MD-R6, TBL-1). GFM은 표 안 코드에서 `\|`를 `|`로 바꾸고,
+/// CommonMark는 양쪽이 공백이면 앞뒤 공백 하나씩을 뗀다. 둘 다 반영해 바이트 단위로 맞춰 보고,
+/// 맞지 않으면 `None` (호출하는 쪽이 정확하지 않은 조각 하나로 둔다). 조각 경계는 모두 ASCII 자리라
+/// 글자 경계다.
+pub fn code_pieces(raw: &str, disp: &str) -> Option<Vec<CodePiece>> {
+    let strip = raw.len() >= 2
+        && raw.starts_with(' ')
+        && raw.ends_with(' ')
+        && !raw.bytes().all(|c| c == b' ');
+    let leads: &[usize] = if strip { &[1, 0] } else { &[0] };
+    'lead: for &lead in leads {
+        let (rb, db) = (raw.as_bytes(), disp.as_bytes());
+        let mut out = Vec::new();
+        let (mut i, mut j) = (lead, 0);
+        let mut run = (0, lead); // (disp 시작, raw 시작)
+        while j < db.len() {
+            if rb.get(i) == Some(&db[j]) {
+                i += 1;
+                j += 1;
+            } else if db[j] == b'|' && rb.get(i) == Some(&b'\\') && rb.get(i + 1) == Some(&b'|') {
+                if j > run.0 {
+                    out.push(CodePiece {
+                        disp: run.0..j,
+                        src: run.1,
+                        exact: true,
+                    });
+                }
+                // 보이는 `|` 하나 = 원문 `\|` 두 바이트: 클릭하면 `\` 앞으로.
+                out.push(CodePiece {
+                    disp: j..j + 1,
+                    src: i,
+                    exact: false,
+                });
+                i += 2;
+                j += 1;
+                run = (j, i);
+            } else {
+                continue 'lead;
+            }
+        }
+        if j > run.0 {
+            out.push(CodePiece {
+                disp: run.0..j,
+                src: run.1,
+                exact: true,
+            });
+        }
+        // 남은 원문은 뗀 공백뿐이어야 한다.
+        if i + lead != raw.len() {
+            continue;
+        }
+        return Some(out);
+    }
+    None
+}
+
 /// pulldown-cmark 이벤트를 받아 [`Table`]을 만든다. `Start(Table)` 다음부터 `End(Table)` 전까지 넣는다.
 pub struct TableBuilder {
     aligns: Vec<Align>,
@@ -230,12 +297,17 @@ impl TableBuilder {
                 let a = r.start + n;
                 let b = r.end.saturating_sub(n).max(a);
                 let st = self.style() | run_style::CODE;
-                // 코드 내용 앞뒤 공백 하나를 파서가 떼면 1:1이 아니다.
-                if b - a == t.len() {
-                    self.push_text(t, a..b, true, st);
-                } else {
-                    let off = src[a..b].find(&**t).map(|k| a + k).unwrap_or(a);
-                    self.push_text(t, off..off + t.len(), true, st);
+                // 파서가 앞뒤 공백 하나를 떼거나 표 안 `\|`를 `|`로 바꾸면 1:1이 아니다: 조각으로 나눠 맞춘다.
+                // 맞추지 못하면 1:1이 아닌 조각 하나(클릭하면 코드 시작으로).
+                match src.get(a..b).and_then(|raw| code_pieces(raw, t)) {
+                    Some(pieces) => {
+                        for p in pieces {
+                            let (s0, exact) = (a + p.src, p.exact);
+                            let len = if exact { p.disp.len() } else { 0 };
+                            self.push_text(&t[p.disp], s0..s0 + len, exact, st);
+                        }
+                    }
+                    None => self.push_text(t, a..a, false, st),
                 }
             }
             Event::SoftBreak | Event::HardBreak => {
@@ -492,6 +564,81 @@ mod tests {
         let r = &tb.rows[2];
         assert_eq!(r.cells[1].src, r.len..r.len);
         assert_eq!(r.cells[1].source_at(0), r.len);
+    }
+
+    /// 보이는 모든 글자 자리의 원문 위치가 그 줄의 글자 경계인지.
+    fn assert_sources_on_boundaries(t: &str) {
+        let tb = table_of(t);
+        let lines: Vec<&str> = t.split('\n').collect();
+        for row in &tb.rows {
+            let lt = lines[row.line];
+            for c in &row.cells {
+                let mut ds: Vec<usize> = c.text.char_indices().map(|(i, _)| i).collect();
+                ds.push(c.text.len());
+                for d in ds {
+                    let s = c.source_at(d).min(row.len) as usize;
+                    assert!(
+                        s <= lt.len() && lt.is_char_boundary(s),
+                        "{t:?}: 셀 {:?} 글자 {d} → {s}",
+                        c.text
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn code_with_escaped_pipe() {
+        // 결함: 표 안 코드의 `\|`는 `|` 하나로 보여 1바이트 짧다. '나' 뒤 글자가 한글 가운데를 가리켜 GTK가 죽었다.
+        let t = "| `가\\|나다라마바사` | b |\n|---|---|\n| 1 | 2 |\n";
+        let tb = table_of(t);
+        let line0 = t.lines().next().unwrap();
+        let c = &tb.rows[0].cells[0];
+        assert_eq!(c.text, "가|나다라마바사");
+        for (disp, want) in [(0, "가"), (3, "\\"), (4, "나"), (7, "다"), (19, "사")] {
+            let s = c.source_at(disp) as usize;
+            assert!(
+                line0[s..].starts_with(want),
+                "{disp} → {s} {:?}",
+                &line0[s..]
+            );
+        }
+        assert_eq!(&line0[c.source_at(c.text.len()) as usize..], "` | b |");
+        // 앞뒤 공백을 떼는 코드, 여러 개, 끝에 붙은 `\|`.
+        assert_eq!(
+            code_pieces(" 가\\|나 ", "가|나"),
+            Some(vec![
+                CodePiece {
+                    disp: 0..3,
+                    src: 1,
+                    exact: true
+                },
+                CodePiece {
+                    disp: 3..4,
+                    src: 4,
+                    exact: false
+                },
+                CodePiece {
+                    disp: 4..7,
+                    src: 6,
+                    exact: true
+                },
+            ])
+        );
+        assert_eq!(code_pieces("a\\|", "a|").map(|p| p.len()), Some(2));
+        assert_eq!(code_pieces("가나", "가나").map(|p| p.len()), Some(1));
+        assert_eq!(code_pieces("  ", "  ").map(|p| p.len()), Some(1));
+        // 맞지 않으면 None (정확하지 않은 조각 하나로 둔다).
+        assert_eq!(code_pieces("가나", "다"), None);
+        for t in [
+            "| `가\\|나다라마바사` | b |\n|---|---|\n| 1 | 2 |\n",
+            "| a | b |\n|---|---|\n| `가\\|나다` | x |\n",
+            "| `가\\|나다라` |\n|---|\n| `마\\|바사` |\n",
+            "| ` 가\\|\\|나 ` | `한\\|` |\n|---|---|\n",
+            "| ``가\\|`나`` | `\\|\\|` |\n|---|---|\n",
+        ] {
+            assert_sources_on_boundaries(t);
+        }
     }
 
     #[test]
