@@ -17,6 +17,7 @@ use std::ops::Range;
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 
 use crate::markdown::{FileMode, parser_options};
+use crate::table::{Table, TableBuilder};
 
 /// 버퍼 줄 하나. `start..end`가 내용, `end..next`가 줄 끝 문자(없을 수 있음).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,8 +93,12 @@ pub enum Style {
     Quote(u8),
     /// 보조 색 (체크된 항목).
     Muted,
-    /// 표 줄 (줄 전체, 고정폭). 격자 렌더링(TBL-1)은 다음 단계.
+    /// 원문 상태 표 줄 (줄 전체, 고정폭, TBL-2). 커서 밖 표는 격자로 그린다 ([`Deco::Block`]).
     Table,
+    /// 블록 대체(표 격자 등)로 접는 줄: 줄 간격 0 (글자는 [`Style::Hidden`]).
+    Collapse,
+    /// 원문 줄의 할 일 표지 `- [ ]` (고정폭: 비례 글꼴에서 기호 사이가 좁아 보이는 것을 막는다).
+    RawMarker,
     /// git 메시지 주석 줄 (INT-11).
     Comment,
 }
@@ -111,6 +116,10 @@ pub enum Deco {
     Rule,
     /// 코드 블록 배경.
     CodeBg,
+    /// 블록 대체 (docs/DEV.md 9절): 이 줄(단위의 첫 줄, 받침 줄) 위에 단위 `unit`을 다른 표시물로 그린다.
+    /// 단위의 줄은 모두 숨기고 접는다. 자리(높이)는 GTK 계층이 표시물 크기를 재서 잡는다.
+    /// `key`는 내용이 바뀌면 바뀌는 값 (같은 줄이라도 다시 재게 한다).
+    Block { unit: u32, key: u64 },
 }
 
 /// 줄 시작 기준 바이트 구간 + 스타일. `end`는 줄 끝 문자까지 덮을 수 있다 (줄 단위 스타일).
@@ -153,6 +162,8 @@ enum Mark {
     Bullet,
     Number,
     TaskBox(bool),
+    /// 할 일 항목의 `- ` (원문에서 고정폭, 렌더링에서 숨김).
+    TaskLead,
     TaskDone,
     Rule,
     Indent,
@@ -164,6 +175,8 @@ enum Mark {
 pub struct Unit {
     pub lines: Range<usize>,
     pub kind: UnitKind,
+    /// 블록 대체 내용: `UnitKind::Table`이면 [`Analysis::table`]의 번호.
+    pub block: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,6 +201,7 @@ pub struct Analysis {
     pub lines: Vec<Line>,
     info: Vec<LineInfo>,
     pub units: Vec<Unit>,
+    tables: Vec<Table>,
 }
 
 enum FrameKind {
@@ -215,6 +229,7 @@ struct Builder<'a> {
     lines: Vec<Line>,
     info: Vec<LineInfo>,
     units: Vec<Unit>,
+    tables: Vec<Table>,
 }
 
 impl Builder<'_> {
@@ -260,12 +275,17 @@ impl Builder<'_> {
         }
     }
 
-    fn add_unit(&mut self, lines: Range<usize>, kind: UnitKind) {
+    fn add_unit(&mut self, lines: Range<usize>, kind: UnitKind) -> usize {
         let id = self.units.len() as u32;
         for li in lines.clone() {
             self.info[li].unit = Some(id);
         }
-        self.units.push(Unit { lines, kind });
+        self.units.push(Unit {
+            lines,
+            kind,
+            block: None,
+        });
+        id as usize
     }
 
     /// `r`에서 자식 구간을 뺀 나머지를 기호로.
@@ -295,6 +315,7 @@ pub fn analyze(text: &str, mode: FileMode) -> Analysis {
         info: vec![LineInfo::default(); lines.len()],
         lines,
         units: Vec::new(),
+        tables: Vec::new(),
     };
 
     // INT-11: git 메시지의 `#` 줄은 주석. 같은 길이의 공백으로 바꾼 사본을 파싱해 위치를 유지한다.
@@ -316,6 +337,7 @@ pub fn analyze(text: &str, mode: FileMode) -> Analysis {
 
     let mut stack: Vec<Frame> = Vec::new();
     let mut quotes: Vec<Range<usize>> = Vec::new();
+    let mut table: Option<TableBuilder> = None;
     // 이미지 설명·표 안에서는 인라인 표시를 하지 않는다 (MD-12·TBL은 다음 단계).
     let suppressed = |stack: &[Frame]| {
         stack
@@ -324,6 +346,14 @@ pub fn analyze(text: &str, mode: FileMode) -> Analysis {
     };
 
     for (ev, r) in Parser::new_ext(src, parser_options()).into_offset_iter() {
+        if let Some(tb) = table.as_mut() {
+            let lines = &b.lines;
+            let line_of = |off: usize| {
+                let i = lines.partition_point(|l| l.start <= off).saturating_sub(1);
+                (i, lines[i].start, lines[i].end)
+            };
+            tb.feed(&ev, &r, src, &line_of);
+        }
         match ev {
             Event::Start(tag) => {
                 if let Some(p) = stack.last_mut() {
@@ -335,7 +365,10 @@ pub fn analyze(text: &str, mode: FileMode) -> Analysis {
                     Tag::Strikethrough => FrameKind::Inline(Mark::Strike),
                     Tag::Link { .. } => FrameKind::Inline(Mark::Link),
                     Tag::Image { .. } => FrameKind::Image,
-                    Tag::Table(_) => FrameKind::Table,
+                    Tag::Table(ref aligns) => {
+                        table = Some(TableBuilder::new(aligns));
+                        FrameKind::Table
+                    }
                     Tag::Heading { level, .. } => FrameKind::Heading { level: level as u8 },
                     Tag::Item => FrameKind::Item {
                         task: None,
@@ -424,7 +457,7 @@ pub fn analyze(text: &str, mode: FileMode) -> Analysis {
                         }
                         match task {
                             Some((m, checked)) => {
-                                b.mark(r.start..m.start, Mark::Syntax);
+                                b.mark(r.start..m.start, Mark::TaskLead);
                                 b.mark(m.clone(), Mark::TaskBox(checked));
                                 if checked {
                                     b.mark(m.end..item_end, Mark::TaskDone);
@@ -451,7 +484,34 @@ pub fn analyze(text: &str, mode: FileMode) -> Analysis {
                     (FrameKind::Table, _) => {
                         let lines = b.lines_of(&f.range);
                         b.set_block(lines.clone(), LineBlock::Table);
-                        b.add_unit(lines, UnitKind::Table);
+                        // 원문 상태에서 파이프와 구분 줄은 기호 색 (시안 TableEdit).
+                        for li in lines.clone() {
+                            let l = b.lines[li];
+                            let lt = &src[l.start..l.end];
+                            if li == lines.start + 1 {
+                                b.mark(l.start..l.end, Mark::Syntax);
+                                continue;
+                            }
+                            let segs = crate::table::row_segments(lt);
+                            let mut pos = 0;
+                            for s in segs.iter().chain(std::iter::once(&(lt.len()..lt.len()))) {
+                                if s.start > pos {
+                                    let gap = &lt[pos..s.start];
+                                    if let Some(k) = gap.find('|') {
+                                        b.mark(
+                                            l.start + pos + k..l.start + pos + k + 1,
+                                            Mark::Syntax,
+                                        );
+                                    }
+                                }
+                                pos = s.end;
+                            }
+                        }
+                        let id = b.add_unit(lines, UnitKind::Table);
+                        if let Some(tb) = table.take() {
+                            b.units[id].block = Some(b.tables.len() as u32);
+                            b.tables.push(tb.finish(&src[f.range.clone()]));
+                        }
                     }
                     (_, TagEnd::BlockQuote(_)) => quotes.push(f.range),
                     _ => {}
@@ -545,6 +605,7 @@ pub fn analyze(text: &str, mode: FileMode) -> Analysis {
         lines: b.lines,
         info: b.info,
         units: b.units,
+        tables: b.tables,
     }
 }
 
@@ -559,6 +620,21 @@ impl Analysis {
             .get(line)
             .and_then(|i| i.unit)
             .map(|u| &self.units[u as usize])
+    }
+
+    /// 블록 대체 단위의 표 모델 (`Unit::block`).
+    pub fn table(&self, unit: &Unit) -> Option<&Table> {
+        self.tables.get(unit.block? as usize)
+    }
+
+    pub fn unit(&self, id: u32) -> Option<&Unit> {
+        self.units.get(id as usize)
+    }
+
+    /// 이 줄이 커서 밖에서 다른 표시물로 바뀌는 단위(표 등)에 속하면 그 단위 번호.
+    pub fn block_unit_of(&self, line: usize) -> Option<u32> {
+        let id = self.info.get(line)?.unit?;
+        self.units[id as usize].block.map(|_| id)
     }
 
     /// 원문으로 보일 줄 범위 (MD-R2): 커서·선택이 걸친 줄 `first..=last`에,
@@ -622,7 +698,24 @@ impl Analysis {
                 span(&mut out, 0, all, Style::CodeFence);
                 out.decos.push(Deco::CodeBg);
             }
-            Some(LineBlock::Table) => span(&mut out, 0, all, Style::Table),
+            Some(LineBlock::Table) if raw => span(&mut out, 0, all, Style::Table),
+            Some(LineBlock::Table) => {
+                // 블록 대체 (TBL-1): 줄을 숨기고 접는다. 받침 줄(첫 줄)에 격자를 그린다.
+                span(&mut out, 0, all, Style::Hidden);
+                span(&mut out, 0, all, Style::Collapse);
+                if let Some(uid) = info.unit {
+                    let u = &self.units[uid as usize];
+                    if u.lines.start == line
+                        && let Some(t) = self.table(u)
+                    {
+                        out.decos.push(Deco::Block {
+                            unit: uid,
+                            key: t.key,
+                        });
+                    }
+                }
+                return out;
+            }
             None => {}
         }
 
@@ -646,7 +739,15 @@ impl Analysis {
                     span(&mut out, s, e, Style::BulletSlot);
                     out.decos.push(Deco::Bullet { at: s });
                 }
-                Mark::TaskBox(_) if raw => span(&mut out, s, e, Style::Syntax),
+                Mark::TaskBox(_) if raw => {
+                    span(&mut out, s, e, Style::Syntax);
+                    span(&mut out, s, e, Style::RawMarker);
+                }
+                Mark::TaskLead if raw => {
+                    span(&mut out, s, e, Style::Syntax);
+                    span(&mut out, s, e, Style::RawMarker);
+                }
+                Mark::TaskLead => span(&mut out, s, e, Style::Hidden),
                 Mark::TaskBox(checked) => {
                     span(&mut out, s, e, Style::Conceal);
                     span(&mut out, s, e, Style::TaskBox);
@@ -693,6 +794,25 @@ pub fn bench_doc(lines: usize) -> String {
     let mut s = String::with_capacity(lines * 60);
     for i in 0..lines {
         s.push_str(&pat[i % pat.len()].replace("{}", &i.to_string()));
+    }
+    s
+}
+
+/// 성능 측정용 문서: [`bench_doc`]의 줄 사이에 표 `tables`개를 고르게 넣는다 (표마다 머리글 + 4행 × 3열, 한글 포함).
+pub fn bench_doc_tables(lines: usize, tables: usize) -> String {
+    let body = bench_doc(lines);
+    let every = (lines / tables.max(1)).max(1);
+    let mut s = String::with_capacity(body.len() + tables * 200);
+    let mut n = 0;
+    for (i, l) in body.split_inclusive('\n').enumerate() {
+        s.push_str(l);
+        // 코드 블록 안에 넣지 않도록 펜스 닫는 줄(10줄마다 마지막 줄) 다음에만 넣는다.
+        if n < tables && i + 1 >= every * (n + 1) && i % 10 == 9 {
+            s.push_str(&format!(
+                "\n| 환경 {n} | 결과 | 비고 |\n|:---|:-:|--:|\n| Chrome 131 | **재현됨** | 로그인 직후 |\n| Firefox 133 | 정상 | `auth` 확인 |\n| Safari 18 | ~~재현~~ 정상 | 한글이 섞인 셀 |\n| Edge | 재현됨 | [링크](http://x) |\n\n"
+            ));
+            n += 1;
+        }
     }
     s
 }
@@ -955,17 +1075,70 @@ mod tests {
     }
 
     #[test]
-    fn images_and_tables_untouched() {
-        // 이미지(MD-12)·표 격자(TBL-1)는 다음 단계: 지금은 원문 그대로 (표는 고정폭).
+    fn images_untouched() {
+        // 이미지(MD-12)는 다음 단계: 지금은 원문 그대로.
         let p = pieces("![**설명**](a.png)", false);
         assert!(p[0].iter().all(|(s, _)| *s != Style::Hidden));
-        let t = "| a | **b** |\n|---|---|\n| 1 | 2 |\n";
+    }
+
+    #[test]
+    fn table_block_replacement() {
+        // TBL-1: 커서 밖 표는 줄을 숨기고 접은 뒤 첫 줄에 격자(Deco::Block)를 그린다.
+        let t = "앞\n| a | **b** |\n|---|:-:|\n| 1 | 2 |\n\n뒤";
         let a = analyze(t, FileMode::Markdown);
-        let p = pieces(t, false);
-        assert!(has(&p[0], Style::Table, "| a | **b** |\n"));
-        assert!(p[0].iter().all(|(s, _)| *s != Style::Hidden));
-        assert_eq!(a.raw_lines(1, 1), 0..3);
-        assert_eq!(a.unit_of(0).map(|u| u.kind), Some(UnitKind::Table));
+        assert_eq!(a.unit_of(1).map(|u| u.kind), Some(UnitKind::Table));
+        assert_eq!(a.block_unit_of(2), a.block_unit_of(1));
+        assert_eq!(a.block_unit_of(0), None);
+        let u = a.unit_of(1).unwrap();
+        assert_eq!(u.lines, 1..4);
+        let tb = a.table(u).unwrap();
+        assert_eq!(tb.rows.len(), 2);
+        for line in 1..4 {
+            let r = a.resolve(line, false);
+            let l = a.lines[line];
+            assert!(r.spans.contains(&Span {
+                start: 0,
+                end: (l.next - l.start) as u32,
+                style: Style::Hidden
+            }));
+            assert!(r.spans.iter().any(|s| s.style == Style::Collapse));
+            assert_eq!(
+                r.decos.iter().any(|d| matches!(d, Deco::Block { .. })),
+                line == 1,
+                "줄 {line}"
+            );
+        }
+        // TBL-2: 커서가 표 안이면 표 전체가 원문 (고정폭, 파이프·구분 줄은 기호 색).
+        assert_eq!(a.raw_lines(3, 3), 1..4);
+        let p = pieces(t, true);
+        assert!(has(&p[1], Style::Table, "| a | **b** |\n"));
+        assert!(has(&p[1], Style::Syntax, "|"));
+        assert!(has(&p[2], Style::Syntax, "|---|:-:|"));
+        assert!(
+            p[1].iter()
+                .all(|(s, _)| *s != Style::Hidden && *s != Style::Strong)
+        );
+        assert!(a.resolve(1, true).decos.is_empty());
+        // 내용이 바뀌면 열쇠가 바뀐다 (다시 잰다).
+        let k = |t: &str| {
+            let a = analyze(t, FileMode::Markdown);
+            match a.resolve(0, false).decos[0] {
+                Deco::Block { key, .. } => key,
+                _ => unreachable!(),
+            }
+        };
+        assert_ne!(k("| a |\n|---|\n"), k("| b |\n|---|\n"));
+        assert_eq!(k("| a |\n|---|\n"), k("| a |\n|---|\n"));
+    }
+
+    #[test]
+    fn raw_task_marker_monospace() {
+        // 결함 B4: 원문 줄의 `- [ ]`는 고정폭으로 (바이트는 그대로).
+        let p = pieces("- [ ] 할 일", true);
+        assert!(has(&p[0], Style::RawMarker, "- "));
+        assert!(has(&p[0], Style::RawMarker, "[ ]"));
+        let p = pieces("- [ ] 할 일", false);
+        assert!(p[0].iter().all(|(s, _)| *s != Style::RawMarker));
     }
 
     #[test]
@@ -1043,6 +1216,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn bench_doc_with_tables() {
+        let d = bench_doc_tables(2000, 50);
+        let a = analyze(&d, FileMode::Markdown);
+        assert_eq!(
+            a.units.iter().filter(|u| u.kind == UnitKind::Table).count(),
+            50
+        );
     }
 
     /// 성능 참고치: `cargo test --release -- --ignored --nocapture preview::tests::bench`

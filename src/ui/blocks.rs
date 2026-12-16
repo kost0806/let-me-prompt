@@ -1,0 +1,566 @@
+//! 블록 대체 표시물 (docs/DEV.md 9절 "블록을 다른 표시물로 바꾸기").
+//!
+//! 커서 밖 여러 줄 단위(표, 다음 단계의 이미지 줄)는 원문 줄을 숨기고 접은 뒤, 단위 첫 줄(받침 줄)에
+//! "필요한 높이"만큼 자리를 잡고 그 자리에 [`BlockView`]를 직접 그린다. 버퍼는 건드리지 않는다
+//! (INT-5: 저장 바이트·실행 취소·검색에 영향 없음).
+//!
+//! 블록 종류마다 할 일은 셋이다 — **크기 계산**([`BlockView::height`]), **그리기**([`BlockView::draw`]),
+//! **클릭 → 원문 위치**([`BlockView::hit`]). 커서 줄 위치 고정(MD-R3)을 위해 단위 안 줄의 화면 위치
+//! ([`BlockView::line_y`])도 알려 준다. 만드는 곳은 [`BlockCache::get`] 하나다 (종류별로 분기).
+//!
+//! 이 모듈은 위젯을 모른다: Pango 컨텍스트와 글꼴만 받는다 (단위 테스트는 pangocairo 컨텍스트로).
+
+use std::cell::Cell as StdCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gtk::pango;
+use gtk::prelude::*;
+use gtk::{gdk, graphene};
+
+use crate::preview::{Analysis, Unit, UnitKind};
+use crate::table::{Align, Cell, Grid, Metrics, Table, fit_columns, run_style};
+
+/// 블록 그리기 색 (테마에 따라 바뀜).
+#[derive(Clone)]
+pub struct BlockColors {
+    pub text: gdk::RGBA,
+    pub border: gdk::RGBA,
+    pub head_bg: gdk::RGBA,
+}
+
+/// 블록 대체 표시물 하나. 좌표는 블록 왼쪽 위 기준 px.
+pub trait BlockView {
+    /// 받침 줄 위에 잡을 높이 (위·아래 여백 포함).
+    fn height(&self) -> i32;
+    /// 그리기. `(x, y)`는 블록 왼쪽 위 (버퍼 좌표).
+    fn draw(&self, snap: &gtk::Snapshot, x: f32, y: f32, c: &BlockColors);
+    /// 블록 안 좌표 → 원문 위치 `(단위 첫 줄부터 센 줄, 줄 안 바이트)` (MD-R6).
+    fn hit(&self, x: f64, y: f64) -> (usize, u32);
+    /// 단위 안 줄(단위 첫 줄부터 센 번호)이 블록 안에서 보이는 y. 커서 줄 위치 고정에 쓴다.
+    fn line_y(&self, rel_line: usize) -> Option<i32>;
+}
+
+/// 글꼴 바탕: 편집 영역의 Pango 컨텍스트 글꼴(CSS 본문 글꼴·크기)과 고정폭 글꼴 이름.
+pub struct FontBase {
+    pub body: pango::FontDescription,
+    pub mono_family: String,
+    /// 본문 글자 크기 px (설정). 여백을 같은 비율로 키운다.
+    pub size_px: f64,
+}
+
+/// 표 글자 크기 비율 (§4.7: 본문 14px에 표 13px), 셀 안 코드 비율 (12.5px).
+pub const TABLE_SCALE: f64 = 13.0 / 14.0;
+const CELL_CODE_SCALE: f64 = 12.5 / 13.0;
+/// 셀 최소 너비 상한 (em). 이보다 긴 단어는 글자 단위로 줄바꿈한다.
+const MIN_COL_EM: f64 = 6.0;
+
+fn scaled(desc: &pango::FontDescription, k: f64) -> pango::FontDescription {
+    let mut d = desc.clone();
+    let size = (d.size() as f64 * k).round() as i32;
+    if d.is_size_absolute() {
+        d.set_absolute_size(size as f64);
+    } else {
+        d.set_size(size);
+    }
+    d
+}
+
+fn px(v: i32) -> f64 {
+    v as f64 / pango::SCALE as f64
+}
+
+// ---- 표 (TBL-1) -----------------------------------------------------------
+
+struct CellView {
+    layout: pango::Layout,
+    cell: Cell,
+    /// 취소선 범위 (셀 글자 바이트). Pango 1.52.1 버그 우회로 직접 그린다 (docs/DEV.md 9절).
+    strikes: Vec<std::ops::Range<usize>>,
+}
+
+/// 표 격자. 만들 때 셀마다 Pango 레이아웃을 만들어 **실제 글자 너비**를 잰다 (한글이 섞여도 정확).
+pub struct TableBlock {
+    grid: Grid,
+    rows: Vec<Vec<CellView>>,
+    /// 행마다 (단위 첫 줄부터 센 줄, 줄 길이).
+    row_lines: Vec<(usize, u32)>,
+    margin_top: f64,
+    margin_bottom: f64,
+    /// 줄바꿈 없이 그렸을 때의 전체 너비 (창이 이보다 넓으면 너비가 바뀌어도 다시 잴 필요 없음).
+    natural_width: f64,
+    strike_y: f64,
+    strike_h: f64,
+}
+
+impl TableBlock {
+    /// `avail`: 표에 쓸 수 있는 너비 px (`None`이면 제한 없음: 창 크기를 아직 모를 때).
+    pub fn build(
+        table: &Table,
+        first_line: usize,
+        ctx: &pango::Context,
+        base: &FontBase,
+        accent: &gdk::RGBA,
+        avail: Option<f64>,
+    ) -> Self {
+        let k = base.size_px / 14.0;
+        let m = Metrics {
+            pad_x: (12.0 * k).round(),
+            pad_y: (3.0 * k).round(),
+            border: 1.0,
+        };
+        let desc = scaled(&base.body, TABLE_SCALE);
+        let mut bold = desc.clone();
+        bold.set_weight(pango::Weight::Bold);
+        let cols = table.columns().max(1);
+
+        let mut rows: Vec<Vec<CellView>> = Vec::with_capacity(table.rows.len());
+        let mut natural = vec![0.0f64; cols];
+        let mut minimum = vec![0.0f64; cols];
+        let min_cap = MIN_COL_EM * base.size_px * TABLE_SCALE;
+        for (ri, row) in table.rows.iter().enumerate() {
+            let mut views = Vec::with_capacity(cols);
+            for ci in 0..cols {
+                let cell = row.cells.get(ci).cloned().unwrap_or(Cell {
+                    text: String::new(),
+                    runs: Vec::new(),
+                    src: row.len..row.len,
+                });
+                let layout = pango::Layout::new(ctx);
+                layout.set_font_description(Some(if ri == 0 { &bold } else { &desc }));
+                layout.set_text(&cell.text);
+                layout.set_attributes(Some(&cell_attrs(&cell, &base.mono_family, accent)));
+                let (_, logical) = layout.extents();
+                natural[ci] = natural[ci].max(px(logical.width()));
+                if !cell.text.is_empty() {
+                    // 줄일 수 있는 한계: 단어 단위로 줄바꿈했을 때 가장 넓은 단어 (상한 MIN_COL_EM).
+                    let probe = layout.copy();
+                    probe.set_wrap(pango::WrapMode::Word);
+                    probe.set_width(1);
+                    let (_, l) = probe.extents();
+                    minimum[ci] = minimum[ci].max(px(l.width()).min(min_cap));
+                }
+                let strikes = cell
+                    .runs
+                    .iter()
+                    .filter(|r| r.style & run_style::STRIKE != 0)
+                    .map(|r| r.text.clone())
+                    .collect();
+                views.push(CellView {
+                    layout,
+                    cell,
+                    strikes,
+                });
+            }
+            rows.push(views);
+        }
+        for n in &mut natural {
+            *n = n.ceil();
+        }
+        let fixed = cols as f64 * (2.0 * m.pad_x + m.border) + m.border;
+        let natural_width = natural.iter().sum::<f64>() + fixed;
+        let col_w = match avail {
+            Some(a) if natural_width > a => fit_columns(&natural, &minimum, (a - fixed).max(0.0)),
+            _ => natural.clone(),
+        };
+        // 줄 높이 (빈 셀도 한 줄 높이).
+        let probe = pango::Layout::new(ctx);
+        probe.set_font_description(Some(&desc));
+        probe.set_text("가");
+        let line_h = px(probe.extents().1.height());
+        let mut row_h = Vec::with_capacity(rows.len());
+        for (ri, views) in rows.iter().enumerate() {
+            let mut h = line_h;
+            for (ci, v) in views.iter().enumerate() {
+                v.layout
+                    .set_width(((col_w[ci] + 1.0) * pango::SCALE as f64) as i32);
+                v.layout.set_wrap(pango::WrapMode::WordChar);
+                v.layout.set_alignment(match table.aligns.get(ci) {
+                    Some(Align::Center) => pango::Alignment::Center,
+                    Some(Align::Right) => pango::Alignment::Right,
+                    _ => pango::Alignment::Left,
+                });
+                h = h.max(px(v.layout.extents().1.height()));
+            }
+            let _ = ri;
+            row_h.push(h.ceil());
+        }
+        let metrics = ctx.metrics(Some(&desc), None);
+        let strike_y = px(metrics.ascent()) - px(metrics.strikethrough_position());
+        let strike_h = px(metrics.strikethrough_thickness()).max(1.0);
+        let row_lines = table
+            .rows
+            .iter()
+            .map(|r| (r.line.saturating_sub(first_line), r.len))
+            .collect();
+        Self {
+            grid: Grid::new(&col_w, &row_h, m),
+            rows,
+            row_lines,
+            margin_top: (6.0 * k).round(),
+            margin_bottom: (4.0 * k).round(),
+            natural_width,
+            strike_y,
+            strike_h,
+        }
+    }
+
+    /// 열 내용 너비 (테스트·로그용).
+    pub fn column_widths(&self) -> Vec<f64> {
+        let m = self.grid.metrics;
+        self.grid
+            .col_x
+            .windows(2)
+            .map(|w| w[1] - w[0] - m.border - 2.0 * m.pad_x)
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub fn width(&self) -> f64 {
+        self.grid.width()
+    }
+
+    #[cfg(test)]
+    pub fn row_heights(&self) -> Vec<f64> {
+        self.grid.row_y.windows(2).map(|w| w[1] - w[0]).collect()
+    }
+}
+
+/// 셀 글자 모양 → Pango 속성. 취소선은 넣지 않는다 (직접 그린다, [`CellView::strikes`]).
+fn cell_attrs(cell: &Cell, mono: &str, accent: &gdk::RGBA) -> pango::AttrList {
+    let attrs = pango::AttrList::new();
+    let c16 = |v: f32| (v.clamp(0.0, 1.0) * 65535.0) as u16;
+    for r in &cell.runs {
+        let (s, e) = (r.text.start as u32, r.text.end as u32);
+        let add = |mut a: pango::Attribute| {
+            a.set_start_index(s);
+            a.set_end_index(e);
+            attrs.insert(a);
+        };
+        if r.style & run_style::STRONG != 0 {
+            add(pango::AttrInt::new_weight(pango::Weight::Bold).into());
+        }
+        if r.style & run_style::EMPH != 0 {
+            add(pango::AttrInt::new_style(pango::Style::Italic).into());
+        }
+        if r.style & run_style::CODE != 0 {
+            add(pango::AttrString::new_family(mono).into());
+            add(pango::AttrFloat::new_scale(CELL_CODE_SCALE).into());
+        }
+        if r.style & run_style::LINK != 0 {
+            add(pango::AttrInt::new_underline(pango::Underline::Single).into());
+            add(pango::AttrColor::new_foreground(
+                c16(accent.red()),
+                c16(accent.green()),
+                c16(accent.blue()),
+            )
+            .into());
+        }
+    }
+    attrs
+}
+
+impl BlockView for TableBlock {
+    fn height(&self) -> i32 {
+        (self.margin_top + self.grid.height() + self.margin_bottom).ceil() as i32
+    }
+
+    fn draw(&self, snap: &gtk::Snapshot, x: f32, y: f32, c: &BlockColors) {
+        let g = &self.grid;
+        let (x0, y0) = (x as f64, y as f64 + self.margin_top);
+        let w = g.width() as f32;
+        let h = g.height() as f32;
+        let rect = |rx: f64, ry: f64, rw: f64, rh: f64| {
+            graphene::Rect::new((x0 + rx) as f32, (y0 + ry) as f32, rw as f32, rh as f32)
+        };
+        // 머리글 배경 (TBL-1 "머리글 행 강조").
+        if g.row_y.len() > 1 {
+            snap.append_color(&c.head_bg, &rect(0.0, 0.0, w as f64, g.row_y[1] + 1.0));
+        }
+        // 글자.
+        for (ri, views) in self.rows.iter().enumerate() {
+            for (ci, v) in views.iter().enumerate() {
+                // 열 정렬(TBL-1 `:---:`)은 Pango 레이아웃 정렬로 한다 (레이아웃 너비 = 열 너비).
+                let (cx, cy, _, _) = g.content(ri, ci);
+                snap.save();
+                snap.translate(&graphene::Point::new((x0 + cx) as f32, (y0 + cy) as f32));
+                snap.append_layout(&v.layout, &c.text);
+                for s in &v.strikes {
+                    for (lx, ly, lw) in strike_segments(&v.layout, s.clone()) {
+                        snap.append_color(
+                            &c.text,
+                            &graphene::Rect::new(
+                                lx as f32,
+                                (ly + self.strike_y).round() as f32,
+                                lw as f32,
+                                self.strike_h.round() as f32,
+                            ),
+                        );
+                    }
+                }
+                snap.restore();
+            }
+        }
+        // 테두리 (1px).
+        for cx in &g.col_x {
+            snap.append_color(&c.border, &rect(*cx, 0.0, 1.0, h as f64));
+        }
+        snap.append_color(&c.border, &rect(g.width() - 1.0, 0.0, 1.0, h as f64));
+        for ry in &g.row_y {
+            snap.append_color(&c.border, &rect(0.0, *ry, w as f64, 1.0));
+        }
+        snap.append_color(&c.border, &rect(0.0, g.height() - 1.0, w as f64, 1.0));
+    }
+
+    fn hit(&self, x: f64, y: f64) -> (usize, u32) {
+        let gy = y - self.margin_top;
+        let (ri, ci) = self.grid.hit(x, gy);
+        let (line, len) = self.row_lines.get(ri).copied().unwrap_or((0, 0));
+        let Some(v) = self.rows.get(ri).and_then(|r| r.get(ci)) else {
+            return (line, len);
+        };
+        let (cx, cy, _, _) = self.grid.content(ri, ci);
+        let lx = ((x - cx) * pango::SCALE as f64) as i32;
+        let ly = ((gy - cy).max(0.0) * pango::SCALE as f64) as i32;
+        let (_, idx, trailing) = v.layout.xy_to_index(lx, ly);
+        let mut disp = idx.max(0) as usize;
+        if trailing > 0 {
+            disp += v.cell.text[disp.min(v.cell.text.len())..]
+                .chars()
+                .take(trailing as usize)
+                .map(char::len_utf8)
+                .sum::<usize>();
+        }
+        let disp = disp.min(v.cell.text.len());
+        (line, v.cell.source_at(disp).min(len))
+    }
+
+    fn line_y(&self, rel_line: usize) -> Option<i32> {
+        let g = &self.grid;
+        let ri = match self.row_lines.iter().position(|(l, _)| *l == rel_line) {
+            Some(r) => r,
+            // 구분 줄 = 머리글 아래 경계.
+            None if rel_line == 1 => 1,
+            None => return None,
+        };
+        let y = g.row_y.get(ri).copied().unwrap_or(0.0);
+        Some((self.margin_top + y).round() as i32)
+    }
+}
+
+/// 레이아웃 안 바이트 범위의 화면 줄별 (x, 그 줄 위 y, 너비) (레이아웃 기준 px).
+fn strike_segments(layout: &pango::Layout, r: std::ops::Range<usize>) -> Vec<(f64, f64, f64)> {
+    let mut out = Vec::new();
+    let mut it = layout.iter();
+    loop {
+        if let Some(line) = it.line_readonly() {
+            let ls = line.start_index() as usize;
+            let le = ls + line.length() as usize;
+            let (a, b) = (r.start.max(ls), r.end.min(le));
+            if a < b {
+                let (_, lr) = it.line_extents();
+                let xa = line.index_to_x(a as i32, false);
+                let xb = line.index_to_x(b as i32, false);
+                let (x0, x1) = (xa.min(xb), xa.max(xb));
+                out.push((px(lr.x() + x0), px(lr.y()), px(x1 - x0)));
+            }
+        }
+        if !it.next_line() {
+            break;
+        }
+    }
+    out
+}
+
+// ---- 캐시 -----------------------------------------------------------------
+
+struct Entry {
+    block: Rc<dyn BlockView>,
+    /// 이 블록을 잰 너비 제한 (`None` = 제한 없이 자연 크기).
+    avail: Option<i32>,
+    /// 자연 너비 (이보다 넓은 창이면 너비가 바뀌어도 그대로 쓴다).
+    natural: f64,
+    used: StdCell<u32>,
+}
+
+/// 블록 표시물 캐시. 열쇠는 내용 값(`Table::key`)이라 위쪽 줄이 늘고 줄어도 다시 만들지 않는다
+/// (블록 안 줄 번호는 단위 첫 줄 기준이다).
+#[derive(Default)]
+pub struct BlockCache {
+    map: HashMap<u64, Entry>,
+    generation: u32,
+}
+
+impl BlockCache {
+    /// 테마·글꼴이 바뀌면 비운다.
+    pub fn clear(&mut self) {
+        self.map.clear();
+    }
+
+    /// 다 쓴 뒤 이번 세대에 쓰지 않은 것을 버린다 (문서 전체를 다시 훑은 뒤에 부른다).
+    pub fn prune(&mut self) {
+        let g = self.generation;
+        self.map.retain(|_, e| e.used.get() == g);
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    /// 단위 `unit`의 표시물. `avail`: 쓸 수 있는 너비 (`None` = 아직 모름).
+    #[allow(clippy::too_many_arguments)]
+    pub fn get(
+        &mut self,
+        analysis: &Analysis,
+        unit: &Unit,
+        ctx: &pango::Context,
+        base: &FontBase,
+        accent: &gdk::RGBA,
+        avail: Option<i32>,
+    ) -> Option<Rc<dyn BlockView>> {
+        match unit.kind {
+            UnitKind::Table => {
+                let table = analysis.table(unit)?;
+                let g = self.generation;
+                if let Some(e) = self.map.get(&table.key) {
+                    let fits = |a: Option<i32>| a.is_none_or(|a| e.natural <= a as f64);
+                    if e.avail == avail || (fits(e.avail) && fits(avail)) {
+                        e.used.set(g);
+                        return Some(e.block.clone());
+                    }
+                }
+                let b = TableBlock::build(
+                    table,
+                    unit.lines.start,
+                    ctx,
+                    base,
+                    accent,
+                    avail.map(|a| a as f64),
+                );
+                let natural = b.natural_width;
+                if crate::logging::enabled() {
+                    crate::logging::log(&format!(
+                        "표 격자: 줄 {} 열 너비 {:?} 높이 {} (너비 제한 {avail:?})",
+                        unit.lines.start,
+                        b.column_widths(),
+                        b.height()
+                    ));
+                }
+                let block: Rc<dyn BlockView> = Rc::new(b);
+                self.map.insert(
+                    table.key,
+                    Entry {
+                        block: block.clone(),
+                        avail,
+                        natural,
+                        used: StdCell::new(g),
+                    },
+                );
+                Some(block)
+            }
+            // 다음 단계: UnitKind::Image → 썸네일 (IMG-5).
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::markdown::FileMode;
+    use crate::preview::analyze;
+
+    fn ctx() -> pango::Context {
+        let fm = pangocairo::FontMap::new();
+        let c = fm.create_context();
+        pangocairo::functions::context_set_resolution(&c, 96.0);
+        c
+    }
+
+    fn base() -> FontBase {
+        let mut body = pango::FontDescription::from_string("Noto Sans CJK KR");
+        body.set_absolute_size(14.0 * pango::SCALE as f64);
+        FontBase {
+            body,
+            mono_family: "monospace".into(),
+            size_px: 14.0,
+        }
+    }
+
+    fn block(text: &str, avail: Option<f64>) -> TableBlock {
+        let a = analyze(text, FileMode::Markdown);
+        let u = a.units.iter().find(|u| u.kind == UnitKind::Table).unwrap();
+        TableBlock::build(
+            a.table(u).unwrap(),
+            u.lines.start,
+            &ctx(),
+            &base(),
+            &gdk::RGBA::BLUE,
+            avail,
+        )
+    }
+
+    fn text_width(t: &str, bold: bool) -> f64 {
+        let l = pango::Layout::new(&ctx());
+        let mut d = scaled(&base().body, TABLE_SCALE);
+        if bold {
+            d.set_weight(pango::Weight::Bold);
+        }
+        l.set_font_description(Some(&d));
+        l.set_text(t);
+        px(l.extents().1.width())
+    }
+
+    #[test]
+    fn korean_cells_measured_by_pango() {
+        // 열 너비 = 그 열 셀들의 Pango 실측 너비 중 최대 (머리글은 굵게). 글자 수로 어림하지 않는다.
+        let b = block(
+            "| 머리 | ab |\n|---|---|\n| 한글이섞인 셀 | i |\n| x | 가나다라마바사 |\n",
+            None,
+        );
+        let w = b.column_widths();
+        let c0 = text_width("머리", true)
+            .max(text_width("한글이섞인 셀", false))
+            .max(text_width("x", false));
+        let c1 = text_width("ab", true).max(text_width("가나다라마바사", false));
+        assert_eq!(w, vec![c0.ceil(), c1.ceil()]);
+        // 글자 수가 같아도 너비가 다르다 ('iiii' < 'mmmm' < '가나다라').
+        let b2 = block("| iiii | mmmm | 가나다라 |\n|---|---|---|\n", None);
+        let w2 = b2.column_widths();
+        assert!(w2[1] > w2[0] * 1.5, "{w2:?}");
+        assert!(w2[2] > w2[0] * 1.5, "{w2:?}");
+    }
+
+    #[test]
+    fn wide_table_wraps_to_fit() {
+        let long = "아주 긴 설명이 들어가는 칸입니다 ".repeat(6);
+        let t = format!("| 이름 | 설명 |\n|---|---|\n| 가 | {long} |\n");
+        let free = block(&t, None);
+        assert!(free.width() > 500.0);
+        let fit = block(&t, Some(400.0));
+        assert!(fit.width() <= 400.0, "{}", fit.width());
+        // 줄바꿈된 행은 더 높다.
+        assert!(fit.row_heights()[1] > free.row_heights()[1] * 1.5);
+    }
+
+    #[test]
+    fn hit_maps_to_source() {
+        let t = "| 환경 | **결과** |\n|:-|-:|\n| Chrome 131 | 재현됨 |\n";
+        let b = block(t, None);
+        let g = &b.grid;
+        // 둘째 행 첫 칸의 왼쪽 위 → 'C' 앞.
+        let (x, y, _, _) = g.content(1, 0);
+        let (line, byte) = b.hit(x + 1.0, b.margin_top + y + 3.0);
+        assert_eq!(line, 2);
+        assert_eq!(&t.lines().nth(2).unwrap()[byte as usize..][..1], "C");
+        // 머리글 둘째 칸 오른쪽 끝(오른쪽 정렬) → '과' 뒤 (`**` 앞).
+        let (x, y, w, _) = g.content(0, 1);
+        let (line, byte) = b.hit(x + w - 0.5, b.margin_top + y + 3.0);
+        assert_eq!(line, 0);
+        assert_eq!(&t.lines().next().unwrap()[byte as usize..], "** |");
+        // 줄 위치.
+        assert_eq!(b.line_y(0), Some(b.margin_top as i32));
+        assert!(b.line_y(2).unwrap() > b.line_y(0).unwrap());
+    }
+}

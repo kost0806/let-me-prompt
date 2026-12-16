@@ -16,6 +16,7 @@ pub mod session;
 pub mod shortcut;
 pub mod stdio;
 pub mod storage;
+pub mod table;
 pub mod theme;
 pub mod timeutil;
 pub mod ui;

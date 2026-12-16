@@ -9,6 +9,7 @@
 
 mod appearance;
 mod behavior;
+mod blocks;
 mod checks;
 mod hintbar;
 mod icons;

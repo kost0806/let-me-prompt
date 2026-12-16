@@ -22,12 +22,13 @@ use crate::preview::{Analysis, Deco, LineRender, Style, analyze};
 use crate::theme::Palette;
 
 use super::behavior::EditState;
+use super::blocks::{BlockCache, BlockColors, BlockView, FontBase};
 use super::textview::LmpTextView;
 
 /// 본문 글자 크기 (CSS 14px) 기준 비율. §4.7: 제목 1 20px, 제목 2 15.5px, 코드 12.5px, 표 13px.
 const H_SCALE: [f64; 6] = [20.0 / 14.0, 15.5 / 14.0, 14.5 / 14.0, 1.0, 1.0, 1.0];
 const CODE_SCALE: f64 = 12.5 / 14.0;
-const TABLE_SCALE: f64 = 13.0 / 14.0;
+const TABLE_SCALE: f64 = super::blocks::TABLE_SCALE;
 /// 편집 영역 좌우 여백 (ui/mod.rs의 set_left_margin과 같은 값).
 const MARGIN: i32 = 20;
 /// 원문 줄 배경이 글자 밖으로 나오는 폭 (시안: margin 0 -8px).
@@ -48,6 +49,12 @@ const HIDDEN_SCALE: f64 = 0.02;
 const BASE_TAGS: usize = 3;
 const NO_BASE: u8 = u8::MAX;
 
+/// 구조가 크게 바뀐 입력(펜스 열기 등) 뒤 바로 칠할 범위: 보이는 줄 위아래로 이만큼 (NFR-3).
+/// 나머지는 유휴 시간에 나눠 칠한다 ([`Preview::sweep_step`]).
+const NEAR_LINES: usize = 60;
+/// 유휴 시간 한 번에 쓰는 최대 시간 (ms). 다음 키 입력을 이 이상 늦추지 않는다.
+const SWEEP_BUDGET_MS: f64 = 4.0;
+
 struct Colors {
     text: gdk::RGBA,
     accent: gdk::RGBA,
@@ -56,6 +63,8 @@ struct Colors {
     preedit_bg: gdk::RGBA,
     line: gdk::RGBA,
     on_accent: gdk::RGBA,
+    muted: gdk::RGBA,
+    block: BlockColors,
 }
 
 fn rgba(s: &str) -> gdk::RGBA {
@@ -72,14 +81,33 @@ impl Colors {
             preedit_bg: rgba(p.preedit_bg),
             line: rgba(p.table_border),
             on_accent: rgba(p.editor_bg),
+            muted: rgba(p.muted),
+            block: BlockColors {
+                text: rgba(p.text),
+                border: rgba(p.table_border),
+                head_bg: rgba(p.table_head_bg),
+            },
         }
     }
+}
+
+/// 줄 하나에 칠한 것: 순수 모듈의 결과 + GTK 계층이 잰 값 (블록 자리 높이, 원문 표 칸 여백).
+/// 원문 표 줄의 칸 맞춤 여백: (시작 바이트, 끝 바이트, 늘릴 px).
+type Pads = Vec<(u32, u32, i32)>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Painted {
+    r: LineRender,
+    /// 블록 대체 받침 줄이면 잡은 높이 px (`pixels-above-lines`), 아니면 0.
+    block_h: i32,
+    /// 원문 상태 표 줄의 칸 맞춤 여백 (TBL-3): (글자 범위 시작, 끝, 글자마다 더할 px).
+    pads: Pads,
 }
 
 struct Inner {
     analysis: Analysis,
     /// 줄마다 지금 버퍼에 칠해져 있는 상태. `None` = 편집으로 흐트러져 다시 칠해야 함.
-    applied: Vec<Option<LineRender>>,
+    applied: Vec<Option<Painted>>,
     /// 줄마다 붙인 바탕 태그 번호 (`NO_BASE` = 모름). [`BASE_TAGS`] 참고.
     bases: Vec<u8>,
     /// 지금 원문으로 보이는 줄.
@@ -101,6 +129,28 @@ pub struct Preview {
     /// 원문↔렌더링 전환 전 커서 줄의 화면 위치 (줄, 보이는 영역 위에서부터의 y).
     /// 다음 레이아웃 뒤 같은 자리로 스크롤을 맞춘다 (MD-R3: 클릭 뒤 화면이 튀지 않게).
     anchor: Cell<Option<(i32, i32)>>,
+    /// 문서 맨 위에서 위로 스크롤할 수 없어 대신 늘린 위 여백 px (결함 B2). 스크롤로 접을 수 있으면 접는다.
+    top_extra: Cell<i32>,
+    base_top: i32,
+    /// 문서 끝에서 아래로 스크롤할 수 없어 늘린 아래 여백 px. 화면 밖으로 나가면 접는다.
+    bottom_extra: Cell<i32>,
+    base_bottom: i32,
+    /// 아래 여백을 늘린 뒤 맞출 스크롤 값 (값, 기다린 레이아웃 횟수).
+    pending_scroll: Cell<Option<(f64, u8)>>,
+    /// 블록 대체 표시물 캐시 (표 격자).
+    blocks: RefCell<BlockCache>,
+    /// 원문 상태 표의 칸 여백 캐시 (표 원문 값 → 줄별 여백).
+    raw_pads: RefCell<HashMap<u64, Rc<Vec<Pads>>>>,
+    /// 높이·여백 값마다 하나씩 만드는 태그.
+    height_tags: RefCell<HashMap<i32, gtk::TextTag>>,
+    pad_tags: RefCell<HashMap<i32, gtk::TextTag>>,
+    font_base: RefCell<Option<Rc<FontBase>>>,
+    /// 나머지 줄 칠하기: 다음에 볼 줄 (없으면 할 일 없음).
+    sweep: Cell<Option<usize>>,
+    sweep_scheduled: Cell<bool>,
+    /// 마지막으로 그린 편집 영역 너비 (바뀌면 블록 크기를 다시 잰다).
+    last_width: Cell<i32>,
+    me: Weak<Self>,
 }
 
 impl Preview {
@@ -121,7 +171,7 @@ impl Preview {
             })
             .collect();
         let tags = create_tags(&buffer);
-        let this = Rc::new(Self {
+        let this = Rc::new_cyclic(|me| Self {
             view: view.clone().upcast(),
             state: state.clone(),
             mode,
@@ -138,6 +188,20 @@ impl Preview {
             scheduled: Cell::new(false),
             pending_edits: RefCell::new(Vec::new()),
             anchor: Cell::new(None),
+            top_extra: Cell::new(0),
+            base_top: view.top_margin(),
+            bottom_extra: Cell::new(0),
+            base_bottom: view.bottom_margin(),
+            pending_scroll: Cell::new(None),
+            blocks: RefCell::new(BlockCache::default()),
+            raw_pads: RefCell::new(HashMap::new()),
+            height_tags: RefCell::new(HashMap::new()),
+            pad_tags: RefCell::new(HashMap::new()),
+            font_base: RefCell::new(None),
+            sweep: Cell::new(None),
+            sweep_scheduled: Cell::new(false),
+            last_width: Cell::new(0),
+            me: me.clone(),
         });
         this.set_palette(palette);
         this.connect_buffer(&buffer);
@@ -166,7 +230,7 @@ impl Preview {
                 }
             }));
         }
-        this.attach_checkbox_click();
+        this.attach_click();
         this.attach_anchor();
         this.render();
         this
@@ -177,16 +241,73 @@ impl Preview {
         let w = Rc::downgrade(self);
         self.view.connect_map(move |v| {
             let Some(clock) = v.frame_clock() else { return };
-            let w = w.clone();
-            clock.connect_layout(move |_| {
-                if let Some(p) = w.upgrade() {
-                    p.restore_anchor();
+            let w2 = w.clone();
+            clock.connect_layout(move |clock| {
+                if let Some(p) = w2.upgrade() {
+                    p.apply_pending_scroll(clock);
+                    p.restore_anchor(clock);
                 }
             });
+            // 늘려 둔 여백은 화면 밖으로 나가면 접는다 (화면은 그대로).
+            if let Some(adj) = v.vadjustment() {
+                let w3 = w.clone();
+                adj.connect_value_changed(move |adj| {
+                    if let Some(p) = w3.upgrade() {
+                        p.fold_extras(adj);
+                    }
+                });
+            }
         });
     }
 
-    fn restore_anchor(&self) {
+    fn set_top_extra(&self, v: i32) {
+        self.top_extra.set(v.max(0));
+        self.view.set_top_margin(self.base_top + v.max(0));
+    }
+
+    fn set_bottom_extra(&self, v: i32) {
+        self.bottom_extra.set(v.max(0));
+        self.view.set_bottom_margin(self.base_bottom + v.max(0));
+    }
+
+    /// 위 여백: 그만큼 아래로 스크롤해 있으면 여백을 없애고 스크롤을 같은 만큼 줄인다.
+    /// 아래 여백: 화면 아래로 벗어났으면 없앤다.
+    fn fold_extras(&self, adj: &gtk::Adjustment) {
+        let top = self.top_extra.get();
+        if top > 0 && adj.value() >= top as f64 {
+            self.set_top_extra(0);
+            adj.set_value(adj.value() - top as f64);
+        }
+        let bottom = self.bottom_extra.get();
+        if bottom > 0
+            && self.pending_scroll.get().is_none()
+            && adj.value() + adj.page_size() <= adj.upper() - bottom as f64
+        {
+            self.set_bottom_extra(0);
+        }
+    }
+
+    /// 아래 여백을 늘린 뒤 GTK가 스크롤 범위를 다시 잡으면 기억해 둔 위치로 스크롤한다.
+    fn apply_pending_scroll(&self, clock: &gdk::FrameClock) {
+        let Some((want, tries)) = self.pending_scroll.get() else {
+            return;
+        };
+        let Some(adj) = self.view.vadjustment() else {
+            return;
+        };
+        if adj.upper() - adj.page_size() + 0.5 >= want || tries >= 3 {
+            self.pending_scroll.set(None);
+            adj.set_value(want);
+        } else {
+            self.pending_scroll.set(Some((want, tries + 1)));
+            clock.request_phase(gdk::FrameClockPhase::LAYOUT);
+        }
+    }
+
+    /// 커서 줄을 전환 전 화면 위치로 되돌린다 (MD-R3, 결함 B2). 스크롤로 안 되는 만큼은 여백으로:
+    /// 문서 맨 위에서 위로 스크롤할 수 없으면 위 여백을 늘리고, 문서 끝에서 아래로 스크롤할 수 없으면
+    /// 아래 여백을 늘린다. 반대로 움직일 때는 늘려 둔 여백부터 쓴다.
+    fn restore_anchor(&self, clock: &gdk::FrameClock) {
         let Some((line, rel)) = self.anchor.take() else {
             return;
         };
@@ -196,16 +317,60 @@ impl Preview {
         };
         let (y, _) = v.line_yrange(&it);
         let delta = (y - v.visible_rect().y()) - rel;
-        if delta != 0
-            && let Some(adj) = v.vadjustment()
-        {
-            let max = (adj.upper() - adj.page_size()).max(0.0);
-            let nv = (adj.value() + delta as f64).clamp(0.0, max);
-            if (nv - adj.value()).abs() >= 1.0 {
-                crate::logging::log(&format!("커서 줄 위치 고정: {delta}px 스크롤"));
-                adj.set_value(nv);
-            }
+        let Some(adj) = v.vadjustment() else { return };
+        if delta == 0 {
+            return;
         }
+        let mut want = adj.value() + delta as f64;
+        let mut top = self.top_extra.get();
+        if delta > 0 && top > 0 {
+            let k = delta.min(top);
+            top -= k;
+            want -= k as f64;
+        }
+        if want < 0.0 {
+            top += (-want).round() as i32;
+            want = 0.0;
+        }
+        let max = (adj.upper() - adj.page_size()).max(0.0);
+        let mut bottom = self.bottom_extra.get();
+        if want > max + 0.5 {
+            bottom += (want - max).ceil() as i32;
+        }
+        crate::logging::log(&format!(
+            "커서 줄 위치 고정: 줄 {line} {delta}px (스크롤 {:.0} → {want:.0}, 위 여백 +{top}, 아래 여백 +{bottom})",
+            adj.value()
+        ));
+        if top != self.top_extra.get() {
+            self.set_top_extra(top);
+        }
+        if bottom != self.bottom_extra.get() {
+            self.set_bottom_extra(bottom);
+            // 스크롤 범위가 늘어난 뒤(다음 레이아웃)에 맞춘다.
+            self.pending_scroll.set(Some((want, 0)));
+            clock.request_phase(gdk::FrameClockPhase::LAYOUT);
+            return;
+        }
+        if (want - adj.value()).abs() >= 1.0 {
+            adj.set_value(want);
+        }
+    }
+
+    /// 줄이 지금 화면에 보이는 y (버퍼 좌표). 블록으로 그려진 줄은 블록 안 그 행의 y.
+    fn visual_line_y(&self, inner: &Inner, line: usize) -> Option<i32> {
+        let buffer = self.view.buffer();
+        if let Some(uid) = inner.analysis.block_unit_of(line)
+            && let Some(u) = inner.analysis.unit(uid)
+            && let Some(Some(p)) = inner.applied.get(u.lines.start)
+            && p.block_h > 0
+            && let Some(b) = self.block_for(&inner.analysis, uid, &p.r)
+            && let Some(off) = b.line_y(line - u.lines.start)
+        {
+            let it = buffer.iter_at_line(u.lines.start as i32)?;
+            return Some(self.view.line_yrange(&it).0 + off);
+        }
+        let it = buffer.iter_at_line(line as i32)?;
+        Some(self.view.line_yrange(&it).0)
     }
 
     fn connect_buffer(self: &Rc<Self>, buffer: &gtk::TextBuffer) {
@@ -322,10 +487,10 @@ impl Preview {
         }
         let t_parse = t0.elapsed();
         let n = inner.analysis.line_count();
-        if inner.applied.len() != n
+        let reset = inner.applied.len() != n
             || inner.bases.len() != n
-            || buffer.line_count().max(1) as usize != n
-        {
+            || buffer.line_count().max(1) as usize != n;
+        if reset {
             inner.applied = vec![None; n];
             inner.bases = vec![NO_BASE; n];
         }
@@ -335,11 +500,14 @@ impl Preview {
         let (l0, l1) = (ins.line().max(0) as usize, sel.line().max(0) as usize);
         let raw = inner.analysis.raw_lines(l0.min(l1), l0.max(l1));
         let old_raw = inner.raw.clone();
-        // 커서만 움직여 원문 줄이 바뀌면, 바뀌기 전 커서 줄의 화면 위치를 기억한다.
-        if !text_changed && raw != old_raw && old_raw.start < raw.start && self.view.is_mapped() {
-            let (y, h) = self.view.line_yrange(&ins);
+        // 커서만 움직여 원문 줄이 바뀌면, 바뀌기 전 새 커서 줄이 보이던 화면 위치를 기억한다 (MD-R3).
+        // 표 격자 안을 눌렀으면 격자에서 그 행이 있던 자리다.
+        if !text_changed && raw != old_raw && self.view.is_mapped() {
             let vis = self.view.visible_rect();
-            if y >= vis.y() && y + h <= vis.y() + vis.height() {
+            if let Some(y) = self.visual_line_y(&inner, ins.line().max(0) as usize)
+                && y >= vis.y()
+                && y < vis.y() + vis.height()
+            {
                 self.anchor.set(Some((ins.line(), y - vis.y())));
                 if let Some(c) = self.view.frame_clock() {
                     c.request_phase(gtk::gdk::FrameClockPhase::LAYOUT);
@@ -348,62 +516,40 @@ impl Preview {
         }
 
         let mut painted = 0;
-        let mut paint = |inner: &mut Inner, line: usize| {
-            let r = inner.analysis.resolve(line, raw.contains(&line));
-            if inner.applied[line].as_ref() != Some(&r) {
-                let prev = if line > 0 {
-                    inner.bases[line - 1]
-                } else {
-                    NO_BASE
-                };
-                let next = inner.bases.get(line + 1).copied().unwrap_or(NO_BASE);
-                let base = (0..BASE_TAGS as u8)
-                    .find(|b| *b != prev && *b != next)
-                    .unwrap_or(0);
-                self.apply_line(&buffer, line, &r, base);
-                inner.applied[line] = Some(r);
-                inner.bases[line] = base;
-                painted += 1;
-            }
-        };
         if text_changed {
-            for line in 0..n {
-                paint(&mut inner, line);
+            // 구조가 크게 바뀌어도(펜스 열기) 보이는 근처만 지금 칠하고 나머지는 유휴 시간에 (NFR-3).
+            let near = if self.view.is_mapped() && !reset {
+                self.near_lines(n)
+            } else {
+                0..n
+            };
+            for line in near.clone() {
+                painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
+            }
+            for line in raw.clone().chain(old_raw.start.min(n)..old_raw.end.min(n)) {
+                if !near.contains(&line) {
+                    painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
+                }
+            }
+            if near != (0..n) {
+                self.sweep.set(Some(0));
+            } else {
+                self.sweep.set(None);
             }
         } else {
             for line in old_raw.start.min(n)..old_raw.end.min(n) {
-                paint(&mut inner, line);
+                painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
             }
             for line in raw.clone() {
-                paint(&mut inner, line);
+                painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
             }
         }
         inner.raw = raw;
         drop(inner);
-        // 디버그: `LMP_LOG_TAGS=1`이면 태그 상태를 로그에 남긴다 (통합 테스트가 원문/렌더링 상태를 확인하는 데 씀).
-        // 형식: `[줄:줄안바이트 '글자' ["태그", ...]]` 태그 경계마다.
-        if crate::logging::enabled() && std::env::var_os("LMP_LOG_TAGS").is_some() {
-            let mut it = buffer.start_iter();
-            let mut out = String::new();
-            loop {
-                let names: Vec<String> = it
-                    .tags()
-                    .iter()
-                    .filter_map(|t| t.name().map(|n| n.to_string()))
-                    .collect();
-                out.push_str(&format!(
-                    "[{}:{} {:?} {:?}]",
-                    it.line(),
-                    it.line_index(),
-                    it.char(),
-                    names
-                ));
-                if !it.forward_to_tag_toggle(None::<&gtk::TextTag>) {
-                    break;
-                }
-            }
-            crate::logging::log(&format!("태그 {out}"));
+        if self.sweep.get().is_some() {
+            self.schedule_sweep();
         }
+        self.log_tags(&buffer);
         self.view.queue_draw();
         if crate::logging::enabled() && (painted > 0 || text_changed) {
             crate::logging::log(&format!(
@@ -414,7 +560,300 @@ impl Preview {
         }
     }
 
-    fn apply_line(&self, buffer: &gtk::TextBuffer, line: usize, r: &LineRender, base: u8) {
+    /// 보이는 줄 위아래 [`NEAR_LINES`]줄.
+    fn near_lines(&self, n: usize) -> Range<usize> {
+        let v = &self.view;
+        let vis = v.visible_rect();
+        let (top, _) = v.line_at_y(vis.y());
+        let (bot, _) = v.line_at_y(vis.y() + vis.height());
+        let a = (top.line().max(0) as usize).saturating_sub(NEAR_LINES);
+        let b = (bot.line().max(0) as usize + NEAR_LINES + 1).min(n);
+        a..b.max(a)
+    }
+
+    /// 나머지 줄 칠하기 예약 (기본 유휴 우선순위: 입력·그리기·GTK 레이아웃 검증보다 뒤).
+    fn schedule_sweep(&self) {
+        if self.sweep_scheduled.replace(true) {
+            return;
+        }
+        let w = self.me.clone();
+        glib::idle_add_local_full(glib::Priority::DEFAULT_IDLE, move || {
+            let Some(p) = w.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if p.sweep_step() {
+                glib::ControlFlow::Continue
+            } else {
+                p.sweep_scheduled.set(false);
+                glib::ControlFlow::Break
+            }
+        });
+    }
+
+    /// 나머지 줄을 시간 예산만큼 칠한다. 더 할 일이 있으면 `true`.
+    fn sweep_step(&self) -> bool {
+        let Some(mut pos) = self.sweep.get() else {
+            return false;
+        };
+        // 조합 중에는 멈춘다 (조합이 끝나면 render가 다시 예약한다).
+        if self.state.composing() {
+            return false;
+        }
+        let t0 = Instant::now();
+        let buffer = self.view.buffer();
+        let Ok(mut inner) = self.inner.try_borrow_mut() else {
+            return true;
+        };
+        if inner.text_dirty {
+            // 아직 반영 안 된 편집이 있다: 다음 render가 다시 시작한다.
+            return false;
+        }
+        let n = inner.analysis.line_count();
+        let raw = inner.raw.clone();
+        let mut painted = 0;
+        while pos < n {
+            painted += self.paint_line(&buffer, &mut inner, pos, &raw) as usize;
+            pos += 1;
+            if pos % 32 == 0 && t0.elapsed().as_secs_f64() * 1000.0 > SWEEP_BUDGET_MS {
+                break;
+            }
+        }
+        drop(inner);
+        let done = pos >= n;
+        self.sweep.set(if done { None } else { Some(pos) });
+        if done {
+            self.blocks.borrow_mut().prune();
+        }
+        if painted > 0 {
+            self.view.queue_draw();
+            if done {
+                self.log_tags(&buffer);
+            }
+        }
+        if crate::logging::enabled() && painted > 0 {
+            crate::logging::log(&format!(
+                "프리뷰 나머지: {:.2}ms (다시 칠한 줄 {painted}, {pos}/{n})",
+                t0.elapsed().as_secs_f64() * 1000.0
+            ));
+        }
+        !done
+    }
+
+    /// 문서 전체를 다시 훑게 한다 (편집 영역 너비가 바뀌어 블록 크기가 달라질 때).
+    fn resweep(&self) {
+        if self.sweep.get().is_none() {
+            self.sweep.set(Some(0));
+        }
+        self.schedule_sweep();
+    }
+
+    /// 줄 하나를 다시 계산하고, 칠해진 것과 다르면 태그를 바꾼다. 바꿨으면 `true`.
+    fn paint_line(
+        &self,
+        buffer: &gtk::TextBuffer,
+        inner: &mut Inner,
+        line: usize,
+        raw: &Range<usize>,
+    ) -> bool {
+        let p = self.compute(inner, line, raw.contains(&line));
+        if inner.applied[line].as_ref() == Some(&p) {
+            return false;
+        }
+        let prev = if line > 0 {
+            inner.bases[line - 1]
+        } else {
+            NO_BASE
+        };
+        let next = inner.bases.get(line + 1).copied().unwrap_or(NO_BASE);
+        let base = (0..BASE_TAGS as u8)
+            .find(|b| *b != prev && *b != next)
+            .unwrap_or(0);
+        self.apply_line(buffer, line, &p, base);
+        inner.applied[line] = Some(p);
+        inner.bases[line] = base;
+        true
+    }
+
+    /// 순수 모듈 결과에 GTK 계층이 재는 값(블록 높이, 원문 표 칸 여백)을 더한다.
+    fn compute(&self, inner: &Inner, line: usize, raw: bool) -> Painted {
+        let r = inner.analysis.resolve(line, raw);
+        let mut block_h = 0;
+        for d in &r.decos {
+            if let Deco::Block { unit, .. } = d
+                && let Some(b) = self.block_for(&inner.analysis, *unit, &r)
+            {
+                block_h = b.height();
+            }
+        }
+        let pads = if raw {
+            self.raw_table_pads(&inner.analysis, line)
+        } else {
+            Vec::new()
+        };
+        Painted { r, block_h, pads }
+    }
+
+    fn font_base(&self) -> Rc<FontBase> {
+        if let Some(f) = self.font_base.borrow().as_ref() {
+            return f.clone();
+        }
+        let ctx = self.view.pango_context();
+        let body = ctx.font_description().unwrap_or_default();
+        let fonts = crate::theme::fonts();
+        let f = Rc::new(FontBase {
+            body,
+            mono_family: fonts.mono_pango(),
+            size_px: fonts.size as f64,
+        });
+        *self.font_base.borrow_mut() = Some(f.clone());
+        f
+    }
+
+    /// 단위 `uid`의 블록 표시물 (`r`: 받침 줄의 결과, 왼쪽 여백을 정하는 데 씀).
+    fn block_for(
+        &self,
+        analysis: &Analysis,
+        uid: u32,
+        r: &LineRender,
+    ) -> Option<Rc<dyn BlockView>> {
+        let unit = analysis.unit(uid)?;
+        let w = self.view.width();
+        let avail = (w > 0).then(|| w - left_margin(r) - MARGIN);
+        let base = self.font_base();
+        let accent = self.colors.borrow().accent;
+        self.blocks.borrow_mut().get(
+            analysis,
+            unit,
+            &self.view.pango_context(),
+            &base,
+            &accent,
+            avail,
+        )
+    }
+
+    /// 원문 상태 표 줄의 칸 맞춤 여백 (TBL-3): 칸 끝 글자에 `letter-spacing`을 더해 파이프 위치를 맞춘다.
+    /// 글자 너비는 원문 표 글꼴(고정폭 13px, 한글은 대체 글꼴)로 Pango가 잰다.
+    fn raw_table_pads(&self, analysis: &Analysis, line: usize) -> Pads {
+        let Some(uid) = analysis.block_unit_of(line) else {
+            return Vec::new();
+        };
+        let Some(unit) = analysis.unit(uid) else {
+            return Vec::new();
+        };
+        let Some(table) = analysis.table(unit) else {
+            return Vec::new();
+        };
+        let key = table.key;
+        let cached = self.raw_pads.borrow().get(&key).cloned();
+        let all = match cached {
+            Some(v) => v,
+            None => {
+                let v = Rc::new(self.measure_raw_pads(unit.lines.clone()));
+                let mut c = self.raw_pads.borrow_mut();
+                if c.len() > 16 {
+                    c.clear();
+                }
+                c.insert(key, v.clone());
+                v
+            }
+        };
+        all.get(line - unit.lines.start)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn measure_raw_pads(&self, lines: Range<usize>) -> Vec<Pads> {
+        let buffer = self.view.buffer();
+        let base = self.font_base();
+        let mut desc = base.body.clone();
+        desc.set_family(&base.mono_family);
+        let size = (desc.size() as f64 * TABLE_SCALE).round();
+        if desc.is_size_absolute() {
+            desc.set_absolute_size(size);
+        } else {
+            desc.set_size(size as i32);
+        }
+        let layout = gtk::pango::Layout::new(&self.view.pango_context());
+        layout.set_font_description(Some(&desc));
+        let mut texts = Vec::new();
+        for l in lines {
+            let Some(a) = buffer.iter_at_line(l as i32) else {
+                texts.push(String::new());
+                continue;
+            };
+            let mut b = a;
+            if !b.ends_line() {
+                b.forward_to_line_end();
+            }
+            texts.push(buffer.text(&a, &b, true).to_string());
+        }
+        let segs: Vec<Vec<Range<usize>>> = texts
+            .iter()
+            .map(|t| crate::table::row_segments(t))
+            .collect();
+        let mut widths = Vec::new();
+        let mut pipes = Vec::new();
+        for (t, ss) in texts.iter().zip(&segs) {
+            widths.push(
+                ss.iter()
+                    .map(|s| {
+                        layout.set_text(&t[s.clone()]);
+                        layout.extents().1.width() as f64 / gtk::pango::SCALE as f64
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            pipes.push(
+                ss.iter()
+                    .map(|s| t.as_bytes().get(s.end) == Some(&b'|'))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        let pads = crate::table::raw_pads(&widths, &pipes);
+        texts
+            .iter()
+            .zip(&segs)
+            .zip(&pads)
+            .map(|((t, ss), ps)| {
+                let mut out = Vec::new();
+                for (s, &p) in ss.iter().zip(ps) {
+                    if p > 0 && s.end > s.start {
+                        pad_segment(&t[s.clone()], s.start as u32, p, &mut out);
+                    }
+                }
+                out
+            })
+            .collect()
+    }
+
+    /// 디버그: `LMP_LOG_TAGS=1`이면 태그 상태를 로그에 남긴다 (통합 테스트가 원문/렌더링 상태를 확인하는 데 씀).
+    /// 형식: `[줄:줄안바이트 '글자' ["태그", ...]]` 태그 경계마다.
+    fn log_tags(&self, buffer: &gtk::TextBuffer) {
+        if !(crate::logging::enabled() && std::env::var_os("LMP_LOG_TAGS").is_some()) {
+            return;
+        }
+        let mut it = buffer.start_iter();
+        let mut out = String::new();
+        loop {
+            let names: Vec<String> = it
+                .tags()
+                .iter()
+                .filter_map(|t| t.name().map(|n| n.to_string()))
+                .collect();
+            out.push_str(&format!(
+                "[{}:{} {:?} {:?}]",
+                it.line(),
+                it.line_index(),
+                it.char(),
+                names
+            ));
+            if !it.forward_to_tag_toggle(None::<&gtk::TextTag>) {
+                break;
+            }
+        }
+        crate::logging::log(&format!("태그 {out}"));
+    }
+
+    fn apply_line(&self, buffer: &gtk::TextBuffer, line: usize, p: &Painted, base: u8) {
         let li = line as i32;
         let Some(start) = buffer.iter_at_line(li) else {
             return;
@@ -426,25 +865,56 @@ impl Preview {
         buffer.remove_all_tags(&start, &end);
         buffer.apply_tag(&self.base_tags[base as usize], &start, &end);
         let total = start.bytes_in_line().max(0) as u32;
-        for s in &r.spans {
+        let at = |off: u32| {
+            if off >= total {
+                end
+            } else {
+                buffer.iter_at_line_index(li, off as i32).unwrap_or(end)
+            }
+        };
+        for s in &p.r.spans {
             let Some(tag) = self.tags.get(&s.style) else {
                 continue;
             };
-            let a = buffer
-                .iter_at_line_index(li, s.start as i32)
-                .unwrap_or(start);
-            let b = if s.end >= total {
-                end
-            } else {
-                buffer.iter_at_line_index(li, s.end as i32).unwrap_or(end)
-            };
-            buffer.apply_tag(tag, &a, &b);
+            buffer.apply_tag(tag, &at(s.start), &at(s.end));
         }
+        if p.block_h > 0 {
+            let tag = self.pool_tag(&self.height_tags, p.block_h, "lmp-blockh", |t, v| {
+                t.set_pixels_above_lines(v);
+            });
+            buffer.apply_tag(&tag, &start, &end);
+        }
+        for &(a, b, px) in &p.pads {
+            let tag = self.pool_tag(&self.pad_tags, px, "lmp-pad", |t, v| {
+                t.set_letter_spacing(v * gtk::pango::SCALE);
+            });
+            buffer.apply_tag(&tag, &at(a), &at(b));
+        }
+    }
+
+    /// 값마다 하나씩 만드는 태그 (블록 높이, 칸 여백). 나중에 만든 태그라 우선순위가 가장 높다.
+    fn pool_tag(
+        &self,
+        pool: &RefCell<HashMap<i32, gtk::TextTag>>,
+        v: i32,
+        prefix: &str,
+        set: impl Fn(&gtk::TextTag, i32),
+    ) -> gtk::TextTag {
+        if let Some(t) = pool.borrow().get(&v) {
+            return t.clone();
+        }
+        let t = gtk::TextTag::new(Some(&format!("{prefix}-{v}")));
+        set(&t, v);
+        self.view.buffer().tag_table().add(&t);
+        pool.borrow_mut().insert(v, t.clone());
+        t
     }
 
     /// 테마가 바뀌면 태그 색과 장식 색을 바꾼다.
     pub fn set_palette(&self, p: &Palette) {
         *self.colors.borrow_mut() = Colors::new(p);
+        // 표 격자의 링크 색은 레이아웃에 들어 있다: 다시 만든다.
+        self.blocks.borrow_mut().clear();
         let fg = |s: Style, c: &str| {
             if let Some(t) = self.tags.get(&s) {
                 t.set_foreground_rgba(Some(&rgba(c)));
@@ -467,7 +937,8 @@ impl Preview {
     // --- 장식 그리기 ----------------------------------------------------------
 
     fn paint(&self, view: &gtk::TextView, layer: gtk::TextViewLayer, snap: &gtk::Snapshot) {
-        if layer != gtk::TextViewLayer::BelowText {
+        if layer == gtk::TextViewLayer::AboveText {
+            self.paint_above(view, snap);
             return;
         }
         let Ok(inner) = self.inner.try_borrow() else {
@@ -476,6 +947,14 @@ impl Preview {
         let c = self.colors.borrow();
         let buffer = view.buffer();
         let width = view.width() as f32;
+        if view.width() != self.last_width.get() {
+            // 너비가 바뀌면 블록(넓은 표의 줄바꿈) 크기가 달라질 수 있다: 다시 훑는다.
+            self.last_width.set(view.width());
+            // 처음 너비를 알게 됐을 때도 (창을 띄우기 전에는 너비 제한 없이 쟀다).
+            if self.blocks.borrow().len() > 0 {
+                self.resweep();
+            }
+        }
         let bg_x = MARGIN as f32 - BG_OUTSET;
         let bg_w = (width - 2.0 * bg_x).max(0.0);
         let vis = view.visible_rect();
@@ -493,12 +972,17 @@ impl Preview {
                 break;
             }
             let mut code = false;
-            if let Some(Some(r)) = inner.applied.get(line) {
-                for d in &r.decos {
-                    if *d == Deco::CodeBg {
-                        code = true;
-                    } else {
-                        decos.push((it, y, h, *d));
+            if let Some(Some(p)) = inner.applied.get(line) {
+                for d in &p.r.decos {
+                    match d {
+                        Deco::CodeBg => code = true,
+                        Deco::Block { unit, .. } => {
+                            if let Some(b) = self.block_for(&inner.analysis, *unit, &p.r) {
+                                let x = view.iter_location(&it).x() as f32;
+                                b.draw(snap, x, y as f32, &c.block);
+                            }
+                        }
+                        _ => decos.push((it, y, h, *d)),
                     }
                 }
             }
@@ -571,7 +1055,7 @@ impl Preview {
                     let w = (width - 2.0 * x0).max(0.0);
                     snap.append_color(&c.line, &graphene::Rect::new(x0, cy.floor(), w, 1.0));
                 }
-                Deco::CodeBg => {}
+                Deco::CodeBg | Deco::Block { .. } => {}
             }
         }
 
@@ -594,11 +1078,85 @@ impl Preview {
                 );
             }
         }
+        self.log_line_y(view);
     }
 
-    // --- 체크박스 클릭 (MD-6) --------------------------------------------------
+    /// 디버그 `LMP_LOG_LINE_Y=줄,줄,…`: 그릴 때마다 그 줄들이 화면(보이는 영역 위) 기준 어디에 있는지 로그.
+    /// 블록으로 그려진 줄은 블록 안 그 행 위치 (통합 테스트가 클릭 뒤 화면이 밀리지 않는지 본다).
+    fn log_line_y(&self, view: &gtk::TextView) {
+        let Some(v) = std::env::var_os("LMP_LOG_LINE_Y") else {
+            return;
+        };
+        if !crate::logging::enabled() {
+            return;
+        }
+        let Ok(inner) = self.inner.try_borrow() else {
+            return;
+        };
+        let vis = view.visible_rect();
+        let out: Vec<String> = v
+            .to_string_lossy()
+            .split(',')
+            .filter_map(|l| l.trim().parse::<usize>().ok())
+            .map(|l| {
+                let y = self.visual_line_y(&inner, l).map(|y| y - vis.y());
+                format!("{l}={}", y.map_or("?".into(), |y| y.to_string()))
+            })
+            .collect();
+        crate::logging::log(&format!("줄 위치 {}", out.join(" ")));
+    }
 
-    fn attach_checkbox_click(self: &Rc<Self>) {
+    /// 글자 위 층: 취소선. Pango 1.52.1은 굵은 한글 글자 묶음 가운데에 취소선 속성이 걸리면 선을 그리지 않는다
+    /// (pango-view로도 재현, docs/DEV.md 9절) — 그래서 태그로 그리지 않고 여기서 직접 그린다.
+    fn paint_above(&self, view: &gtk::TextView, snap: &gtk::Snapshot) {
+        let Ok(inner) = self.inner.try_borrow() else {
+            return;
+        };
+        let c = self.colors.borrow();
+        let buffer = view.buffer();
+        let vis = view.visible_rect();
+        let bottom = vis.y() + vis.height();
+        let mut metrics: Option<(f64, f64, f64)> = None; // (ascent, 선 위치, 두께) 본문 글자 기준 px
+        let (mut it, _) = view.line_at_y(vis.y());
+        loop {
+            let line = it.line();
+            let (y, _) = view.line_yrange(&it);
+            if y > bottom {
+                break;
+            }
+            if let Some(Some(p)) = inner.applied.get(line.max(0) as usize)
+                && p.r.spans.iter().any(|s| s.style == Style::Strike)
+            {
+                let (asc, pos, thick) = *metrics.get_or_insert_with(|| strike_metrics(view));
+                let mut scale = 1.0;
+                let mut color = &c.text;
+                for s in &p.r.spans {
+                    match s.style {
+                        Style::Heading(h) => scale = H_SCALE[h as usize - 1],
+                        Style::Muted | Style::Quote(_) | Style::Comment => color = &c.muted,
+                        _ => {}
+                    }
+                }
+                for s in p.r.spans.iter().filter(|s| s.style == Style::Strike) {
+                    for (x0, x1, top) in char_runs(view, &buffer, line, s.start, s.end) {
+                        let yy = (top as f64 + (asc - pos) * scale).round() as f32;
+                        let hh = (thick * scale).round().max(1.0) as f32;
+                        snap.append_color(
+                            color,
+                            &graphene::Rect::new(x0 as f32, yy, (x1 - x0) as f32, hh),
+                        );
+                    }
+                }
+            }
+            if !it.forward_line() {
+                break;
+            }
+        }
+    }
+
+    // --- 클릭: 체크박스 (MD-6), 블록 (MD-R6) ------------------------------------
+
+    fn attach_click(self: &Rc<Self>) {
         let g = gtk::GestureClick::new();
         g.set_button(gdk::BUTTON_PRIMARY);
         g.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -612,9 +1170,39 @@ impl Preview {
             if let Some(off) = p.checkbox_at(x, y) {
                 g.set_state(gtk::EventSequenceState::Claimed);
                 p.toggle_checkbox(off);
+            } else if let Some((line, byte)) = p.block_at(x, y) {
+                // 표 격자 클릭 → 그 셀 글자의 원문 위치로 커서 (표는 원문으로 바뀐다, TBL-2·MD-R6).
+                g.set_state(gtk::EventSequenceState::Claimed);
+                let buffer = p.view.buffer();
+                if let Some(it) = buffer.iter_at_line_index(line as i32, byte as i32) {
+                    crate::logging::log(&format!("블록 클릭 → {line}:{byte}"));
+                    p.view.grab_focus();
+                    buffer.place_cursor(&it);
+                }
             }
         });
         self.view.add_controller(g);
+    }
+
+    /// 위젯 좌표가 블록(표 격자) 위면 그 자리의 원문 위치 (버퍼 줄, 줄 안 바이트).
+    fn block_at(&self, x: f64, y: f64) -> Option<(usize, u32)> {
+        let v = &self.view;
+        let (bx, by) = v.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+        let (it, _) = v.line_at_y(by);
+        let inner = self.inner.try_borrow().ok()?;
+        let uid = inner.analysis.block_unit_of(it.line().max(0) as usize)?;
+        let unit = inner.analysis.unit(uid)?;
+        let anchor = unit.lines.start;
+        let p = inner.applied.get(anchor)?.as_ref()?;
+        if p.block_h <= 0 || p.r.raw {
+            return None;
+        }
+        let b = self.block_for(&inner.analysis, uid, &p.r)?;
+        let ait = v.buffer().iter_at_line(anchor as i32)?;
+        let (top, _) = v.line_yrange(&ait);
+        let x0 = v.iter_location(&ait).x();
+        let (rel, byte) = b.hit((bx - x0) as f64, (by - top) as f64);
+        Some((anchor + rel, byte))
     }
 
     /// 위젯 좌표 (x, y)가 렌더링된 체크박스 위면 그 `[`의 (줄, 줄 안 바이트).
@@ -624,7 +1212,7 @@ impl Preview {
         let (it, _) = v.line_at_y(by);
         let line = it.line();
         let inner = self.inner.try_borrow().ok()?;
-        let r = inner.applied.get(line as usize)?.as_ref()?;
+        let r = &inner.applied.get(line as usize)?.as_ref()?.r;
         if r.raw {
             return None;
         }
@@ -671,6 +1259,85 @@ fn glyph_rect(
 ) -> Option<gdk::Rectangle> {
     let i = buffer.iter_at_line_index(line, off as i32)?;
     Some(view.iter_location(&i))
+}
+
+/// 칸(`seg`, 줄 안 시작 `base`) 끝에 `pad` px를 더하는 letter-spacing 구간을 `out`에 넣는다 (TBL-3).
+///
+/// Pango는 letter-spacing을 글자 묶음 양쪽에 반씩 나눠 넣으므로, 보이는 글자 하나에만 주면 그 글자가 칸 가운데로
+/// 밀려 보인다. 그래서 칸 끝이 공백이면 그 공백에, 구분 줄 칸(`---`, `:-:`)이면 글자 전체에 고르게 나눠 주고
+/// (점선처럼 퍼진다), 그 밖에는 마지막 글자에 준다.
+fn pad_segment(seg: &str, base: u32, pad: i32, out: &mut Pads) {
+    let Some(last) = seg.chars().next_back() else {
+        return;
+    };
+    let end = base + seg.len() as u32;
+    let last_start = end - last.len_utf8() as u32;
+    let trimmed = seg.trim();
+    if !last.is_whitespace()
+        && !trimmed.is_empty()
+        && trimmed.bytes().all(|c| c == b'-' || c == b':')
+    {
+        let n = seg.chars().count() as i32;
+        let each = pad / n;
+        let rest = pad - each * (n - 1);
+        if each > 0 && n > 1 {
+            out.push((base, last_start, each));
+        }
+        out.push((last_start, end, rest));
+        return;
+    }
+    out.push((last_start, end, pad));
+}
+
+/// 렌더링된 줄의 왼쪽 여백 (인용 깊이 반영). 블록이 쓸 수 있는 너비를 정한다.
+fn left_margin(r: &LineRender) -> i32 {
+    let depth = r
+        .spans
+        .iter()
+        .filter_map(|s| match s.style {
+            Style::Quote(d) => Some(d as i32),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    MARGIN + QUOTE_STEP * depth
+}
+
+/// 본문 글꼴의 (ascent, 취소선 위치(기준선 위), 두께) px.
+fn strike_metrics(view: &gtk::TextView) -> (f64, f64, f64) {
+    let ctx = view.pango_context();
+    let m = ctx.metrics(ctx.font_description().as_ref(), None);
+    let px = |v: i32| v as f64 / gtk::pango::SCALE as f64;
+    (
+        px(m.ascent()),
+        px(m.strikethrough_position()),
+        px(m.strikethrough_thickness()).max(1.0),
+    )
+}
+
+/// 줄 안 바이트 `[start, end)`를 화면 줄마다 (x 시작, x 끝, 그 화면 줄 위 y)로 (버퍼 좌표).
+fn char_runs(
+    view: &gtk::TextView,
+    buffer: &gtk::TextBuffer,
+    line: i32,
+    start: u32,
+    end: u32,
+) -> Vec<(i32, i32, i32)> {
+    let mut out: Vec<(i32, i32, i32)> = Vec::new();
+    let Some(mut it) = buffer.iter_at_line_index(line, start as i32) else {
+        return out;
+    };
+    while it.line() == line && (it.line_index() as u32) < end && !it.ends_line() {
+        let r = view.iter_location(&it);
+        match out.last_mut() {
+            Some(last) if last.2 == r.y() => last.1 = last.1.max(r.x() + r.width()),
+            _ => out.push((r.x(), r.x() + r.width(), r.y())),
+        }
+        if !it.forward_char() {
+            break;
+        }
+    }
+    out
 }
 
 /// 체크박스 상자의 왼쪽 위 (버퍼 좌표). `r`은 `[` 글자 자리.
@@ -735,6 +1402,12 @@ fn create_tags(buffer: &gtk::TextBuffer) -> HashMap<Style, gtk::TextTag> {
         });
     }
     add(Style::Comment, &|_| {});
+    // 블록으로 접는 줄: 줄 간격 0. 받침 줄의 자리(pixels-above)는 높이별 태그가 덮어쓴다 (나중에 만든 태그가 우선).
+    add(Style::Collapse, &|t| {
+        t.set_pixels_above_lines(0);
+        t.set_pixels_below_lines(0);
+        t.set_pixels_inside_wrap(0);
+    });
     add(Style::Table, &|t| {
         t.set_family(Some(&crate::theme::fonts().mono_pango()));
         t.set_scale(TABLE_SCALE);
@@ -765,10 +1438,8 @@ fn create_tags(buffer: &gtk::TextBuffer) -> HashMap<Style, gtk::TextTag> {
     add(Style::Muted, &|_| {});
     add(Style::Strong, &|t| t.set_weight(700));
     add(Style::Emph, &|t| t.set_style(gtk::pango::Style::Italic));
-    add(Style::Strike, &|t| {
-        // 굵은 글자와 겹치면 GTK 4.14.5에서 취소선이 그려지지 않는다 (pango-view로는 그려짐, 원인 미확인).
-        t.set_strikethrough(true);
-    });
+    // 취소선은 태그 속성으로 그리지 않고 글자 위 층에 직접 그린다 (Pango 1.52.1 버그, paint_above).
+    add(Style::Strike, &|_| {});
     add(Style::Link, &|t| {
         t.set_underline(gtk::pango::Underline::Single)
     });
@@ -784,6 +1455,11 @@ fn create_tags(buffer: &gtk::TextBuffer) -> HashMap<Style, gtk::TextTag> {
     add(Style::TaskBox, &|t| {
         t.set_family(Some(&crate::theme::fonts().mono_pango()));
         t.set_scale(0.75);
+    });
+    // 원문 줄의 `- [ ]`: 고정폭으로 기호 사이를 넓힌다 (결함 B4, 바이트는 그대로).
+    add(Style::RawMarker, &|t| {
+        t.set_family(Some(&crate::theme::fonts().mono_pango()));
+        t.set_scale(TABLE_SCALE);
     });
     add(Style::BulletSlot, &|t| {
         t.set_letter_spacing(4 * gtk::pango::SCALE)
