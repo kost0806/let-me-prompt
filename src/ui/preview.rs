@@ -64,9 +64,11 @@ const NO_BASE: u8 = u8::MAX;
 const NEAR_LINES: usize = 60;
 /// 유휴 시간 한 번에 쓰는 최대 시간 (ms). 다음 키 입력을 이 이상 늦추지 않는다.
 const SWEEP_BUDGET_MS: f64 = 4.0;
-/// 화면에 보이는 줄 하나가 차지하는 최소 높이로 잡는 값 (px). 보이는 줄 범위의 끝을 이것으로 묶는다 ([`Preview::near_lines`]).
-/// 본문 줄은 약 23px, 작은 글꼴(코드·원문 표·기록 미리 보기의 빈 줄)도 10px을 넘는다. 표 격자로 접은 줄은 격자 행 높이만큼
-/// 자리를 차지하고, 그보다 낮은 줄(숨긴 setext 밑줄·이미지 줄)은 한 줄씩이라 이 값이면 넉넉하다.
+/// 화면에 보이는 줄(또는 격자 하나) 하나가 차지하는 최소 높이로 잡는 값 (px). 보이는 줄 범위의 끝을 이것으로 묶는다
+/// ([`Preview::near_lines`]). 본문 줄은 약 23px, 작은 글꼴(코드·원문 표·기록 미리 보기의 빈 줄)도 10px을 넘는다.
+/// 표 격자는 받침 줄의 `pixels-above`에 통째로 그리고 나머지 접힌 줄은 줄마다 2px 안팎이라, 격자 하나(받침 줄 + 접힌 줄)를
+/// 한 단위로 센다 (D45 ①: 200행 격자는 접힌 줄 199개가 400px쯤이라 줄로 세면 화면 안 줄을 빠뜨렸다).
+/// 그보다 낮은 줄(숨긴 setext 밑줄·이미지 줄)은 한 줄씩이라 이 값이면 넉넉하다.
 const MIN_LINE_PX: i32 = 8;
 
 struct Colors {
@@ -673,7 +675,7 @@ impl Preview {
             // 커서 근처는 커서(insert 표지) 줄만 본다: 선택이 문서 전체에 걸쳐도 상한을 지킨다 (원문 줄은 아래에서 따로).
             let (near, cursor) = if mapped && !reset {
                 (
-                    self.near_lines(n),
+                    self.near_lines(&inner.analysis, &raw, n),
                     l0.saturating_sub(NEAR_LINES)..(l0 + NEAR_LINES + 1).min(n),
                 )
             } else {
@@ -713,8 +715,12 @@ impl Preview {
             }
         } else {
             // 커서만 움직임: 보이는 곳 아래의 원문 줄은 유휴 시간에 (위와 같은 이유, 긴 코드 블록에 드나들 때).
+            // 커서 줄과 그 위의 원문 줄은 늘 지금: 위 줄 높이가 나중에 바뀌면 이번 프레임에 한 번 맞춘 커서 줄 위치(G3
+            // `restore_anchor`)가 밀린다 (D45 ①, 큰 표 격자 아래쪽 행을 누를 때).
             let below = if self.view.is_mapped() {
-                self.near_lines(n).end
+                self.near_lines(&inner.analysis, &raw, n)
+                    .end
+                    .max(l0.max(l1) + 1)
             } else {
                 n
             };
@@ -758,14 +764,25 @@ impl Preview {
     /// 보이는 영역 아래 끝의 줄은 화면 높이에 들어갈 수 있는 줄 수([`MIN_LINE_PX`])로 묶는다. 방금 넣은 줄은 GTK가
     /// 높이를 재기(검증) 전이라 높이가 0이어서, 큰 삽입 직후 `line_at_y(아래 끝)`이 넣은 줄을 모두 건너뛴 문서 끝 줄을
     /// 돌려주곤 했다 (4,000줄 넣기의 약 40%에서 범위가 `0..n` → 문서 전체를 동기로 칠함, M4 리뷰 2).
-    fn near_lines(&self, n: usize) -> Range<usize> {
+    /// 격자로 접은 표는 한 단위로 센다 (`raw`: 지금 원문으로 보이는 줄. 그 안의 표는 접히지 않음).
+    fn near_lines(&self, analysis: &Analysis, raw: &Range<usize>, n: usize) -> Range<usize> {
         let v = &self.view;
         let vis = v.visible_rect();
         let (top, _) = v.line_at_y(vis.y());
         let (bot, _) = v.line_at_y(vis.y() + vis.height());
         let top = top.line().max(0) as usize;
         let fit = (vis.height().max(0) / MIN_LINE_PX) as usize + 1;
-        let bot = (bot.line().max(0) as usize).clamp(top, top + fit);
+        let mut limit = top;
+        for _ in 0..fit {
+            if limit >= n {
+                break;
+            }
+            limit = match analysis.block_unit_of(limit).and_then(|u| analysis.unit(u)) {
+                Some(u) if !raw.contains(&limit) => u.lines.end.max(limit + 1),
+                _ => limit + 1,
+            };
+        }
+        let bot = (bot.line().max(0) as usize).clamp(top, limit.max(top));
         let a = top.saturating_sub(NEAR_LINES);
         let b = (bot + NEAR_LINES + 1).min(n);
         a..b.max(a)
@@ -815,7 +832,7 @@ impl Preview {
         // 지금 보이는 곳에 아직 칠하지 않은 줄(큰 삽입·전체 바꾸기로 생긴 줄)이 있으면 먼저. 줄 높이가 검증된 뒤라
         // 보이는 범위가 맞다.
         if self.view.is_mapped() {
-            for line in self.near_lines(n) {
+            for line in self.near_lines(&inner.analysis, &raw, n) {
                 if inner.applied[line].is_none() {
                     painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
                     if over() {

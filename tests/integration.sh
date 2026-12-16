@@ -1205,6 +1205,43 @@ t_table_click_cell() {   # MD-R6: 격자 셀을 누르면 그 글자의 원문 �
   expect_rc 0 && expect_bytes "$T/p.md" '| 환경 | 결과 |\n|:---|---:|\n| Chrome 131 | 재현됨Y |\n| ZFirefox 133 | **정상** |\n\n끝'
 }
 
+t_table_click_big() {   # MD-R6 + G3, D45 ①: 허용하는 가장 큰 격자 표(머리글 포함 200행)의 아래쪽 행을 표 끝이 화면 위쪽에 있을 때 눌러도 누른 행은 화면에서 그대로
+  new_case table_click_big
+  local R=199 i
+  { printf '머리\n\n| 번호 | 값 |\n|---|---|\n'; for i in $(seq "$R"); do printf '| r%d | v%d |\n' "$i" "$i"; done; printf '\n끝1\n끝2\n'; } >"$T/p.md"
+  local last=$(( 3 + R )) lines="" k
+  for k in $(seq 1 12); do lines+="$(( last - k + 1 )),"; done
+  export LMP_LOG_LINE_Y="${lines%,}"
+  # 고치기 전에는 미룬 원문 줄을 유휴 칠하기가 언제 칠하느냐에 따라 가끔(약 6번에 1번) 그대로였다: 세 번 띄워 본다.
+  local try step ly pick y yy ln after
+  for try in 1 2 3; do
+    start "$T/p.md" || return 1
+    key ctrl+End
+    sleep 0.4
+    # 휠로 조금씩 올려(커서는 그대로) 표 끝이 화면 위쪽에 오게 한다.
+    for step in $(seq 1 30); do
+      xdotool mousemove --window "$WID" 300 150 click 4; sleep 0.15
+      ly=$(line_y "$last")
+      [[ -n "$ly" && "$ly" != "?" ]] && (( ly > 20 )) && break
+    done
+    sleep 0.3
+    pick=""; y=""
+    for k in $(seq 1 12); do
+      ln=$(( last - k + 1 )); yy=$(line_y "$ln")
+      if [[ -n "$yy" && "$yy" != "?" ]] && (( yy > 10 && yy < 200 )); then pick=$ln; y=$yy; break; fi
+    done
+    [[ -n "$pick" ]] || { echo "  $try: 보이는 행 없음: $(grep -a '줄 위치 ' "$T/log" | tail -1)"; return 1; }
+    click_at $(( WIN_X0 + 35 )) $(( WIN_Y0 + y + 13 ))
+    grep -a '블록 클릭' "$T/log" | tail -1 | grep -q "→ $pick:2\$" || { echo "  $try: 클릭 위치: $(grep -a '블록 클릭' "$T/log" | tail -1) (기대 $pick:2)"; return 1; }
+    sleep 0.8
+    after=$(line_y "$pick")
+    (( after - y <= 2 && y - after <= 2 )) || { echo "  $try: 누른 행 $pick이 화면에서 움직임: $y → $after"; return 1; }
+    kill_case
+  done
+  unset LMP_LOG_LINE_Y
+  return 0
+}
+
 t_table_bytes_unchanged() {   # INT-5: 표가 있는 문서(CRLF, BOM)를 격자↔원문으로 오가고 눌러도 저장 바이트·수정 시각 그대로, 실행 취소도 안 건드림
   new_case table_bytes
   local doc='\xef\xbb\xbf앞 문단\r\n\r\n| 가 | 나 | 다 |\r\n|:-:|---|--:|\r\n| `a|b` | \\| | &amp; |\r\n| 아주 긴 셀 내용이 들어가서 창보다 넓어지는 표의 칸 아주 긴 셀 내용이 들어가서 창보다 넓어지는 표의 칸 | x | y |\r\n\r\n> | 인용 | 안 |\r\n> |---|---|\r\n> | 1 | 2 |\r\n\r\n끝'
@@ -3517,7 +3554,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   file_panel_defer file_close_wait file_settings syntax_inserted_file
   file_preedit_insert file_lone_cr file_unreadable file_drop_url file_replace_selection file_in_code_block
   preedit_late_commit
-  git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep
+  git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep table_click_big
 
   update_notice update_check_off update_no_notice update_state_corrupt)
 
