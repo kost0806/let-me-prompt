@@ -1492,6 +1492,39 @@ t_table_grid_resize() {   # TBL-1·2, EDIT-5: 편집 영역 너비가 바뀌어 
   expect_rc 0 && expect_quiet
 }
 
+t_table_grid_scale_keys() {   # TBL-1·2 + EDIT: 화면 배율이 바뀐 바로 그 프레임에 Ctrl+End·Ctrl+Home을 눌러도 커서 줄이 화면 안
+  # 배율이 바뀐 프레임에 접은 줄 높이를 다시 재며 표 줄 태그를 바꾸면, GTK가 미뤄 둔 커서 스크롤을 아직 안 잰 줄(추정 높이)로 계산해
+  # 끝 줄이 화면 아래 수천 px에 남았다(Ctrl+End). Ctrl+Home은 화면 맨 위 줄 고정이 키 이동을 덮어 첫 줄이 화면 위 수천 px에 있었다.
+  command -v xsettingsd >/dev/null || { echo "  (xsettingsd가 없어 건너뜀)"; return 77; }
+  new_case table_grid_scale_keys
+  printf 'Gdk/WindowScalingFactor 1\n' >"$T/xs.conf"
+  xsettingsd -c "$T/xs.conf" >"$T/xs.log" 2>&1 &
+  local xs=$!
+  sleep 0.5
+  local i j n sc round y
+  { printf '머리\n\n'; for j in $(seq 5); do printf '| 번호 | 값 |\n|---|---|\n'; for i in $(seq 60); do printf '| r%d 가 | 값 %d |\n' "$i" "$i"; done; printf '\n'; for i in $(seq 30); do printf '글 %d-%d\n' "$j" "$i"; done; printf '\n'; done; printf '마지막 줄\n'; } >"$T/p.md"
+  n=$(wc -l <"$T/p.md")
+  export LMP_LOG_LINE_Y="0,$(( n - 1 ))"
+  start "$T/p.md" || { kill "$xs"; return 1; }
+  sleep 0.8
+  for round in 1 2; do
+    for sc in 2 1; do
+      printf 'Gdk/WindowScalingFactor %d\n' "$sc" >"$T/xs.conf"; kill -HUP "$xs"
+      xdotool key --delay 0 ctrl+End; sleep 1.2
+      y=$(line_y $(( n - 1 )))
+      [[ "$y" =~ ^-?[0-9]+$ ]] && (( y >= 0 && y <= 300 )) || { echo "  $round회 배율 $sc + Ctrl+End: 끝 줄 y=$y (0~300이어야)"; kill "$xs"; return 1; }
+      printf 'Gdk/WindowScalingFactor %d\n' $(( 3 - sc )) >"$T/xs.conf"; kill -HUP "$xs"
+      xdotool key --delay 0 ctrl+Home; sleep 1.2
+      y=$(line_y 0)
+      [[ "$y" =~ ^-?[0-9]+$ ]] && (( y >= 10 && y <= 14 )) || { echo "  $round회 배율 $(( 3 - sc )) + Ctrl+Home: 첫 줄 y=$y (12여야)"; kill "$xs"; return 1; }
+    done
+  done
+  kill "$xs"
+  unset LMP_LOG_LINE_Y
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet
+}
+
 t_table_click_tall() {   # MD-R6 + G3, D45 ①: 칸이 여러 줄로 감겨 원문이 아주 긴 200행 표의 아래쪽 행을 표 끝이 화면 위쪽에 있을 때 눌러도 누른 행은 그대로
   # 커서 줄 고정은 표 첫 줄부터 커서 줄까지 한 화면씩 재는데, 걸음 수를 64번으로 묶던 빌드는 여기서 끝까지 닿지 못해 누른 행이 80px쯤 밀렸다.
   # 150단어 칸은 원문 행 하나가 한 화면보다 높다: 한 화면씩만 걷던 빌드는 걸음이 모자라 누른 행이 100px쯤 밀렸다.
@@ -3948,7 +3981,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   file_panel_defer file_close_wait file_settings syntax_inserted_file
   file_preedit_insert file_lone_cr file_unreadable file_drop_url file_replace_selection file_in_code_block
   preedit_late_commit file_request_during_settle file_in_code_closing
-  git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep table_click_big table_click_tall table_grid_gap table_grid_scale_live table_grid_resize
+  git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep table_click_big table_click_tall table_grid_gap table_grid_scale_live table_grid_scale_keys table_grid_resize
 
   update_notice update_notice_foreign_link update_check_off update_no_notice update_state_corrupt)
 

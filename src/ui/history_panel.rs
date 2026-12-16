@@ -303,6 +303,7 @@ impl HistoryPanel {
                 font_scale: VIEW_SCALE,
                 compact: true,
                 doc_dir: None,
+                width_hint: 0,
             },
         );
 

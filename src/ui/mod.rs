@@ -314,7 +314,18 @@ impl Editor {
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
             .filter(|d| !d.as_os_str().is_empty());
         let preview = (std::env::var_os("LMP_PREVIEW").is_none_or(|v| v != "off")).then(|| {
-            preview::Preview::attach(&lmp_view, &state, mode, appearance.palette(), doc_dir)
+            // 창이 뜨기 전 편집 영역 너비 짐작: 창 기본 크기에서 창 테두리를 뺀다. 합성 관리자가 없으면 GTK 기본 테마의
+            // `window.solid-csd`가 안쪽 여백 4px + 테두리 1px를 양쪽에 둔다 (합성이면 그림자는 창 크기 밖). 짐작이 맞으면 창이 뜰 때
+            // 표 격자를 다시 만들지 않는다 (docs/DEV.md 9절 "표 격자").
+            let width_hint = size.0 - if display.is_composited() { 0 } else { 10 };
+            preview::Preview::attach(
+                &lmp_view,
+                &state,
+                mode,
+                appearance.palette(),
+                doc_dir,
+                width_hint,
+            )
         });
         behavior::attach(&view, &state);
         // FILE-2: 넣는 글의 줄 끝은 문서 규칙(D19)을 따른다. CRLF 전용 문서면 CRLF.

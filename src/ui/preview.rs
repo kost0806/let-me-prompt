@@ -58,6 +58,8 @@ const HIDDEN_SCALE: f64 = 0.02;
 /// 줄 시작마다 태그 경계가 있으면 GTK가 캐시를 버리고 다시 계산한다.
 const BASE_TAGS: usize = 3;
 const NO_BASE: u8 = u8::MAX;
+/// 위치 맞추기 걸음(`Preview::walk`)이 한 프레임에 쓸 수 있는 시간. 넘으면 다음 프레임에 이어 간다.
+const WALK_BUDGET: std::time::Duration = std::time::Duration::from_millis(24);
 
 /// 접은 줄 높이 캐시(`Preview::folded`)에 두는 블록 수 상한.
 const FOLDED_CACHE: usize = 256;
@@ -120,6 +122,8 @@ type Pads = Vec<(u32, u32, i32)>;
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct Metrics {
     font_maps: (usize, usize),
+    /// 글꼴 맵의 변경 번호: 시험 글자 밖의 글꼴 구성 변경(fontconfig 다시 읽기 등)도 잡는다.
+    map_serials: (u32, u32),
     round: (bool, bool),
     font: String,
     /// 본문 글꼴 메트릭 (위젯 기본 컨텍스트: 격자를 잼).
@@ -173,6 +177,19 @@ pub struct Preview {
     anchor: Cell<Option<(i32, i32)>>,
     /// 위치를 맞추기 전 위에서부터 지금 재게 할 첫 줄 (`restore_anchor`): 화면 위에서 높이가 바뀐 줄 (`remeasure`).
     walk_from: Cell<Option<i32>>,
+    /// 지난 프레임에서 시간이 모자라 멈춘 걸음의 다음 시작 줄 (`walk`, 이번엔 여기서부터 이어 간다).
+    walk_resume: Cell<Option<i32>>,
+    /// 이 프레임(프레임 시계 번호)에는 이어 걷지 않는다 ([`Preview::walk_next_frame`]).
+    walk_hold: Cell<Option<i64>>,
+    /// 다시 잰 프레임에 커서가 움직였다 (키 이동): 화면 위 줄을 그 자리에 둔 다음 커서를 화면 안으로 ([`Self::reveal_cursor`]).
+    follow_cursor: Cell<bool>,
+    /// 지난번 그릴 때 커서(insert) 위치 (문자 오프셋). 레이아웃 단계에서 커서가 그 뒤 움직였는지 본다.
+    painted_insert: Cell<i32>,
+    /// 지난번 그린 뒤 커서 이동 키가 왔다 (`move-cursor`: 커서가 이미 문서 끝이라 그대로인 Ctrl+End도 GTK는 커서로 스크롤한다).
+    cursor_keyed: Cell<bool>,
+    /// 지난번 그린 화면의 맨 위 줄과 그 줄의 화면 위 y (`remeasure`가 글꼴 지표가 바뀐 프레임의 고정 줄로 쓴다: 그 프레임에는
+    /// 우리 처리기보다 먼저 도는 GtkRoot의 레이아웃 처리기가 줄을 다시 재며 이미 화면을 밀어 놓았다).
+    painted_top: Cell<Option<(i32, i32)>>,
     /// 문서 맨 위에서 위로 스크롤할 수 없어 대신 늘린 위 여백 px (결함 B2). 스크롤로 접을 수 있으면 접는다.
     top_extra: Cell<i32>,
     base_top: i32,
@@ -202,6 +219,8 @@ pub struct Preview {
     measured: RefCell<Option<([usize; 4], Metrics)>>,
     /// 레이아웃 단계에서 본 편집 영역 너비 ([`Self::remeasure`]; 0: 아직 모름).
     layout_width: Cell<i32>,
+    /// 창이 뜨기 전 편집 영역 너비 짐작 ([`ViewOpts::width_hint`]; 0: 모름).
+    width_hint: i32,
     /// 나머지 줄 칠하기: 다음에 볼 줄 (없으면 할 일 없음).
     sweep: Cell<Option<usize>>,
     /// 지금 훑기가 문서 맨 위(0)부터다: 끝나면 문서의 모든 블록을 한 번씩 본 것이라 캐시를 정리해도 된다.
@@ -240,18 +259,21 @@ pub struct ViewOpts {
     pub compact: bool,
     /// 편집 중인 파일의 폴더 (이미지 상대 경로 기준, IMG-5). 기록 미리 보기는 `None`.
     pub doc_dir: Option<PathBuf>,
+    /// 창이 뜨기 전 편집 영역 너비 짐작 px (0: 모름). 첫 칠하기가 이 너비로 격자를 만든다 ([`Preview::view_width`]).
+    pub width_hint: i32,
 }
 
 impl Preview {
     /// 버퍼에 처음 내용을 넣은 뒤, 다른 `insert-text` 처리기(behavior)보다 **먼저** 붙여야 한다.
     /// (리스트 이어쓰기가 insert-text 뒤에서 또 글을 넣을 때 줄 추적 순서가 맞도록.)
-    /// `doc_dir`: 편집 중인 파일의 폴더 (이미지 상대 경로 기준).
+    /// `doc_dir`: 편집 중인 파일의 폴더 (이미지 상대 경로 기준). `width_hint`: 창이 뜨기 전 편집 영역 너비 짐작 ([`ViewOpts`]).
     pub fn attach(
         view: &LmpTextView,
         state: &Rc<EditState>,
         mode: FileMode,
         palette: &Palette,
         doc_dir: Option<PathBuf>,
+        width_hint: i32,
     ) -> Rc<Self> {
         Self::attach_with(
             view,
@@ -264,6 +286,7 @@ impl Preview {
                 font_scale: 1.0,
                 compact: false,
                 doc_dir,
+                width_hint,
             },
         )
     }
@@ -320,6 +343,12 @@ impl Preview {
             pending_edits: RefCell::new(Vec::new()),
             anchor: Cell::new(None),
             walk_from: Cell::new(None),
+            walk_resume: Cell::new(None),
+            walk_hold: Cell::new(None),
+            follow_cursor: Cell::new(false),
+            painted_insert: Cell::new(-1),
+            cursor_keyed: Cell::new(false),
+            painted_top: Cell::new(None),
             top_extra: Cell::new(0),
             base_top: view.top_margin(),
             bottom_extra: Cell::new(0),
@@ -335,11 +364,12 @@ impl Preview {
             font_base: RefCell::new(None),
             folded: RefCell::new(HashMap::new()),
             measured: RefCell::new(None),
-            layout_width: Cell::new(0),
+            layout_width: Cell::new(opts.width_hint.max(0)),
+            width_hint: opts.width_hint.max(0),
             sweep: Cell::new(None),
             sweep_full: Cell::new(false),
             sweep_scheduled: Cell::new(false),
-            last_width: Cell::new(0),
+            last_width: Cell::new(opts.width_hint.max(0)),
             margin: opts.margin,
             read_only: opts.read_only,
             font_scale: opts.font_scale,
@@ -388,6 +418,14 @@ impl Preview {
         }
         this.attach_click();
         this.attach_anchor();
+        {
+            let w = Rc::downgrade(&this);
+            view.connect_move_cursor(move |_, _, _, _| {
+                if let Some(p) = w.upgrade() {
+                    p.cursor_keyed.set(true);
+                }
+            });
+        }
         {
             // 첫 칠하기에서 미룬 문법 강조를 창이 뜬 뒤 유휴 시간에 (SYN-4).
             let w = Rc::downgrade(&this);
@@ -484,9 +522,136 @@ impl Preview {
     /// 문서 맨 위에서 위로 스크롤할 수 없으면 위 여백을 늘리고, 문서 끝에서 아래로 스크롤할 수 없으면
     /// 아래 여백을 늘린다. 반대로 움직일 때는 늘려 둔 여백부터 쓴다.
     fn restore_anchor(&self) {
-        let Some((line, rel)) = self.anchor.take() else {
+        // 이번 프레임에 시간이 다 돼 멈춘 걸음은 다음 프레임에 (`walk_next_frame`).
+        if let Some(f) = self.walk_hold.get() {
+            if self
+                .view
+                .frame_clock()
+                .is_some_and(|c| c.frame_counter() == f)
+            {
+                return;
+            }
+            self.walk_hold.set(None);
+        }
+        // 걸음 시작 줄은 들어오자마자 가져간다: 아래에서 일찍 돌아가도 묵은 값이 다음 고정에 남지 않게.
+        let walk_from = self.walk_from.take();
+        let resume = self.walk_resume.take();
+        let follow = self.follow_cursor.take();
+        if let Some((line, rel)) = self.anchor.take() {
+            self.restore_line(line, rel, walk_from, resume, follow);
+        }
+        if follow && self.anchor.get().is_none() {
+            self.reveal_cursor();
+        }
+    }
+
+    /// 화면 위에서 시작한 높이 바뀐 줄을 한 화면씩 스크롤하며 지금 재게 한다 (`start`부터 `line`이 화면에 들 때까지).
+    /// 한 걸음은 한 화면을 잰다. 줄 하나가 한 화면보다 높아도(칸이 아주 길게 감긴 원문 표 행) 걸음 두 번마다 줄을 하나 이상
+    /// 지나므로(아래), 걸음 수를 그 사이 줄 수의 두 배로 묶어도 늘 `line`에 닿는다. 한 프레임에 [`WALK_BUDGET`]보다 오래
+    /// 걸리면 멈추고 다음 시작 줄을 돌려준다 (다음 프레임에 이어 간다: 아주 긴 문서에서 한 프레임이 수백 ms 멈췄다).
+    fn walk(&self, start: i32, line: i32, adj: &gtk::Adjustment) -> Option<i32> {
+        let v = &self.view;
+        let buffer = v.buffer();
+        let (Some(sit), Some(it)) = (buffer.iter_at_line(start), buffer.iter_at_line(line)) else {
+            return None;
+        };
+        let t0 = Instant::now();
+        let page = adj.page_size().max(1.0);
+        let mut y = v.line_yrange(&sit).0 as f64;
+        for _ in 0..=2 * (line - start).max(0) {
+            adj.set_value(y);
+            if y + page >= v.line_yrange(&it).0 as f64 || adj.value() < y - 0.5 {
+                break;
+            }
+            // 다음 걸음은 화면 아래 끝에 걸친 줄의 시작으로 (그 위 줄은 이번에 다 쟀다). 그 줄이 화면을 통째로 덮으면
+            // (이번에 잰 줄) 그 끝으로. 걸음 두 번마다 줄을 하나 이상 지난다. 아직 안 잰 줄의 끝(추정 높이)으로는 가지 않는다:
+            // 그 사이 줄을 건너뛰면 나중에 재어지며 다시 밀린다.
+            let (bit, _) = v.line_at_y((y + page) as i32);
+            let (by, bh) = v.line_yrange(&bit);
+            y = if (by as f64) > y {
+                by as f64
+            } else {
+                (by + bh) as f64
+            };
+            if t0.elapsed() >= WALK_BUDGET {
+                // 다음 프레임은 이번에 다 잰 줄 다음부터 (화면 아래 끝에 걸친 줄).
+                let (nit, _) = v.line_at_y(y as i32);
+                return Some(nit.line().clamp(start, line));
+            }
+        }
+        None
+    }
+
+    /// 멈춘 걸음을 다음 프레임에 이어 간다: 고정할 줄·이어 갈 줄·커서 보이게를 지금 다시 걸되 이번 프레임에는 쓰지 않게
+    /// 막고(`walk_hold`: 같은 프레임에서 되풀이되는 레이아웃 단계가 바로 이어 걸면 한 프레임이 그대로 길어졌다), 그린 뒤
+    /// 유휴 시간에 다음 프레임의 레이아웃 단계를 요청한다. 그사이 GTK가 유휴 시간에 줄을 재며 화면을 밀어도 다음 프레임은
+    /// 그리기 전에 고정 줄로 되돌린다.
+    fn walk_next_frame(&self, anchor: Option<(i32, i32)>, resume: Option<i32>, follow: bool) {
+        let Some(clock) = self.view.frame_clock() else {
             return;
         };
+        if anchor.is_some() {
+            self.anchor.set(anchor);
+            self.walk_resume.set(resume);
+        }
+        if follow {
+            self.follow_cursor.set(true);
+        }
+        self.walk_hold.set(Some(clock.frame_counter()));
+        glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
+            clock.request_phase(gtk::gdk::FrameClockPhase::LAYOUT);
+            glib::ControlFlow::Break
+        });
+    }
+
+    /// 커서(insert)가 화면 밖이면 그 사이 줄을 재며 커서까지 가서 최소한으로 스크롤해 보이게 한다 (`scroll_mark_onscreen`과
+    /// 같은 자리). 접은 줄 높이를 다시 잰 프레임에 키로 커서를 옮기면 GTK가 미뤄 둔 커서 스크롤을 아직 안 잰 줄(추정 높이)로
+    /// 계산해 커서가 수천 px 밖에 남았다 (Ctrl+End). 다 재기 전에 시간이 다 되면 다음 프레임에 이어 간다.
+    fn reveal_cursor(&self) {
+        let v = &self.view;
+        let Some(adj) = v.vadjustment() else { return };
+        let buffer = v.buffer();
+        let ins = buffer.iter_at_mark(&buffer.get_insert());
+        let line = ins.line();
+        let shown = |v: &gtk::TextView| {
+            let r = v.iter_location(&ins);
+            let vis = v.visible_rect();
+            if r.y() < vis.y() {
+                r.y() - vis.y()
+            } else if r.y() + r.height() > vis.y() + vis.height() {
+                r.y() + r.height() - vis.y() - vis.height()
+            } else {
+                0
+            }
+        };
+        if shown(v) == 0 {
+            return;
+        }
+        let (top_it, _) = v.line_at_y(v.visible_rect().y());
+        let from = top_it.line().min(line);
+        if self.walk(from, line, &adj).is_some() {
+            // 아직 다 재지 못했다: 지금까지 잰 높이로 커서를 보이게 하고 다음 프레임에 다시 본다.
+            self.walk_next_frame(None, None, true);
+        }
+        let d = shown(v);
+        if d != 0 {
+            crate::logging::log(&format!(
+                "커서 보이게: 줄 {line} {d}px (스크롤 {:.0})",
+                adj.value()
+            ));
+            adj.set_value(adj.value() + d as f64);
+        }
+    }
+
+    /// 줄 `line`을 화면 위에서 `rel` px 자리로 (`restore_anchor`).
+    fn restore_line(
+        &self,
+        line: i32,
+        rel: i32,
+        walk_from: Option<i32>,
+        resume: Option<i32>,
+        follow: bool,
+    ) {
         let v = &self.view;
         let Some(it) = v.buffer().iter_at_line(line) else {
             return;
@@ -497,41 +662,24 @@ impl Preview {
         // (위에서 아래로: 재는 줄이 늘 첫 문단 아래라 GTK의 화면 고정 보정이 끼지 않는다). 그 보정은 위 여백(`top_margin`)이
         // 있으면 한 번에 그만큼 화면을 밀어(GTK 4.14 `changed_handler`가 `yoffset`을 스크롤 값으로 그대로 씀), 화면 위 표 줄이
         // 나중에 재어질 때마다 맞춰 둔 커서 줄이 12px씩 밀렸다 (격자 표 아래쪽 행을 눌렀을 때, D45 ①).
-        // 접은 줄 높이를 다시 잰 뒤(`remeasure`)에는 높이가 바뀐 첫 줄(`walk_from`)부터.
-        // 한 걸음은 한 화면을 잰다. 줄 하나가 한 화면보다 높아도(칸이 아주 길게 감긴 원문 표 행) 걸음 두 번마다 줄을 하나 이상
-        // 지나므로(아래), 걸음 수를 그 사이 줄 수의 두 배로 묶어도 늘 커서 줄에 닿는다.
+        // 접은 줄 높이를 다시 잰 뒤(`remeasure`)에는 높이가 바뀐 첫 줄(`walk_from`)부터. 지난 프레임에 멈춘 걸음은 그 자리부터.
         let unit_start = self.inner.try_borrow().ok().and_then(|inner| {
             let u = inner
                 .analysis
                 .unit(inner.analysis.block_unit_of(line as usize)?)?;
             Some(u.lines.start as i32)
         });
-        let start = match (unit_start, self.walk_from.take()) {
+        let start = resume.or(match (unit_start, walk_from) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
-        };
+        });
         if let Some(start) = start.filter(|s| *s <= line)
             && let Some(sit) = v.buffer().iter_at_line(start)
             && v.line_yrange(&sit).0 < v.visible_rect().y()
+            && let Some(next) = self.walk(start, line, &adj)
         {
-            let page = adj.page_size().max(1.0);
-            let mut y = v.line_yrange(&sit).0 as f64;
-            for _ in 0..=2 * (line - start) {
-                adj.set_value(y);
-                if y + page >= v.line_yrange(&it).0 as f64 || adj.value() < y - 0.5 {
-                    break;
-                }
-                // 다음 걸음은 화면 아래 끝에 걸친 줄의 시작으로 (그 위 줄은 이번에 다 쟀다). 그 줄이 화면을 통째로 덮으면
-                // (이번에 잰 줄) 그 끝으로. 걸음 두 번마다 줄을 하나 이상 지난다. 아직 안 잰 줄의 끝(추정 높이)으로는 가지 않는다:
-                // 그 사이 줄을 건너뛰면 나중에 재어지며 다시 밀린다.
-                let (bit, _) = v.line_at_y((y + page) as i32);
-                let (by, bh) = v.line_yrange(&bit);
-                y = if (by as f64) > y {
-                    by as f64
-                } else {
-                    (by + bh) as f64
-                };
-            }
+            // 시간이 다 됐다: 이번 프레임은 지금까지 잰 높이로 맞추고, 다음 프레임에 이어 재며 다시 맞춘다.
+            self.walk_next_frame(Some((line, rel)), Some(next), follow);
         }
         let delta = measure();
         if delta == 0 {
@@ -738,6 +886,9 @@ impl Preview {
                 && y < vis.y() + vis.height()
             {
                 self.anchor.set(Some((ins.line(), y - vis.y())));
+                // 멈춰 둔 걸음이 있으면 버린다: 새 고정 줄은 그 표 첫 줄부터 다시 잰다.
+                self.walk_resume.set(None);
+                self.walk_hold.set(None);
                 // 이번 프레임 레이아웃에서 TextView가 바뀐 줄 높이를 다시 재게 한다 (`attach_anchor`).
                 self.view.queue_allocate();
                 if let Some(c) = self.view.frame_clock() {
@@ -1289,8 +1440,10 @@ impl Preview {
         let full = probe(&ltr, None);
         let grid = probe(&def, None);
         let fm = |c: &gtk::pango::Context| c.font_map().map_or(0, |f| f.as_ptr() as usize);
+        let ms = |c: &gtk::pango::Context| c.font_map().map_or(0, |f| f.serial());
         Metrics {
             font_maps: (fm(&ltr), fm(&def)),
+            map_serials: (ms(&ltr), ms(&def)),
             round: (
                 ltr.is_round_glyph_positions(),
                 def.is_round_glyph_positions(),
@@ -1359,18 +1512,35 @@ impl Preview {
         };
         let v = &self.view;
         let vis = v.visible_rect();
-        let (top_it, _) = v.line_at_y(vis.y());
-        let top = top_it.line();
-        let rel = v.line_yrange(&top_it).0 - vis.y();
+        // 화면 맨 위 줄: 글꼴 지표가 바뀌었으면(DPI 등) 지난번 그린 화면의 것. 이번 프레임에는 GTK가 모든 줄을 무효로 하고
+        // 우리보다 먼저 화면 줄을 다시 재며(GtkRoot 레이아웃 처리기) 화면을 이미 밀어 놓아, 지금 화면 위 줄을 잡으면 그 밀린
+        // 자리를 지켰다 (5천 줄 문서 +19px, 2만 줄 +75px).
+        let (top, rel) = self
+            .painted_top
+            .get()
+            .filter(|_| metrics)
+            .unwrap_or_else(|| {
+                let (top_it, _) = v.line_at_y(vis.y());
+                (top_it.line(), v.line_yrange(&top_it).0 - vis.y())
+            });
+        // 너비만 바뀌었으면 화면 아래 밖에서 시작하는 단위는 유휴 다시 훑기에 맡긴다: 그리지도 않고 화면 위 줄 자리에도 상관없다
+        // (창 크기를 끄는 동안 프레임마다 격자를 만들지 않게).
+        let buffer = v.buffer();
+        let below = |start: usize| {
+            !metrics
+                && buffer
+                    .iter_at_line(start as i32)
+                    .is_some_and(|it| v.line_yrange(&it).0 >= vis.y() + vis.height())
+        };
         let lines: Vec<usize> = inner
             .analysis
             .units
             .iter()
             .filter(|u| u.block.is_some() && u.lines.start < near.end && u.lines.end > near.start)
+            .filter(|u| !below(u.lines.start))
             .flat_map(|u| u.lines.clone())
             .filter(|l| inner.applied.get(*l).is_some_and(|a| a.is_some()))
             .collect();
-        let buffer = v.buffer();
         let raw = inner.raw.clone();
         let mut painted = 0;
         let mut first = None;
@@ -1387,6 +1557,14 @@ impl Preview {
             // 격자가 아직 추정인 받침 줄 자리에 그려지고(너비 변경 뒤 1~3프레임), 잴 때마다 화면이 위 여백만큼 밀렸다.
             if self.anchor.get().is_none() {
                 self.anchor.set(Some((top, rel)));
+                // 지난 프레임 뒤 키로 커서가 움직였다: GTK가 미뤄 둔 커서 스크롤은 다시 칠한 줄을 아직 재지 않은 높이로
+                // 계산하므로, 화면 맨 위 줄을 되돌린 다음 커서를 직접 보이게 한다 (`reveal_cursor`).
+                let b = v.buffer();
+                if self.cursor_keyed.get()
+                    || b.iter_at_mark(&b.get_insert()).offset() != self.painted_insert.get()
+                {
+                    self.follow_cursor.set(true);
+                }
             }
             if let Some(f) = first.filter(|f| *f <= top) {
                 self.walk_from
@@ -1413,6 +1591,13 @@ impl Preview {
         painted > 0
     }
 
+    /// 편집 영역 너비: 크기를 배정받기 전(창이 뜨기 전 첫 칠하기)에는 짐작([`ViewOpts::width_hint`]). 짐작이 맞으면 창이 뜰 때
+    /// 격자를 다시 만들지 않는다 (`remeasure`의 너비 비교, 그리기의 `last_width`). 틀리면 그 둘이 고친다.
+    fn view_width(&self) -> i32 {
+        let w = self.view.width();
+        if w > 0 { w } else { self.width_hint }
+    }
+
     fn font_base(&self) -> Rc<FontBase> {
         if let Some(f) = self.font_base.borrow().as_ref() {
             return f.clone();
@@ -1437,7 +1622,7 @@ impl Preview {
         r: &LineRender,
     ) -> Option<Rc<dyn BlockView>> {
         let unit = analysis.unit(uid)?;
-        let w = self.view.width();
+        let w = self.view_width();
         let avail = (w > 0).then(|| w - left_margin(r, self.margin) - self.margin);
         let base = self.font_base();
         if unit.kind == UnitKind::Image {
@@ -1746,6 +1931,15 @@ impl Preview {
         };
         let c = self.colors.borrow();
         let buffer = view.buffer();
+        self.painted_insert
+            .set(buffer.iter_at_mark(&buffer.get_insert()).offset());
+        self.cursor_keyed.set(false);
+        {
+            let vis = view.visible_rect();
+            let (it, _) = view.line_at_y(vis.y());
+            self.painted_top
+                .set(Some((it.line(), view.line_yrange(&it).0 - vis.y())));
+        }
         let width = view.width() as f32;
         if view.width() != self.last_width.get() {
             // 너비가 바뀌면 블록(넓은 표의 줄바꿈) 크기가 달라질 수 있다: 다시 훑는다.
