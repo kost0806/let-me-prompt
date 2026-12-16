@@ -1097,7 +1097,7 @@ mod tests {
     fn css_contains_tokens() {
         let c = css(&LIGHT);
         assert!(c.contains("#f6f6f8"));
-        assert!(c.contains("min-height: 34px"));
+        assert!(c.contains("min-height: 33px; /* + 아래 테두리 1px = 34px"));
         let d = css(&DARK);
         assert!(d.contains("#1e1e22"));
     }
