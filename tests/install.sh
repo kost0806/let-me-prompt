@@ -1,0 +1,400 @@
+#!/usr/bin/env bash
+# 설치·삭제(INS-1~5)와 화면 없을 때 대체 에디터(INS-6) 통합 테스트.
+#
+#   cargo build --release && tests/install.sh        # target/release/lmp
+#   LMP_BIN=target/debug/lmp tests/install.sh
+#   tests/install.sh install_yes purge               # 일부만
+#
+# 화면이 필요 없다 (설치 모드는 DISPLAY 값만 보고 연결하지 않는다). 모든 테스트는 임시 HOME·XDG_* 폴더에서
+# 돌고, 진짜 홈 폴더와 셸 설정은 건드리지 않는다. 가짜 gsettings·vi·대체 에디터를 PATH 앞에 둔다.
+# 대화형 질문 테스트는 util-linux `script`로 의사 터미널을 만든다 (없으면 그 테스트만 건너뜀).
+set -u
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BIN="${LMP_BIN:-$ROOT/target/release/lmp}"
+[[ "$BIN" = /* ]] || BIN="$ROOT/$BIN"
+if [[ ! -x "$BIN" ]]; then
+  echo "실행 파일이 없습니다: $BIN (cargo build --release 먼저)" >&2
+  exit 2
+fi
+
+WORK="$(mktemp -d /tmp/lmp-ins.XXXXXX)"
+trap '[[ -n "${KEEP:-}" ]] || rm -rf "$WORK"' EXIT
+export LC_ALL=C.UTF-8
+
+PASS=0
+FAIL=0
+FAILED=()
+T=""
+RC=""
+
+# new_case <이름>: 빈 홈과 가짜 명령 폴더를 만든다.
+new_case() {
+  T="$WORK/$1"
+  mkdir -p "$T/home" "$T/fake"
+  : >"$T/gsettings.log"
+  # 가짜 gsettings: get은 $T/center 값(기본 false), set은 기록만.
+  cat >"$T/fake/gsettings" <<EOF
+#!/bin/sh
+echo "\$*" >>"$T/gsettings.log"
+case "\$1" in
+  get) cat "$T/center" 2>/dev/null || echo false ;;
+  set) echo "\$4" >"$T/center" ;;
+esac
+EOF
+  chmod +x "$T/fake/gsettings"
+}
+
+# lmp_env <명령...>: 임시 환경에서 실행. HOME, SHELL(TSHELL, 기본 bash), DISPLAY(TDISPLAY, 기본 :99 — 연결하지 않음),
+# XDG_CURRENT_DESKTOP(TDESKTOP, 기본 GNOME), PATH(TPATH, 기본 가짜 명령 + /usr/bin:/bin), 그 밖은 EXTRA 배열 ("K=V").
+# run_lmp <인자...>: lmp를 실행 (표준 입력은 호출한 쪽 것). RC에 종료 코드, 출력은 $T/out·$T/err.
+lmp_env() {
+  ${TEXEC:-} env -i PATH="${TPATH:-$T/fake:/usr/bin:/bin}" HOME="$T/home" SHELL="${TSHELL:-/bin/bash}" \
+    LC_ALL=C.UTF-8 ${TDISPLAY-DISPLAY=:99} XDG_CURRENT_DESKTOP="${TDESKTOP:-ubuntu:GNOME}" \
+    "${EXTRA[@]}" "$@"
+}
+EXTRA=()
+run_lmp() {
+  lmp_env "$BIN" "$@" >"$T/out" 2>"$T/err"
+  RC=$?
+}
+
+fail() { echo "  $*"; return 1; }
+expect_rc() { [[ "$RC" == "$1" ]] || { fail "종료 코드 기대 $1, 실제 $RC"; sed 's/^/    | /' "$T/out" "$T/err" | head -30; return 1; }; }
+expect_out() { grep -qF -- "$1" "$T/out" || { fail "출력에 없음: $1"; sed 's/^/    | /' "$T/out" | head -40; return 1; }; }
+count_in() { grep -cF -- "$2" "$1" 2>/dev/null || true; }
+mode_of() { stat -c %a "$1"; }
+
+DESK="home/.local/share/applications/lmp.desktop"
+ICON="home/.local/share/icons/hicolor/scalable/apps/lmp.svg"
+LBIN="home/.local/bin/lmp"
+
+# --- 설치 -------------------------------------------------------------------------
+
+# INS-1·2·3·5: --yes로 전부.
+t_install_yes() {
+  new_case install_yes
+  printf 'alias ll="ls -l"\n' >"$T/home/.bashrc"
+  run_lmp --install --yes </dev/null
+  expect_rc 0 || return 1
+  [[ -x "$T/$LBIN" ]] || fail "실행 파일 없음" || return 1
+  [[ "$(mode_of "$T/$LBIN")" == 755 ]] || fail "실행 파일 권한 $(mode_of "$T/$LBIN")" || return 1
+  cmp -s "$BIN" "$T/$LBIN" || fail "실행 파일 내용 다름" || return 1
+  [[ "$(mode_of "$T/$DESK")" == 644 ]] || fail ".desktop 권한" || return 1
+  grep -qx "Exec=$T/home/.local/bin/lmp --settings" "$T/$DESK" || { fail "Exec 줄 다름: $(grep Exec "$T/$DESK")"; return 1; }
+  grep -qx "StartupWMClass=lmp" "$T/$DESK" || fail "StartupWMClass 없음" || return 1
+  cmp -s "$ROOT/data/lmp.svg" "$T/$ICON" || fail "아이콘 다름" || return 1
+  # 임시 파일이 남지 않음.
+  [[ -z "$(find "$T/home" -name '*.lmp-tmp.*')" ]] || fail "임시 파일 남음" || return 1
+  # INS-3
+  [[ "$(count_in "$T/home/.bashrc" '# >>> lmp (Let Me Prompt) >>>')" == 1 ]] || fail "bashrc 블록 수" || return 1
+  grep -qxF 'export VISUAL="$HOME/.local/bin/lmp"' "$T/home/.bashrc" || fail "VISUAL 줄 없음" || return 1
+  head -1 "$T/home/.bashrc" | grep -qF 'alias ll' || fail "기존 줄이 사라짐" || return 1
+  expect_out "alias claude='VISUAL=\"\$HOME/.local/bin/lmp\" claude'" || return 1
+  expect_out "git" || return 1
+  # INS-2: 꺼져 있던 값을 켰다.
+  grep -qx "set org.gnome.mutter center-new-windows true" "$T/gsettings.log" || fail "gsettings set 안 함" || return 1
+  # INS-5
+  expect_out "GTK 4." || return 1
+  # 설치한 VISUAL 줄이 실제 셸에서 그 경로가 되는지.
+  [[ "$(env -i HOME="$T/home" bash -c '. "$HOME/.bashrc"; echo "$VISUAL"')" == "$T/home/.local/bin/lmp" ]] \
+    || fail "bash에서 VISUAL 값 다름" || return 1
+  # stderr는 비어 있어야 한다.
+  [[ ! -s "$T/err" ]] || fail "stderr: $(head -3 "$T/err")"
+}
+
+# 두 번 실행해도 중복 없음, 설치한 실행 파일로 다시 실행하면 복사를 건너뜀.
+t_install_twice() {
+  new_case install_twice
+  run_lmp --install --yes </dev/null; expect_rc 0 || return 1
+  cp "$T/home/.bashrc" "$T/bashrc.1"
+  run_lmp --install --yes </dev/null; expect_rc 0 || return 1
+  cmp -s "$T/bashrc.1" "$T/home/.bashrc" || fail "두 번째에 bashrc가 바뀜" || return 1
+  expect_out "이미 있습니다" || return 1
+  # 켜져 있으면 묻지 않고 상태만.
+  expect_out "켜져 있음" || return 1
+  [[ "$(count_in "$T/gsettings.log" 'set ')" == 1 ]] || fail "gsettings set이 두 번" || return 1
+  local before; before=$(stat -c %i "$T/$LBIN")
+  lmp_env "$T/$LBIN" --install --yes </dev/null >"$T/out" 2>"$T/err"; RC=$?
+  expect_rc 0 || return 1
+  expect_out "이미 이 위치에서 실행 중" || return 1
+  [[ "$(stat -c %i "$T/$LBIN")" == "$before" ]] || fail "실행 파일을 다시 씀"
+}
+
+# 표준 입력이 파이프면 묻지 않는다 (y를 보내도 아니요).
+t_noninteractive() {
+  new_case noninteractive
+  printf 'x=1\n' >"$T/home/.bashrc"
+  printf 'y\ny\ny\n' | lmp_env "$BIN" --install >"$T/out" 2>"$T/err"; RC=$?
+  expect_rc 0 || return 1
+  expect_out "묻지 않음" || return 1
+  [[ "$(cat "$T/home/.bashrc")" == "x=1" ]] || fail "bashrc가 바뀜" || return 1
+  ! grep -q '^set' "$T/gsettings.log" || fail "gsettings set 실행됨" || return 1
+  expect_out "gsettings set org.gnome.mutter center-new-windows true" || return 1
+  expect_out 'export VISUAL="$HOME/.local/bin/lmp"' || return 1
+  [[ -x "$T/$LBIN" ]] || fail "실행 파일은 설치되어야 함"
+}
+
+# 터미널에서 묻는다: GNOME은 기본 N(빈 줄), 셸은 y.
+t_interactive() {
+  command -v script >/dev/null || { echo "  (script 없음: 건너뜀)"; return 0; }
+  new_case interactive
+  # 의사 터미널에 미리 넣은 답: 빈 줄(center-new-windows: 기본 아니요), y(셸).
+  { sleep 1; printf '\n'; sleep 0.5; printf 'y\n'; sleep 1; } \
+    | lmp_env script -qec "$BIN --install" /dev/null >"$T/out" 2>"$T/err"; RC=$?
+  expect_rc 0 || return 1
+  expect_out "켤까요? [y/N]" || return 1
+  expect_out "추가할까요? [y/N]" || return 1
+  ! grep -q '^set' "$T/gsettings.log" || fail "기본 N인데 gsettings set 실행됨" || return 1
+  grep -qxF 'export VISUAL="$HOME/.local/bin/lmp"' "$T/home/.bashrc" || fail "y인데 bashrc에 없음"
+}
+
+# --no-shell --no-gnome
+t_no_shell_no_gnome() {
+  new_case no_shell
+  run_lmp --install --yes --no-shell --no-gnome </dev/null
+  expect_rc 0 || return 1
+  [[ ! -e "$T/home/.bashrc" ]] || fail "bashrc를 만듦" || return 1
+  [[ ! -s "$T/gsettings.log" ]] || fail "gsettings를 부름" || return 1
+  expect_out "--no-shell" || return 1
+  expect_out 'export VISUAL' || return 1
+  [[ -x "$T/$LBIN" ]] || fail "실행 파일 없음"
+}
+
+# GNOME이 아니면 gsettings를 부르지 않는다. gsettings가 없으면 안내만.
+t_gnome_paths() {
+  new_case gnome_paths
+  TDESKTOP=KDE run_lmp --install --yes --no-shell </dev/null
+  expect_rc 0 || return 1
+  [[ ! -s "$T/gsettings.log" ]] || fail "GNOME 아닌데 gsettings 부름" || return 1
+  # gsettings가 PATH에 없음 (가짜 폴더 빼고, /usr/bin도 빼고 필요한 것만).
+  mkdir -p "$T/nogs"; ln -sf /bin/sh "$T/nogs/sh"
+  TPATH="$T/nogs" run_lmp --install --yes --no-shell </dev/null
+  expect_rc 0 || return 1
+  expect_out "확인하지 못했습니다" || return 1
+}
+
+# zsh(ZDOTDIR)와 fish(conf.d 파일), XDG_DATA_HOME·XDG_CONFIG_HOME.
+t_zsh_fish_xdg() {
+  new_case zsh_fish
+  mkdir -p "$T/zdot"
+  TSHELL=/usr/bin/zsh EXTRA=("ZDOTDIR=$T/zdot" "XDG_DATA_HOME=$T/xdata" "XDG_CONFIG_HOME=$T/xconf"); run_lmp --install --yes </dev/null
+  expect_rc 0 || return 1
+  grep -qxF 'export VISUAL="$HOME/.local/bin/lmp"' "$T/zdot/.zshrc" || fail "zshrc에 없음" || return 1
+  [[ -f "$T/xdata/applications/lmp.desktop" ]] || fail "XDG_DATA_HOME 무시" || return 1
+  [[ -f "$T/xdata/icons/hicolor/scalable/apps/lmp.svg" ]] || fail "아이콘 XDG_DATA_HOME 무시" || return 1
+  [[ ! -e "$T/$DESK" ]] || fail "기본 위치에도 설치함" || return 1
+  TSHELL=/usr/bin/fish EXTRA=("XDG_CONFIG_HOME=$T/xconf"); run_lmp --install --yes </dev/null
+  expect_rc 0 || return 1
+  grep -qxF 'set -gx VISUAL "$HOME/.local/bin/lmp"' "$T/xconf/fish/conf.d/lmp.fish" || fail "fish 파일 없음" || return 1
+  if command -v fish >/dev/null; then
+    [[ "$(env -i HOME="$T/home" XDG_CONFIG_HOME="$T/xconf" fish -c 'echo $VISUAL')" == "$T/home/.local/bin/lmp" ]] || fail "fish VISUAL"
+  fi
+  # 삭제: zshrc 블록, fish 파일 통째로.
+  EXTRA=("ZDOTDIR=$T/zdot" "XDG_DATA_HOME=$T/xdata" "XDG_CONFIG_HOME=$T/xconf"); run_lmp --uninstall </dev/null
+  expect_rc 0 || return 1
+  [[ ! -s "$T/zdot/.zshrc" ]] || fail "zshrc 블록 남음: $(cat "$T/zdot/.zshrc")" || return 1
+  [[ ! -e "$T/xconf/fish/conf.d/lmp.fish" ]] || fail "fish 파일 남음" || return 1
+  [[ ! -e "$T/xdata/applications/lmp.desktop" ]] || fail ".desktop 남음"
+}
+
+# ~/.local/bin/lmp가 다른 프로그램(LAMMPS)이면 덮어쓰지도 지우지도 않는다.
+t_foreign_binary() {
+  new_case foreign
+  mkdir -p "$T/home/.local/bin"
+  printf '#!/bin/sh\necho LAMMPS\n' >"$T/$LBIN"; chmod 755 "$T/$LBIN"
+  cp "$T/$LBIN" "$T/lammps"
+  run_lmp --install --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "LAMMPS" || return 1
+  cmp -s "$T/lammps" "$T/$LBIN" || fail "LAMMPS를 덮어씀" || return 1
+  [[ ! -e "$T/home/.bashrc" ]] || fail "실패했는데 bashrc를 고침" || return 1
+  run_lmp --uninstall </dev/null
+  cmp -s "$T/lammps" "$T/$LBIN" || fail "LAMMPS를 지움"
+}
+
+# --- 삭제 -------------------------------------------------------------------------
+
+# INS-4: 설치한 것만 정확히 지운다. 셸 설정은 원래 바이트 그대로.
+t_uninstall() {
+  new_case uninstall
+  printf 'alias ll="ls -l"\nexport VISUAL=vim\n' >"$T/home/.bashrc"
+  cp "$T/home/.bashrc" "$T/bashrc.orig"
+  mkdir -p "$T/home/.local/share/lmp/history" "$T/home/.config/lmp" "$T/home/.local/share/applications"
+  echo keep >"$T/home/.local/share/lmp/history/x.entry"
+  echo other >"$T/home/.local/share/applications/other.desktop"
+  run_lmp --install --yes </dev/null; expect_rc 0 || return 1
+  expect_out "VISUAL을 정하는 다른 줄" || return 1
+  printf '# user line after\n' >>"$T/home/.bashrc"
+  : >"$T/gsettings.log"
+  run_lmp --uninstall </dev/null
+  expect_rc 0 || return 1
+  [[ ! -e "$T/$LBIN" && ! -e "$T/$DESK" && ! -e "$T/$ICON" ]] || fail "파일이 남음" || return 1
+  cmp -s "$T/home/.bashrc" <(cat "$T/bashrc.orig"; printf '# user line after\n') \
+    || { fail "bashrc가 원래대로가 아님:"; cat -A "$T/home/.bashrc" | sed 's/^/    | /'; return 1; }
+  [[ -f "$T/home/.local/share/lmp/history/x.entry" ]] || fail "--purge 없이 기록을 지움" || return 1
+  [[ -f "$T/home/.local/share/applications/other.desktop" ]] || fail "다른 .desktop을 지움" || return 1
+  expect_out "--purge" || return 1
+  expect_out "center-new-windows false" || return 1
+  [[ ! -s "$T/gsettings.log" ]] || fail "삭제가 gsettings를 바꿈" || return 1
+  # 두 번째 삭제도 성공 (지울 것 없음).
+  run_lmp --uninstall </dev/null; expect_rc 0
+}
+
+# --purge: 목록을 보여 주고, 터미널이 아니면 --yes 없이는 지우지 않는다.
+t_purge() {
+  new_case purge
+  local cache="$T/xcache" state="$T/home/.local/state"
+  mkdir -p "$T/home/.local/share/lmp/history" "$cache/lmp/images" "$T/home/.config/lmp" "$state/lmp" \
+    "$T/home/.local/share/other" "$cache/other"
+  echo a >"$T/home/.local/share/lmp/history/a.entry"
+  echo b >"$cache/lmp/images/b.png"
+  echo c >"$T/home/.config/lmp/config.toml"
+  echo d >"$state/lmp/window"
+  EXTRA=("XDG_CACHE_HOME=$cache"); run_lmp --install --yes --no-shell </dev/null; expect_rc 0 || return 1
+  EXTRA=("XDG_CACHE_HOME=$cache"); run_lmp --uninstall --purge </dev/null
+  expect_rc 0 || return 1
+  # shellcheck disable=SC2088  # 출력의 ~ 표기를 그대로 찾는다
+  expect_out "~/.local/share/lmp" || return 1
+  expect_out "$cache/lmp" || return 1
+  # shellcheck disable=SC2088
+  expect_out "~/.config/lmp" || return 1
+  # shellcheck disable=SC2088
+  expect_out "~/.local/state/lmp" || return 1
+  expect_out "묻지 않음" || return 1
+  [[ -f "$T/home/.local/share/lmp/history/a.entry" ]] || fail "확인 없이 지움" || return 1
+  [[ ! -e "$T/$LBIN" ]] || fail "실행 파일은 지워야 함" || return 1
+  EXTRA=("XDG_CACHE_HOME=$cache"); run_lmp --uninstall --purge --yes </dev/null
+  expect_rc 0 || return 1
+  for d in "$T/home/.local/share/lmp" "$cache/lmp" "$T/home/.config/lmp" "$state/lmp"; do
+    [[ ! -e "$d" ]] || fail "남음: $d" || return 1
+  done
+  [[ -d "$T/home/.local/share/other" && -d "$cache/other" ]] || fail "다른 폴더를 지움"
+}
+
+# --- 도움말·옵션 ------------------------------------------------------------------
+
+t_help_version() {
+  new_case help
+  run_lmp --help; expect_rc 0 || return 1
+  for o in --install --uninstall --yes --no-shell --no-gnome --purge LMP_FALLBACK_EDITOR; do
+    expect_out "$o" || return 1
+  done
+  run_lmp --version; expect_rc 0 || return 1
+  grep -qE '^lmp [0-9]+\.[0-9]+\.[0-9]+$' "$T/out" || fail "버전 형식: $(cat "$T/out")" || return 1
+  run_lmp --install --bogus </dev/null; expect_rc 2 || return 1
+  grep -qF -- "--bogus" "$T/err" || fail "오류 문구 없음" || return 1
+  [[ ! -e "$T/$LBIN" ]] || fail "잘못된 옵션인데 설치함" || return 1
+  run_lmp --install --purge </dev/null; expect_rc 2
+}
+
+# --- 화면 없을 때 (INS-6) --------------------------------------------------------
+
+# 가짜 에디터: 인자·pid·부모 pid를 남기고, 받은 종료 코드로 끝난다.
+make_editor() {
+  cat >"$1" <<EOF
+#!/bin/sh
+{ echo "pid=\$\$ ppid=\$PPID"; for a in "\$@"; do echo "arg=\$a"; done; } >>"$T/editor.log"
+sleep "\${FE_SLEEP:-0}"
+exit "\${FE_RC:-0}"
+EOF
+  chmod +x "$1"
+}
+
+t_fallback_exec() {
+  new_case fallback_exec
+  make_editor "$T/fake/myedit"
+  : >"$T/editor.log"
+  # 인자가 들어 있는 LMP_FALLBACK_EDITOR, lmp 전용 옵션은 넘기지 않고 파일만.
+  # TEXEC=exec: 백그라운드 subshell이 곧 lmp가 되게 해서 $!가 lmp의 pid.
+  TDISPLAY="" EXTRA=("LMP_FALLBACK_EDITOR=myedit --wait" "FE_RC=7" "FE_SLEEP=1")
+  TEXEC="exec" lmp_env "$BIN" --theme dark "$T/a b.md" +3 >"$T/out" 2>"$T/err" &
+  local pid=$!
+  sleep 0.5
+  # exec: 같은 pid가 이제 lmp가 아니다 (sh 또는 에디터). lmp 프로세스가 남아 있지 않다.
+  local exe; exe=$(readlink "/proc/$pid/exe" 2>/dev/null)
+  wait "$pid"; RC=$?
+  expect_rc 7 || return 1
+  [[ -n "$exe" && "$exe" != *lmp* ]] || fail "pid $pid가 아직 lmp (exe=$exe): exec가 아님" || return 1
+  grep -qx "arg=--wait" "$T/editor.log" || fail "에디터 인자 없음: $(cat "$T/editor.log")" || return 1
+  grep -qx "arg=$T/a b.md" "$T/editor.log" || fail "파일 인자 다름: $(cat "$T/editor.log")" || return 1
+  [[ "$(grep -c '^arg=' "$T/editor.log")" == 2 ]] || fail "인자 수 다름: $(cat "$T/editor.log")" || return 1
+  # 에디터가 lmp의 pid 자체이거나 그 자식 (sh가 포크한 경우). 중간에 lmp가 끼지 않는다.
+  grep -qE "^pid=$pid |ppid=$pid\$" "$T/editor.log" || fail "프로세스 관계: $(head -1 "$T/editor.log"), lmp pid $pid" || return 1
+  [[ ! -s "$T/out" && ! -s "$T/err" ]] || fail "터미널 출력 있음"
+}
+
+# LMP_FALLBACK_EDITOR가 없으면 vi.
+t_fallback_vi() {
+  new_case fallback_vi
+  make_editor "$T/fake/vi"
+  : >"$T/editor.log"
+  TDISPLAY="" EXTRA=("FE_RC=3"); run_lmp "$T/p.md"
+  expect_rc 3 || return 1
+  grep -qx "arg=$T/p.md" "$T/editor.log" || fail "vi 인자: $(cat "$T/editor.log")" || return 1
+  # DISPLAY·WAYLAND_DISPLAY가 빈 문자열이어도 화면 없음.
+  : >"$T/editor.log"
+  TDISPLAY="DISPLAY= WAYLAND_DISPLAY=" EXTRA=("FE_RC=0"); run_lmp -- -dash.md
+  expect_rc 0 || return 1
+  grep -qx "arg=./-dash.md" "$T/editor.log" || fail "대시 파일: $(cat "$T/editor.log")"
+}
+
+# 대체 에디터가 다시 lmp를 부르면 설정한 에디터 대신 vi로 끝난다 (무한 반복 없음).
+t_fallback_loop() {
+  new_case fallback_loop
+  make_editor "$T/fake/vi"
+  : >"$T/editor.log"
+  # 1) LMP_FALLBACK_EDITOR=lmp 자신 (exec 반복)
+  TDISPLAY="" EXTRA=("LMP_FALLBACK_EDITOR=$BIN" "FE_RC=5"); lmp_env timeout 10 "$BIN" "$T/f.md" >"$T/out" 2>"$T/err"; RC=$?
+  expect_rc 5 || return 1
+  [[ "$(grep -c '^pid=' "$T/editor.log")" == 1 ]] || fail "vi 실행 횟수: $(cat "$T/editor.log")" || return 1
+  grep -qx "arg=$T/f.md" "$T/editor.log" || fail "인자: $(cat "$T/editor.log")" || return 1
+  # 2) lmp를 포크해서 부르는 감싼 스크립트
+  : >"$T/editor.log"
+  printf '#!/bin/sh\n"%s" "$@"\nexit $?\n' "$BIN" >"$T/fake/wrap"; chmod +x "$T/fake/wrap"
+  TDISPLAY="" EXTRA=("LMP_FALLBACK_EDITOR=wrap" "FE_RC=6"); lmp_env timeout 10 "$BIN" "$T/g.md" >"$T/out" 2>"$T/err"; RC=$?
+  expect_rc 6 || return 1
+  [[ "$(grep -c '^pid=' "$T/editor.log")" == 1 ]] || fail "vi 실행 횟수: $(cat "$T/editor.log")"
+  # 3) 정상적인 한 단계 더 (vi 안에서 git commit): 표식이 있어도 pid가 달라 설정한 에디터를 쓴다.
+  : >"$T/editor.log"
+  make_editor "$T/fake/myedit"
+  TDISPLAY="" EXTRA=("LMP_FALLBACK_EDITOR=myedit" "LMP_FALLBACK_PID=1" "LMP_FALLBACK_DEPTH=1"); run_lmp "$T/h.md"
+  expect_rc 0 || return 1
+  grep -qx "arg=$T/h.md" "$T/editor.log" || fail "중첩 실행: $(cat "$T/editor.log")"
+}
+
+# 화면이 없을 때 --settings·--install·파일 없는 모드는 짧은 오류, --uninstall·--help는 동작.
+t_headless_modes() {
+  new_case headless
+  for args in "--settings" "--install --yes" ""; do
+    # shellcheck disable=SC2086
+    TDISPLAY="" run_lmp $args </dev/null
+    expect_rc 1 || return 1
+    grep -q "화면이 없" "$T/err" || fail "오류 문구 없음 ($args): $(cat "$T/err")" || return 1
+    [[ "$(wc -l <"$T/err")" -le 1 ]] || fail "오류가 김" || return 1
+  done
+  [[ ! -e "$T/$LBIN" ]] || fail "화면 없이 설치함" || return 1
+  TDISPLAY="" run_lmp --help; expect_rc 0 || return 1
+  run_lmp --install --yes --no-shell --no-gnome </dev/null; expect_rc 0 || return 1
+  TDISPLAY="" run_lmp --uninstall </dev/null; expect_rc 0 || return 1
+  [[ ! -e "$T/$LBIN" ]] || fail "화면 없이 삭제가 안 됨"
+}
+
+ALL=(install_yes install_twice noninteractive interactive no_shell_no_gnome gnome_paths zsh_fish_xdg
+  foreign_binary uninstall purge help_version fallback_exec fallback_vi fallback_loop headless_modes)
+
+CASES=("$@")
+[[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")
+
+for c in "${CASES[@]}"; do
+  if out=$("t_$c" 2>&1); then
+    PASS=$((PASS + 1)); echo "ok   $c"
+    [[ -n "$out" ]] && echo "$out"
+  else
+    FAIL=$((FAIL + 1)); FAILED+=("$c"); echo "FAIL $c"; [[ -n "$out" ]] && echo "$out"
+  fi
+done
+
+echo
+echo "통과 $PASS, 실패 $FAIL"
+[[ $FAIL -eq 0 ]] || { echo "실패: ${FAILED[*]}"; exit 1; }

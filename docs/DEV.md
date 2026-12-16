@@ -606,6 +606,101 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
 
   메타만 먼저 읽고 본문을 나중에 읽는 방식은 쓰지 않았다 (1,000개 본문 전체 읽기가 6~8ms).
 
+## 설치·배포 (5단계: INS-1~6, D27)
+
+사용자용 설명은 [`README.md`](../README.md). 여기는 구현과 검증 방법.
+
+### 파일
+
+```
+src/cli.rs       실행 모드 판별(편집/설정/설치/삭제/도움말/버전), --help 문구, 터미널 출력이 허용되는 모드 처리
+src/install.rs   --install / --uninstall (순수 함수: 경로, 표식 블록 추가·삭제, .desktop 내용, 버전 비교 + 실행부)
+src/fallback.rs  화면 없을 때 대체 에디터 exec (INS-6)
+tests/install.sh        설치·삭제·대체 에디터 통합 테스트 (화면 필요 없음, 임시 HOME, 가짜 gsettings·vi)
+tests/gtk_min_version.py 실행 파일이 부르는 GTK·GLib·Pango 함수의 도입 버전 (INS-5)
+.github/workflows/ci.yml       push·PR: fmt, clippy -D warnings, test, 최소 GTK 확인, install.sh, integration.sh(Xvfb)
+.github/workflows/release.yml  v* 태그: 버전 확인 → release 빌드 → lmp-x86_64-linux + .sha256을 Release **초안**에
+```
+
+`main.rs`의 순서: ① `fallback::exec_if_headless()` (GTK·환경 변수 설정보다 먼저) ② `cli::run_terminal_mode()`
+(`--help`·`--version`·`--install`·`--uninstall`이면 여기서 끝) ③ `lmp::run()` (편집·설정, INT-8 출력 차단).
+`args.rs`는 새 옵션을 모르므로 편집 모드에서는 INT-9대로 무시된다.
+
+### 설치 (`lmp --install`)
+
+- 실행 파일: `current_exe()`를 읽어 `~/.local/bin/.lmp.lmp-tmp.<pid>`에 쓰고 0755, fsync 뒤 rename.
+  `canonicalize`가 같으면(이미 그 자리에서 실행) 건너뛴다. 그 자리의 파일에 `StartupWMClass=lmp`
+  바이트(내장 `.desktop` 내용이라 lmp 실행 파일에는 늘 있음)가 없으면 다른 프로그램(LAMMPS `lmp`, D9)으로 보고
+  덮어쓰지 않고 1로 끝난다. `--uninstall`도 그런 파일은 지우지 않는다.
+- `.desktop`·아이콘은 `include_str!`/`include_bytes!`로 내장(`data/`). `Exec=`의 첫 낱말만 설치한 절대 경로로 바꾼다
+  (Desktop Entry 인용 규칙: 공백 등이 있으면 큰따옴표, `%`는 `%%`). `XDG_DATA_HOME`(절대 경로일 때) 아래에 둔다.
+  `~/.local/bin`은 XDG 변수가 없어 언제나 `$HOME/.local/bin`.
+- 셸 설정: `$SHELL`의 이름으로 bash(`~/.bashrc`)·zsh(`$ZDOTDIR/.zshrc`)·fish(`$XDG_CONFIG_HOME/fish/conf.d/lmp.fish`) 중 하나.
+  넣는 내용은 `# >>> lmp (Let Me Prompt) >>>` … `# <<< lmp (Let Me Prompt) <<<` 사이 한 줄이고, 파일이 비어 있지 않으면
+  앞에 빈 줄 하나를 둔다. 삭제는 표식 사이와 그 앞 빈 줄 하나만 지워 원래 바이트로 돌아간다 (원래 파일이 줄바꿈으로
+  끝났을 때. 아니면 줄바꿈 하나가 남는다). 끝 표식이 없으면 건드리지 않는다. 심볼릭 링크면 가리키는 파일을 고치고,
+  원래 권한을 유지한다. 표식 블록이 이미 있으면 건너뛰고, 블록 밖에 다른 `VISUAL=` 줄이 있으면 알려만 준다.
+- GNOME 판별은 `XDG_CURRENT_DESKTOP`(콜론 목록에 `GNOME`). 값 확인·변경은 `gsettings` 명령을 실행한다
+  (설치 모드는 GTK를 초기화하지 않는다). `gsettings`가 없거나 스키마가 없으면 안내만.
+- 질문은 `isatty(0)`일 때만 읽는다. `--yes`는 모두 예, 터미널이 아니면 모두 아니요(안내만). 답은 `y`/`yes`/`예`/`네`/`ㅛ`.
+- 설치·삭제 모드에서는 모르는 옵션을 오류(코드 2)로 본다 (사람이 직접 치는 명령이라서. 편집 모드의 INT-9와 다름).
+
+### 최소 GTK 버전 (INS-5): `install::MIN_GTK` = 4.14
+
+조사 결과 (`tests/gtk_min_version.py`, `nm -D` + `/usr/include/gtk-4.0` 헤더의 `GDK_AVAILABLE_IN_4_x`):
+
+- **실행 파일이 부르는 함수**: GTK는 4.12가 가장 높다 (`gtk_css_provider_load_from_string`, `ui/appearance.rs`).
+  그 밖에 4.10: `gtk_alert_dialog_*`(설정 창 "모두 지우기" 확인), `gtk_widget_get_color`. GLib 2.54, Pango 1.50.
+  Rust는 `BIND_NOW`로 링크하므로 이 함수 중 하나라도 없는 GTK에서는 실행 파일이 아예 시작하지 않는다 (`undefined symbol`).
+  그래서 `--install`의 경고는 4.12~4.13에서만 보일 수 있다.
+- **빌드**: 기능 플래그 `v4_14`라 빌드에는 GTK 4.14 헤더가 필요하다. 플래그를 낮춰 `cargo check`한 결과:
+  `v4_12`에서 막히는 것은 `ui/textview.rs`의 `@implements gtk::AccessibleText`(GtkTextView가 4.14부터 구현하는
+  인터페이스를 Rust 타입에 표시만 함)와 `ui/behavior.rs`의 `gdk::ModifierType::NO_MODIFIER_MASK`(값 0인 상수) 둘뿐이다
+  (나머지 오류는 이 둘에서 번진 메서드 이름 모호함). `v4_10`은 여기에 `CssProvider::load_from_string`,
+  `v4_8`·`v4_6`은 `AlertDialog`·`update_property`·`accessible` 등이 더해진다.
+- 그래서 4.14로 정했다: 빌드·테스트한 버전이고 목표 배포판(Ubuntu 24.04·Fedora 40·Debian 13)이 모두 4.14 이상이다.
+  위 두 줄을 바꾸고 4.12 기계에서 확인하면 4.12까지 내릴 수 있다 (Ubuntu 23.10·Fedora 39, 둘 다 지원 종료).
+  Debian 12(4.8)·Ubuntu 22.04(4.6)는 `AlertDialog`·`load_from_string`을 다른 것으로 바꿔야 한다.
+- 새 GTK 함수를 쓰면 `tests/gtk_min_version.py`가 CI에서 `MIN_GTK`보다 높은 함수를 잡는다. 함수가 아닌 것
+  (속성 이름으로 설정하는 값, CSS, 동작 차이)은 이 검사로 알 수 없다.
+- 미리 빌드한 실행 파일은 ubuntu-24.04에서 빌드하므로 glibc 2.34 이상이 필요하다 (2.39 심벌 `pidfd_spawnp`·`pidfd_getpid`는 약한 참조).
+
+### 화면 없을 때 (INS-6)
+
+- `WAYLAND_DISPLAY`·`DISPLAY`가 둘 다 비었거나 없을 때만. 편집 모드면 `args::parse`의 파일 인자 하나만 넘긴다
+  (`--theme`, `+12` 등 lmp용 인자는 넘기지 않음. `-`로 시작하는 상대 경로는 `./`를 붙임).
+- `LMP_FALLBACK_EDITOR`가 있으면 `sh -c '<값> "$@"' '<값>' <파일>` (git과 같은 방식, 값에 인자 가능), 없으면 `vi <파일>`.
+  `std::os::unix::process::CommandExt::exec`로 프로세스를 바꾼다 (포크 없음, 종료 코드가 그대로 호출자에게).
+  exec에 실패하면 stderr에 한 줄, 종료 코드 127.
+- 반복 막기: exec할 때 `LMP_FALLBACK_PID=<지금 pid>`, `LMP_FALLBACK_DEPTH=<n+1>`을 넘긴다. 화면 없는 lmp가
+  자기 pid나 부모 pid가 `LMP_FALLBACK_PID`와 같거나 깊이가 4 이상이면, 설정한 에디터 대신 `vi`를 exec한다.
+  vi 안에서 `:!git commit`처럼 정상적으로 한 단계 더 들어간 경우는 pid가 달라 설정한 에디터를 그대로 쓴다.
+- 파일 없는 파이프 모드(INT-10)는 화면이 없으면 오류(코드 1): 대체 에디터의 화면이 표준 출력으로 나가 버리므로.
+- `--settings`·`--install`은 화면이 없으면 stderr 한 줄 + 코드 1. `--uninstall`·`--help`·`--version`은 그대로 동작.
+- 편집 모드 출력 금지(INT-8)의 예외: 이 경로의 오류 문구는 화면이 없을 때만 나온다 (창을 띄울 수 없으니 알릴 곳이 터미널뿐).
+
+### 테스트
+
+```sh
+cargo build --release
+tests/install.sh                  # 15개. 대화형 질문은 util-linux `script`로 의사 터미널을 만들어 확인
+tests/install.sh fallback_exec    # 일부만, KEEP=1이면 임시 폴더를 남김
+tests/gtk_min_version.py -v       # 버전별 함수 목록
+actionlint .github/workflows/*.yml
+```
+
+- `tests/install.sh`는 `env -i`로 임시 `HOME`·`XDG_*`만 넘기고, 가짜 `gsettings`(`get`은 파일 값, `set`은 기록)와
+  가짜 `vi`·대체 에디터를 `PATH` 앞에 둔다. 진짜 홈과 셸 설정은 건드리지 않는다. fish가 있으면 설치한 conf.d 파일을
+  실제 fish로 읽어 `VISUAL` 값을 확인한다 (bash도 같은 확인). zsh는 파일 내용만 본다.
+- exec 확인: 백그라운드로 띄운 lmp의 pid를 잡고, 0.5초 뒤 `/proc/<pid>/exe`가 lmp가 아니며 가짜 에디터가 그 pid이거나
+  그 자식인지 본다. 반복 확인은 `LMP_FALLBACK_EDITOR`가 lmp 자신인 경우와 lmp를 포크해서 부르는 스크립트인 경우.
+- CI의 `ubuntu-24.04` 러너는 root가 아니다. `tests/integration.sh`는 그 경우 `setpriv` 없이 돈다.
+
+### 릴리스
+
+`Cargo.toml` 버전을 올리고 같은 이름의 태그(`v0.1.0`)를 push하면 `release.yml`이 초안을 만든다. 공개(Publish)는
+GitHub에서 사람이 누른다 (D27: 외부 공개는 할 때마다 사용자 확인). 태그와 버전이 다르면 실패한다. aarch64는 아직 없다.
+
 ## 시작 시간 (NFR-2, 참고치)
 
 이 컨테이너(GPU 없음, Xvfb, llvmpipe)에서 release 빌드, 로그의 "첫 프레임" 값(`after-paint` 첫 번째까지, exec 기준은 /proc 10ms 단위):

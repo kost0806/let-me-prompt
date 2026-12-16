@@ -1,0 +1,159 @@
+# Let Me Prompt (`lmp`)
+
+Claude Code, Codex CLI 같은 터미널 에이전트의 외부 에디터(`$VISUAL`)로 쓰는 작은 마크다운 편집 창입니다.
+입력창에서 `Ctrl+G`를 누르면 마우스가 있는 모니터 가운데에 창이 뜨고, 마크다운을 렌더링된 모양으로 보면서
+프롬프트를 쓸 수 있습니다. 창을 닫으면 저장되고 터미널 입력창으로 돌아갑니다.
+
+파일에는 언제나 직접 친 마크다운 원문이 그대로 저장됩니다. 한글 입력기(ibus-hangul)를 쓰는 GNOME 환경을
+기준으로 만들었습니다. 실행 파일 하나이고, 시스템 GTK 4 말고는 필요한 것이 없습니다.
+
+## 지원 환경
+
+- **1순위: GNOME Wayland** (Mutter + ibus-hangul)
+- 2순위: Linux X11
+- **GTK 4.14 이상**: Ubuntu 24.04, Fedora 40, Debian 13 이상. libadwaita는 쓰지 않습니다.
+- Linux 전용입니다. Windows·macOS는 지원하지 않습니다.
+- 화면이 없는 곳(SSH 등)에서는 편집 창 대신 다른 에디터로 넘깁니다 (아래 "화면이 없을 때").
+
+## 설치
+
+어떤 방법이든 마지막에 `lmp --install`을 실행합니다. 사용자 폴더에만 설치하므로 root가 필요 없습니다.
+
+### 소스에서
+
+Rust(1.85 이상)와 GTK 빌드용 헤더가 필요합니다.
+
+```sh
+sudo apt-get install -y libgtk-4-dev        # Fedora: sudo dnf install gtk4-devel
+cargo install --git https://github.com/kost0806/popup-editor --locked
+lmp --install                               # ~/.cargo/bin/lmp 를 ~/.local/bin/lmp 로 복사해 설치
+```
+
+### 미리 빌드한 실행 파일
+
+[Releases](https://github.com/kost0806/popup-editor/releases)에서 x86_64 실행 파일 `lmp-x86_64-linux`와
+`lmp-x86_64-linux.sha256`을 받습니다.
+
+```sh
+sha256sum -c lmp-x86_64-linux.sha256
+chmod +x lmp-x86_64-linux
+./lmp-x86_64-linux --install                # ~/.local/bin/lmp 로 복사
+```
+
+받은 파일은 설치 뒤 지워도 됩니다. 시작하자마자 `undefined symbol: gtk_...` 오류가 나면 시스템 GTK가 너무 오래된 것입니다.
+
+### `lmp --install`이 하는 일
+
+1. 실행 파일을 `~/.local/bin/lmp`에 복사합니다 (이미 그 자리에서 실행했으면 건너뜀).
+   그 자리에 Let Me Prompt가 아닌 다른 프로그램(예: LAMMPS의 `lmp`)이 있으면 덮어쓰지 않고 멈춥니다.
+2. 앱 목록 항목과 아이콘을 설치합니다:
+   `~/.local/share/applications/lmp.desktop`, `~/.local/share/icons/hicolor/scalable/apps/lmp.svg`
+   (`XDG_DATA_HOME`을 따름). 앱 목록의 Let Me Prompt 아이콘은 설정 창을 엽니다.
+3. GTK 버전이 최소 요구보다 낮으면 알려 줍니다.
+4. GNOME이면 `center-new-windows` 상태를 보여 주고, 꺼져 있으면 켤지 묻습니다 (기본 아니요).
+5. 셸 설정에 넣을 `VISUAL` 줄을 보여 주고, 원하면 쓰는 셸(`$SHELL`) 설정에 추가합니다 (기본 아니요).
+   bash는 `~/.bashrc`, zsh는 `~/.zshrc`(`ZDOTDIR`), fish는 `~/.config/fish/conf.d/lmp.fish`.
+   추가한 줄은 `# >>> lmp (Let Me Prompt) >>>` 표식으로 감싸서 `lmp --uninstall`이 그 부분만 지웁니다.
+
+옵션:
+
+| 옵션 | 뜻 |
+|---|---|
+| `-y`, `--yes` | 모든 질문에 '예' (center-new-windows 켜기, 셸 설정에 추가, `--purge` 확인) |
+| `--no-shell` | 셸 설정 파일을 건드리지 않음 (넣을 줄만 보여 줌) |
+| `--no-gnome` | `center-new-windows`를 확인하지 않음 |
+| `--purge` | `--uninstall`과 함께: 기록·이미지·설정도 지움 |
+
+표준 입력이 터미널이 아니면(스크립트, 파이프) 아무것도 묻지 않고 '아니요'로 처리하며 안내만 출력합니다.
+설치는 그래픽 세션의 터미널에서 실행하세요 (화면이 없으면 오류로 끝납니다).
+
+## 설정
+
+### 에디터로 등록 (`VISUAL`)
+
+Claude Code와 Codex는 `VISUAL` → `EDITOR` 순서로 에디터를 찾습니다.
+
+```sh
+export VISUAL="$HOME/.local/bin/lmp"          # bash·zsh
+set -gx VISUAL "$HOME/.local/bin/lmp"         # fish
+```
+
+- 분자동역학 프로그램 LAMMPS의 실행 파일도 이름이 `lmp`라서, `lmp` 대신 절대 경로를 씁니다.
+- `VISUAL`은 git 커밋 메시지 등 다른 프로그램도 씁니다. Claude Code·Codex에서만 쓰려면 `VISUAL` 대신 별칭을 넣으세요:
+
+  ```sh
+  alias claude='VISUAL="$HOME/.local/bin/lmp" claude'
+  alias codex='VISUAL="$HOME/.local/bin/lmp" codex'
+  ```
+
+  fish:
+
+  ```fish
+  function claude; VISUAL=$HOME/.local/bin/lmp command claude $argv; end
+  function codex; VISUAL=$HOME/.local/bin/lmp command codex $argv; end
+  ```
+
+### GNOME에서 창을 모니터 가운데에 (`center-new-windows`)
+
+GNOME Wayland에서는 창 위치를 GNOME(Mutter)이 정합니다. 마우스가 있는 모니터 가운데에 뜨게 하려면 한 번 켜 둡니다.
+모든 앱의 새 창에 적용되는 전역 설정입니다.
+
+```sh
+gsettings set org.gnome.mutter center-new-windows true     # 끄기: ... false
+```
+
+X11에서는 lmp가 직접 가운데에 놓으므로 필요 없습니다.
+
+### 그 밖의 설정
+
+`lmp --settings`(또는 앱 목록의 아이콘)로 설정 창을 엽니다. 테마, 글꼴, 창 크기, 단축키, 기록 보관 개수,
+이미지 보관 기간 등을 바꿀 수 있고, 값은 `~/.config/lmp/config.toml`에 바로 저장됩니다.
+
+### 화면이 없을 때
+
+`WAYLAND_DISPLAY`와 `DISPLAY`가 둘 다 없으면(예: SSH 접속) lmp는 창을 띄우지 않고 `LMP_FALLBACK_EDITOR`
+(없으면 `vi`)로 바로 바뀌어 실행됩니다. 그래서 `VISUAL`을 전역으로 걸어 둬도 SSH에서 `git commit`이 깨지지 않습니다.
+값에 인자를 넣어도 됩니다.
+
+```sh
+export LMP_FALLBACK_EDITOR="nano -w"
+```
+
+## 사용법
+
+```sh
+lmp 파일.md                  # 편집 (보통은 Claude Code·Codex가 Ctrl+G로 실행)
+lmp                          # 빈 창. 저장하고 닫으면 내용을 표준 출력으로
+lmp --theme dark 파일.md     # 테마 강제 (light|dark|system)
+lmp --settings               # 설정 창
+lmp --help                   # 도움말
+```
+
+| 키 | 동작 |
+|---|---|
+| `Ctrl+Enter` | 저장하고 닫기 (창 닫기·✕ 버튼도 같음) |
+| `Shift+Esc` | 바꾼 내용을 버리고 닫기 (버린 내용도 기록에 남음) |
+| `Esc` | 아무 동작 없음 (실수로 닫히지 않게) |
+| `Ctrl+R` | 기록 열기: 예전에 쓴 프롬프트를 검색해 다시 넣기 |
+| `Ctrl+V` | 클립보드의 이미지를 PNG로 저장하고 그 경로를 마크다운 링크로 넣기 |
+| `Tab` | 들여쓰기 |
+
+저장·닫기·기록 단축키는 설정 창에서 바꿀 수 있습니다. 편집 중에는 터미널에 아무것도 출력하지 않습니다
+(에이전트 화면이 깨지지 않게). 디버그 로그가 필요하면 `LMP_LOG=/tmp/lmp.log`를 지정하세요.
+
+## 삭제
+
+```sh
+lmp --uninstall              # 실행 파일, 앱 목록 항목, 아이콘, 셸 설정에 넣은 줄
+lmp --uninstall --purge      # 위 + 기록·이미지·설정·상태 폴더 (목록을 보여 주고 확인)
+```
+
+`--purge`가 지우는 폴더: `~/.local/share/lmp`(기록), `~/.cache/lmp`(이미지), `~/.config/lmp`(설정),
+`~/.local/state/lmp`(창 크기 등). 각각 `XDG_*_HOME`을 따릅니다.
+`center-new-windows`는 되돌리지 않습니다 (다른 앱에도 걸린 설정이라서). 되돌리는 명령만 알려 줍니다.
+`cargo install`로 설치했다면 `cargo uninstall lmp`도 실행하세요.
+
+## 개발
+
+- [`docs/DEV.md`](docs/DEV.md): 빌드, 테스트, 모듈 구조, 설계 결정
+- [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md): 요구사항

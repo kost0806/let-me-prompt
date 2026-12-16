@@ -1,0 +1,53 @@
+# 태그(v*)를 푸시하면 x86_64 실행 파일과 sha256을 GitHub Release **초안**에 올린다 (D27).
+# 공개(Publish)는 사람이 GitHub에서 직접 누른다: 외부 공개는 할 때마다 사용자가 확인한다.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: x86_64 실행 파일
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: 빌드에 필요한 패키지
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 태그와 Cargo.toml 버전이 같은지
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "태그 $GITHUB_REF_NAME 와 Cargo.toml 버전 $version 이 다릅니다" >&2
+            exit 1
+          fi
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - name: 최소 GTK 버전 확인 (INS-5)
+        run: tests/gtk_min_version.py target/release/lmp
+      - name: 올릴 파일
+        run: |
+          mkdir dist
+          cp target/release/lmp dist/lmp-x86_64-linux
+          (cd dist && sha256sum lmp-x86_64-linux > lmp-x86_64-linux.sha256)
+          ./dist/lmp-x86_64-linux --version
+          cat dist/lmp-x86_64-linux.sha256
+      - name: Release 초안에 올리기
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --draft --verify-tag --title "Let Me Prompt $tag" \
+              --notes "x86_64 Linux 실행 파일. 받은 뒤: \`chmod +x lmp-x86_64-linux && ./lmp-x86_64-linux --install\` (README 참고). 시스템 GTK 4.14 이상 필요."
+          fi
+          gh release upload "$tag" dist/lmp-x86_64-linux dist/lmp-x86_64-linux.sha256 --clobber

@@ -4,11 +4,14 @@
 //! 분리된 모듈에 두고 단위 테스트한다. GTK 계층은 [`ui`]에만 있다.
 
 pub mod args;
+pub mod cli;
 pub mod config;
 pub mod document;
 pub mod editing;
+pub mod fallback;
 pub mod history;
 pub mod history_index;
+pub mod install;
 pub mod logging;
 pub mod markdown;
 pub mod paths;
