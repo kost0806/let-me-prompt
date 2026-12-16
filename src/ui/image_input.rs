@@ -194,9 +194,12 @@ pub enum Notice {
         /// 이미지 버튼에서 고른 것처럼 이미지만 기대했는가 (예전 문구).
         images_only: bool,
     },
-    /// 크기 제한을 넘은 파일이 있음 (FILE-4). 다른 것은 넣었으면 `inserted`. [경로만 넣기] 버튼을 보인다.
+    /// 크기 제한을 넘은 파일(FILE-4)이나, 펜스 블록 안이라 넣을 수 없는 파일(바깥 블록을 닫는 줄이 있음, D45 ⑤)이 있음.
+    /// 다른 것은 넣었으면 `inserted`. [경로만 넣기] 버튼을 보인다.
     TooBig {
         files: Vec<TooBig>,
+        /// 바깥 펜스 블록을 닫는 줄이 있어 넣지 않은 파일 (D45 ⑤).
+        in_code: Vec<PathBuf>,
         limits: Limits,
         inserted: Option<Summary>,
     },
@@ -234,10 +237,23 @@ impl Notice {
             }
             Notice::TooBig {
                 files,
+                in_code,
                 limits,
                 inserted,
             } => {
-                let mut s = if files.len() == 1 {
+                let code = match in_code.len() {
+                    0 => String::new(),
+                    1 => format!(
+                        "코드 블록 안에는 넣을 수 없어요 · {} · 바깥 블록을 닫는 줄이 있어요",
+                        files::display_name(&in_code[0])
+                    ),
+                    n => format!(
+                        "코드 블록 안에는 넣을 수 없어요 · 파일 {n}개에 바깥 블록을 닫는 줄이 있어요"
+                    ),
+                };
+                let mut s = if files.is_empty() {
+                    code
+                } else if files.len() == 1 {
                     let f = &files[0];
                     let size = match f.lines {
                         Some(n) => format!("{}줄 (한도 {}줄)", group(n), group(limits.max_lines)),
@@ -255,6 +271,12 @@ impl Notice {
                         group(limits.max_lines)
                     )
                 };
+                if !files.is_empty() && !in_code.is_empty() {
+                    s.push_str(&format!(
+                        " · 코드 블록 안이라 {}개는 넣지 않았어요",
+                        in_code.len()
+                    ));
+                }
                 if let Some(i) = inserted {
                     s.push_str(&format!(" · {}", i.message()));
                 }
@@ -283,6 +305,7 @@ enum Item {
     /// 파일 내용 블록 (작업 스레드에서 만든 재료, 펜스는 넣을 자리를 보고 정함).
     Text {
         name: String,
+        path: PathBuf,
         block: files::ContentBlock,
         lines: usize,
         bytes: u64,
@@ -306,13 +329,18 @@ struct JobResult {
 }
 
 type NotifyFn = Box<dyn Fn(Notice)>;
+/// 조합 확정을 기다리는 동안 미룬 요청 (D45 ④).
+type Queued = Box<dyn FnOnce(&ImageInput)>;
 
 /// 작업 하나의 자리표: 넣을 자리(마크)와 요청한 때의 세대, 넣는 방식.
 struct Ticket {
     /// 넣을 자리 (선택 영역이 있었으면 그 시작, 왼쪽 gravity).
     mark: gtk::TextMark,
-    /// 요청한 때 선택 영역이 있었으면 그 끝 (오른쪽 gravity). 넣을 때 `mark`..여기를 지우고 넣는다 (D43 ⑥).
-    sel_end: Option<gtk::TextMark>,
+    /// 요청한 때 선택 영역이 있었으면 그 끝 (왼쪽 gravity: 끝 자리에 친 글자는 범위 밖)과 그때 선택했던 글.
+    /// 넣을 때 `mark`..여기의 글이 그 글과 같을 때만 지우고 넣는다 (D43 ⑥, D45 ②). 다르면 지우지 않고 `mark` 자리에 넣기만.
+    sel_end: Option<(gtk::TextMark, String)>,
+    /// 넣지 않을 항목 (끌어다 놓은·붙여 넣은 목록의 파일이 아닌 URI, D45 ⑥). 넣지 않은 수에 센다.
+    skipped: Vec<String>,
     generation: u64,
     /// [`ImageInput::pending`]에 세었는가 (파일 선택 창은 파일을 고른 뒤부터 센다).
     counted: bool,
@@ -345,6 +373,11 @@ pub struct ImageInput {
     deferred: RefCell<Vec<(JobResult, Ticket)>>,
     /// 다음 붙여넣기를 반대 방식으로 (`Ctrl+Shift+V`, FILE-3).
     paste_flip: Cell<bool>,
+    /// 조합 확정을 기다리는 중 ([`Self::settle_then`]). 그동안 온 붙여넣기·놓기는 `queue`에 차례로 (D45 ④).
+    settling: Cell<bool>,
+    queue: RefCell<std::collections::VecDeque<Queued>>,
+    /// 파일 선택 창이 열려 있음 (D45 ④: 그동안 단축키·버튼 넣기 요청은 무시).
+    dialog: Cell<bool>,
     me: Weak<Self>,
 }
 
@@ -389,6 +422,9 @@ impl ImageInput {
             hold: Cell::new(false),
             deferred: RefCell::new(Vec::new()),
             paste_flip: Cell::new(false),
+            settling: Cell::new(false),
+            queue: RefCell::new(std::collections::VecDeque::new()),
+            dialog: Cell::new(false),
             me: me.clone(),
         });
         {
@@ -449,9 +485,16 @@ impl ImageInput {
     /// 한글 조합 중이면 먼저 확정한 뒤 `then`을 부른다 (D43 ③·⑪, [`super::behavior::settle_preedit`]).
     /// 조합 중이 아니면 바로 부른다. 넣을 자리(자리표)는 `then` 안에서 정한다: 늦게(비동기로) 오는 확정도 자리 앞에 들어가게.
     /// 기다리는 동안은 진행 중 작업으로 센다 (닫기가 기다림, D33). 그사이 문서가 통째로 바뀌면 조합 문자열을 직접 넣지 않는다.
+    /// 이미 확정을 기다리는 중이면 `then`은 그 뒤에 차례대로 부른다 (붙여넣기·놓기를 잇기, D45 ④).
     pub fn settle_then(&self, why: &str, then: impl FnOnce(&ImageInput) + 'static) {
-        let generation = self.generation.get();
         self.pending.set(self.pending.get() + 1);
+        if self.settling.get() {
+            crate::logging::log(&format!("조합 확정을 기다리는 중: {why} 요청은 그 뒤에"));
+            self.queue.borrow_mut().push_back(Box::new(then));
+            return;
+        }
+        self.settling.set(true);
+        let generation = self.generation.get();
         let (wv, wt) = (self.me.clone(), self.me.clone());
         super::behavior::settle_preedit(
             &self.view,
@@ -462,12 +505,28 @@ impl ImageInput {
                     .is_some_and(|t| t.generation.get() == generation)
             },
             move || {
-                if let Some(this) = wt.upgrade() {
+                let Some(this) = wt.upgrade() else { return };
+                this.settling.set(false);
+                this.pending.set(this.pending.get().saturating_sub(1));
+                then(&this);
+                loop {
+                    let next = this.queue.borrow_mut().pop_front();
+                    let Some(f) = next else { break };
                     this.pending.set(this.pending.get().saturating_sub(1));
-                    then(&this);
+                    f(&this);
                 }
             },
         );
+    }
+
+    /// 조합 확정을 기다리는 중.
+    pub fn settling(&self) -> bool {
+        self.settling.get()
+    }
+
+    /// 단축키·버튼의 새 넣기 요청을 받지 않을 때: 조합 확정을 기다리는 중이거나 파일 선택 창이 열려 있음 (D45 ④).
+    pub fn request_busy(&self) -> bool {
+        self.settling.get() || self.dialog.get()
     }
 
     /// 자리표를 만든다 (`it` 자리, 없으면 커서 자리: 선택 영역이 있으면 그 영역). 조합은 [`Self::settle_then`]으로 먼저 확정해 둔다.
@@ -477,7 +536,10 @@ impl ImageInput {
         let (it, sel_end) = match it {
             Some(it) => (it, None),
             None => match b.selection_bounds() {
-                Some((s, e)) => (s, Some(b.create_mark(None, &e, false))),
+                Some((s, e)) => {
+                    let text = b.text(&s, &e, true).to_string();
+                    (s, Some((b.create_mark(None, &e, true), text)))
+                }
                 None => (b.iter_at_mark(&b.get_insert()), None),
             },
         };
@@ -487,6 +549,7 @@ impl ImageInput {
         Ticket {
             mark: b.create_mark(None, &it, true),
             sel_end,
+            skipped: Vec::new(),
             generation: self.generation.get(),
             counted: count,
             mode: self.opts.mode.flipped(flip),
@@ -507,7 +570,7 @@ impl ImageInput {
         self.uncount(&mut t);
         let b = self.view.buffer();
         b.delete_mark(&t.mark);
-        if let Some(m) = t.sel_end.take() {
+        if let Some((m, _)) = t.sel_end.take() {
             b.delete_mark(&m);
         }
     }
@@ -540,20 +603,29 @@ impl ImageInput {
                         .read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT)
                         .await;
                     let Some(this) = w.upgrade() else { return };
-                    let files: Vec<PathBuf> = r
+                    let (files, remote) = r
                         .ok()
                         .and_then(|v| v.get::<gdk::FileList>().ok())
-                        .map(|l| l.files().iter().filter_map(|f| f.path()).collect())
+                        .map(|l| split_files(&l))
                         .unwrap_or_default();
+                    let mut t = t;
+                    t.skipped = remote;
                     if files.is_empty() {
                         // 로컬 파일이 없음(원격 URI 등): 글자가 있으면 글자를 붙여 넣는다 (GTK 기본 동작과 같게).
                         // 그사이 패널이 열렸거나 문서가 통째로 바뀌었으면 넣지 않는다 (D33).
                         if has_text && !this.hold.get() && !this.stale(&t) {
                             let b = this.view.buffer();
                             let at = b.iter_at_mark(&t.mark);
-                            match t.sel_end.as_ref().map(|m| b.iter_at_mark(m)) {
-                                // 선택 영역이 그대로면 GTK 기본 붙여넣기처럼 선택을 바꾼다.
-                                Some(e) if e.offset() > at.offset() => {
+                            match t
+                                .sel_end
+                                .as_ref()
+                                .map(|(m, text)| (b.iter_at_mark(m), text))
+                            {
+                                // 선택 영역이 그대로면 GTK 기본 붙여넣기처럼 선택을 바꾼다 (D45 ②).
+                                Some((e, text))
+                                    if e.offset() > at.offset()
+                                        && b.text(&at, &e, true) == *text =>
+                                {
                                     b.select_range(&at, &e);
                                     b.paste_clipboard(&cb, None, true);
                                 }
@@ -620,7 +692,7 @@ impl ImageInput {
             let v = &this.view;
             let files = match value.get::<gdk::FileList>() {
                 Ok(list) => match local_files(&list) {
-                    Some(f) => Some(f),
+                    Some(f) => Some((f, split_files(&list).1)),
                     // 미리 읽기가 끝나기 전에 놓은 경우: 받지 않는다. 이때는 글자 놓기로 넘기지 못하고 놓기가 실패로 끝난다
                     // (`drop`이 불린 뒤라 reject로 넘길 수 없음). 끌어 오는 동안 읽기가 끝나므로 드묾.
                     None => return false,
@@ -628,19 +700,24 @@ impl ImageInput {
                 Err(_) => None,
             };
             let job = match files {
-                Some(files) => {
+                Some((files, remote)) => {
                     let flip = shift_held(v);
                     crate::logging::log(&format!(
-                        "끌어다 놓기: 파일 {}개{}",
+                        "끌어다 놓기: 파일 {}개{}{}",
                         files.len(),
+                        if remote.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", 파일이 아닌 항목 {}개", remote.len())
+                        },
                         if flip { " (Shift)" } else { "" }
                     ));
-                    (Job::Files(files), flip)
+                    (Job::Files(files), flip, remote)
                 }
                 None => match value.get::<gdk::Texture>() {
                     Ok(tex) => {
                         crate::logging::log("끌어다 놓기: 그림");
-                        (Job::Texture(tex), false)
+                        (Job::Texture(tex), false, Vec::new())
                     }
                     Err(_) => return false,
                 },
@@ -663,8 +740,10 @@ impl ImageInput {
                     it.line(),
                     it.line_offset()
                 ));
-                let (job, flip) = job;
-                this.run(job, this.ticket(Some(it), true, flip));
+                let (job, flip, remote) = job;
+                let mut t = this.ticket(Some(it), true, flip);
+                t.skipped = remote;
+                this.run(job, t);
             });
             true
         });
@@ -705,9 +784,11 @@ impl ImageInput {
         let w = self.me.clone();
         let parent = parent.clone();
         crate::logging::log(&format!("파일 선택 창 열기 ({kind:?}, {:?})", t.mode));
+        self.dialog.set(true);
         glib::MainContext::default().spawn_local(async move {
             let r = d.open_multiple_future(Some(&parent)).await;
             let Some(this) = w.upgrade() else { return };
+            this.dialog.set(false);
             let files: Vec<PathBuf> = match r {
                 Ok(model) => (0..model.n_items())
                     .filter_map(|i| model.item(i).and_downcast::<gio::File>())
@@ -783,8 +864,11 @@ impl ImageInput {
     }
 
     /// 작업이 끝났다: 패널이 열려 있으면 쌓아 두고, 아니면 넣는다.
-    fn finish(&self, r: JobResult, mut t: Ticket) {
+    fn finish(&self, mut r: JobResult, mut t: Ticket) {
         self.uncount(&mut t);
+        // 파일이 아닌 URI는 넣지 않은 수에 센다 (D45 ⑥).
+        r.rejected
+            .extend(t.skipped.drain(..).map(|u| (u, Reject::NotRegular)));
         if self.hold.get() {
             crate::logging::log("기록 패널이 열려 있어 이미지 링크는 패널을 닫을 때 넣음");
             self.deferred.borrow_mut().push((r, t));
@@ -803,6 +887,7 @@ impl ImageInput {
             } else if !r.too_big.is_empty() {
                 Notice::TooBig {
                     files: r.too_big,
+                    in_code: Vec::new(),
                     limits,
                     inserted: None,
                 }
@@ -834,7 +919,56 @@ impl ImageInput {
         }
         let b = self.view.buffer();
         let mut at = b.iter_at_mark(&t.mark);
-        let sel_end = t.sel_end.as_ref().map(|m| b.iter_at_mark(m));
+        // 넣는 블록이 시작하는 줄에서 펜스 코드 블록 안인가 (D43 ⑦). 커서 앞에 글자가 있으면 블록은 다음 줄에서 시작한다.
+        // (선택 영역은 넣을 자리 뒤라 지워도 이 값은 같다.)
+        let outer = {
+            let mut ls = at;
+            ls.set_line_offset(0);
+            let before = b.text(&ls, &at, true);
+            let mut upto = b.text(&b.start_iter(), &ls, true).to_string();
+            if !before.trim().is_empty() {
+                upto.push_str(&before);
+                upto.push('\n');
+            }
+            crate::markdown::open_fence(&upto)
+        };
+        // 바깥 블록을 닫는 줄이 있는 내용은 넣지 않는다 (D45 ⑤): 안내 + [경로만 넣기].
+        let mut in_code = Vec::new();
+        if let Some((c, n)) = outer {
+            r.items.retain(|i| match i {
+                Item::Text { path, block, .. } if block.closes_outer(c, n) => {
+                    in_code.push(path.clone());
+                    false
+                }
+                _ => true,
+            });
+        }
+        if !in_code.is_empty() {
+            crate::logging::log(&format!(
+                "코드 블록 안: 바깥 블록을 닫는 줄이 있어 넣지 않음 {in_code:?}"
+            ));
+        }
+        if r.items.is_empty() {
+            self.abandon(t);
+            self.notify(Notice::TooBig {
+                files: r.too_big,
+                in_code,
+                limits,
+                inserted: None,
+            });
+            return;
+        }
+        let outer = outer.map(|(c, _)| c);
+        // 선택했던 글이 그대로일 때만 바꾼다 (D45 ②): 작업하는 사이 그 범위를 고쳤으면 지우지 않고 자리에 넣기만.
+        let sel_end = t.sel_end.as_ref().and_then(|(m, text)| {
+            let e = b.iter_at_mark(m);
+            if e.offset() > at.offset() && b.text(&at, &e, true) == *text {
+                Some(e)
+            } else {
+                crate::logging::log("선택했던 글이 바뀌어 선택을 지우지 않고 넣음");
+                None
+            }
+        });
         self.abandon(t);
         // 사용자 동작 하나 → Ctrl+Z 한 번에 넣은 것 전체(바꾼 선택 영역 포함)가 되돌아간다 (IMG-6, FILE-5, D43 ⑥).
         // GTK 실행 취소 기록은 바로 뒤에 친 글자를 앞 넣기와 합친다 (그러면 Ctrl+Z가 넣은 것과 친 글자를 같이 지운다).
@@ -857,13 +991,6 @@ impl ImageInput {
         }
         let before = b.text(&ls, &at, true);
         let after = b.text(&at, &le, true);
-        // 넣는 블록이 시작하는 줄에서 펜스 코드 블록 안인가 (D43 ⑦). 커서 앞에 글자가 있으면 블록은 다음 줄에서 시작한다.
-        let mut upto = b.text(&b.start_iter(), &ls, true).to_string();
-        if !before.trim().is_empty() {
-            upto.push_str(&before);
-            upto.push('\n');
-        }
-        let outer = crate::markdown::open_fence(&upto).map(|(c, _)| c);
         let full = b.text(&b.start_iter(), &b.end_iter(), true);
         let mut next_image = images::next_number(&full);
         let mut summary = Summary {
@@ -889,6 +1016,7 @@ impl ImageInput {
                     block,
                     lines,
                     bytes,
+                    ..
                 } => {
                     pieces.push(Piece::Block(block.render(outer)));
                     summary.texts.push((name.clone(), *lines, *bytes));
@@ -930,11 +1058,12 @@ impl ImageInput {
                 text.chars().count()
             ));
         }
-        let n = if r.too_big.is_empty() {
+        let n = if r.too_big.is_empty() && in_code.is_empty() {
             Notice::Inserted { summary }
         } else {
             Notice::TooBig {
                 files: r.too_big,
+                in_code,
                 limits,
                 inserted: Some(summary),
             }
@@ -946,6 +1075,19 @@ impl ImageInput {
 /// 파일 목록 중 로컬 경로. 하나도 없으면 `None` (원격 URI만: 기본 동작으로 넘긴다, D43 ⑧).
 fn local_files(list: &gdk::FileList) -> Option<Vec<PathBuf>> {
     local_paths(list.files().iter().map(|f| f.path()))
+}
+
+/// 파일 목록을 (로컬 경로, 로컬이 아닌 항목의 URI)로 나눈다 (D45 ⑥: 뒤의 것은 넣지 않은 수에 셈).
+fn split_files(list: &gdk::FileList) -> (Vec<PathBuf>, Vec<String>) {
+    let mut local = Vec::new();
+    let mut remote = Vec::new();
+    for f in list.files() {
+        match f.path() {
+            Some(p) => local.push(p),
+            None => remote.push(f.uri().to_string()),
+        }
+    }
+    (local, remote)
 }
 
 fn local_paths(paths: impl IntoIterator<Item = Option<PathBuf>>) -> Option<Vec<PathBuf>> {
@@ -995,6 +1137,7 @@ fn do_file(dir: Option<&Path>, f: &Path, opts: FileOptions, out: &mut JobResult)
     match files::read_open(&mut h, opts.limits) {
         Ok(t) => out.items.push(Item::Text {
             name,
+            path: f.to_path_buf(),
             block: files::ContentBlock::new(f, &t.text, eol),
             lines: t.lines,
             bytes: t.bytes,
@@ -1129,6 +1272,7 @@ mod tests {
                     bytes,
                     lines: None,
                 }],
+                in_code: Vec::new(),
                 limits: Limits {
                     max_bytes,
                     max_lines: 5000,
@@ -1178,6 +1322,10 @@ mod tests {
             gio::File::for_path("/tmp/x.txt"),
         ]);
         assert_eq!(local_files(&list), Some(vec![PathBuf::from("/tmp/x.txt")]));
+        // 섞인 목록: 파일이 아닌 항목은 넣지 않은 수로 센다 (D45 ⑥).
+        let (local, remote) = split_files(&list);
+        assert_eq!(local, vec![PathBuf::from("/tmp/x.txt")]);
+        assert_eq!(remote, vec!["http://example.com/a.txt".to_string()]);
     }
 
     #[test]
@@ -1305,6 +1453,7 @@ mod tests {
                 bytes: 300 * 1024,
                 lines: None,
             }],
+            in_code: Vec::new(),
             limits: Limits::default(),
             inserted: None,
         };
@@ -1315,6 +1464,7 @@ mod tests {
                 bytes: 10,
                 lines: Some(6000),
             }],
+            in_code: Vec::new(),
             limits: Limits::default(),
             inserted: Some(text.clone()),
         };
@@ -1356,6 +1506,7 @@ mod tests {
                 bytes: 10,
                 lines: Some(6000),
             }],
+            in_code: Vec::new(),
             limits: Limits::default(),
             inserted: Some(Summary {
                 failed: 1,
@@ -1365,6 +1516,35 @@ mod tests {
         assert!(
             big.message()
                 .ends_with("· 3KB · 1개는 읽지 못해 넣지 않았어요")
+        );
+        // 펜스 블록 안이라 넣지 않음 (D45 ⑤).
+        let code = |in_code: Vec<PathBuf>, files: Vec<TooBig>| {
+            Notice::TooBig {
+                files,
+                in_code,
+                limits: Limits::default(),
+                inserted: None,
+            }
+            .message()
+        };
+        assert_eq!(
+            code(vec!["/w/README.md".into()], vec![]),
+            "코드 블록 안에는 넣을 수 없어요 · README.md · 바깥 블록을 닫는 줄이 있어요"
+        );
+        assert_eq!(
+            code(vec!["/w/a.md".into(), "/w/b.md".into()], vec![]),
+            "코드 블록 안에는 넣을 수 없어요 · 파일 2개에 바깥 블록을 닫는 줄이 있어요"
+        );
+        assert_eq!(
+            code(
+                vec!["/w/a.md".into()],
+                vec![TooBig {
+                    path: "/w/big.log".into(),
+                    bytes: 300 * 1024,
+                    lines: None,
+                }]
+            ),
+            "너무 커요 · big.log · 300KB (한도 256KB) · 코드 블록 안이라 1개는 넣지 않았어요"
         );
         assert_eq!(group(1_234_567), "1,234,567");
         assert_eq!(group(12), "12");

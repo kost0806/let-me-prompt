@@ -87,12 +87,13 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (273개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (275개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
+python3 -I tests/release_version_test.py   # 릴리스 버전 계산(tools/release_version.py, D48). cargo 빌드·시험 뒤에 (오프라인 cargo metadata, 리눅스 crate만: --filter-platform)
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (143개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 4개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (146개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 4개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -113,6 +114,9 @@ cargo test --release -- --ignored --nocapture bench   # 분석 모듈만 (순수
 
 - `tests/integration.sh`는 스스로 Xvfb를 띄우고 `GDK_BACKEND=x11`로 실행한다. 창 관리자가 없으므로 `xdotool windowfocus`로 포커스를 준다.
   기본 렌더러는 `GSK_RENDERER=cairo`(빠름)이고, 환경 변수로 바꿀 수 있다 (`GSK_RENDERER=ngl tests/integration.sh`).
+- Xvfb는 `tests/xvfb.sh`(`integration.sh`·`perf.sh`·`theme_portal.sh` 공통)가 `Xvfb -displayfd`로 빈 디스플레이 번호에 띄운다.
+  그래서 여러 실행을 한 기계에서 동시에 돌려도 된다. 띄운 Xvfb가 죽었거나 그 번호의 X 소켓이 다른 프로세스 것이면
+  `[환경 오류]`를 찍고 종료 코드 3으로 끝난다 (테스트 실패는 1). `site/tools/shots.sh`는 아직 예전처럼 무작위 번호를 쓴다.
 - 저장 실패 테스트는 root로 돌리면 `setpriv`로 `nobody` 권한으로 실행해 쓰기 권한 없음을 만든다 (root는 0444 파일도 쓸 수 있으므로).
 - 각 테스트는 `/tmp/lmp-it.*` 아래 별도 `HOME`·`XDG_DATA_HOME`을 쓰고 끝나면 지운다.
 - **F1 테스트** (D30~D32): `draft_*`는 2초 무입력 뒤 `drafts/`에 초안이 생기는지(그래서 `sleep 2.8~3`), `kill -KILL` 뒤 다음 실행이
@@ -515,11 +519,19 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
   (스크롤로 그 줄에 가기 전에 대개 끝난다: 2,000줄 전체가 약 40ms). 줄 수가 바뀌어 `applied`를 버린 경우와 창이 아직 안 뜬 경우는 전체를 바로 칠한다.
 - **한 번에 동기로 칠하는 줄 수 상한 (D43 ②, M4 리뷰 2)**: 원문이 바뀐 다시 칠하기가 바로 칠하는 것은 보이는 줄 위아래 `NEAR_LINES`와
   커서(선택) 줄 위아래 `NEAR_LINES`뿐이다. 큰 삽입 뒤에는 화면이 넣은 끝(커서)으로 스크롤되므로 커서 근처도 지금 칠한다.
-  보이는 범위의 아래 끝은 `line_at_y`로 찾되 화면 높이 ÷ `MIN_LINE_PX`(8px) 줄을 넘지 않게 묶는다 (`near_lines`).
+  보이는 범위의 아래 끝은 `line_at_y`로 찾되 화면 높이 ÷ `MIN_LINE_PX`(8px) 단위를 넘지 않게 묶는다 (`near_lines`). 격자로 접은 표
+  (`block_unit_of`, 지금 원문이 아닌 것)는 받침 줄과 접힌 줄을 합쳐 한 단위로 센다.
   원인: 방금 넣은 줄은 GTK가 높이를 재기(검증) 전이라 높이가 0이어서, 검증 유휴보다 우리 다시 칠하기가 먼저 돌면 `line_at_y(아래 끝)`이
   넣은 줄을 모두 건너뛴 문서 끝 줄을 돌려줬다 (로그로 확인: 보이는 영역 y −12..235에서 위 줄 0, 아래 줄 4006 = y 72. 4,000줄 넣기의 약 40%).
-  그러면 범위가 `0..n`이 되어 문서 전체를 동기로 칠했다 (리뷰의 280~323ms). 본문 줄은 약 23px, 작은 글꼴 줄도 10px을 넘고, 표 격자로 접은 줄은
-  격자 행 높이만큼 자리를 차지하므로 8px로 묶어도 보이는 줄을 빠뜨리지 않는다 (접힌 줄이 그보다 많은 화면이면 남는 줄은 바로 다음 유휴에).
+  그러면 범위가 `0..n`이 되어 문서 전체를 동기로 칠했다 (리뷰의 280~323ms). 본문 줄은 약 23px, 작은 글꼴 줄도 10px을 넘는다. 표 격자는
+  받침 줄의 `pixels-above`에 통째로 그리고 나머지 접힌 줄은 `Hidden`(0.02배) + `Collapse`로 줄마다 2px 안팎이라 줄로 세면 안 된다
+  (처음에는 "접은 줄도 격자 행 높이만큼 차지한다"고 잘못 가정해 줄로 셌다. 200행 격자의 접힌 줄 199개는 400px쯤이라 화면 위 끝이 격자 안이면
+  화면에 보이는 줄을 상한 밖으로 빠뜨렸다, D45 ①). 격자를 한 단위로 세면 큰 삽입 쪽 상한은 그대로다 (`syntax_big_insert`: 넣은 직후 154줄).
+- **커서만 움직일 때 커서 줄과 그 위 원문 줄은 지금 (D45 ①)**: 커서만 움직인 다시 칠하기가 유휴 시간으로 미루는 원문 줄은 보이는 곳 아래이면서
+  커서 줄보다도 아래인 줄뿐이다 (`below = near_lines.end.max(커서 줄 + 1)`). 커서 줄보다 위 줄을 미루면, 이번 프레임에 한 번 맞춘 커서 줄 위치
+  (G3 `restore_anchor`)가 나중에 그 줄들이 격자 → 원문(줄마다 약 19px)으로 바뀔 때 밀린다. 재현: 200행 표의 끝을 화면 위쪽에 두고 마지막 행을 누르면
+  누른 행이 y 33 → 1665 (고치기 전 상한 이전 빌드도 180행에서 32 → 338, 상한이 넓혔음). 고친 뒤 33 → 33 (통합 `table_click_big`: 세 번 띄워 매번
+  ±2px. 고치기 전 빌드는 실행 6번 중 4~5번 실패해서 세 번 반복).
   유휴 작업(`sweep_step`)은 먼저 지금 보이는 곳(이때는 높이가 검증돼 범위가 맞다)의 아직 칠하지 않은 줄을 칠하고 이어서 위에서부터 훑으며,
   시간 예산(4ms)을 **줄마다** 본다 (전에는 32줄마다라 16,000줄 문서에서 한 번에 16~20ms). 창이 뜨기 전 첫 칠하기는 그대로 전체를 칠한다
   (화면에 보이기 전이고, 아래 고침으로 줄 수에 비례: 40,000줄 약 0.5초).
@@ -607,7 +619,8 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
     (`LMP_LOG_LINE_Y`로 본 그 프레임도 겹친 줄로 그려짐). 글꼴 구성에 관계없이 생기고, 부하를 걸면 G2 전(b157bef)에도 20회 중 7~10회 실패했다.
     고침: `restore_anchor`를 `layout` 신호에 **뒤에**(`connect_after`) 붙이고, 고정할 줄을 기억할 때 `queue_allocate`로 그 프레임에
     TextView가 크기 배정(=화면 줄 검증)을 받게 한다. 이제 늘 검증이 끝난 줄 높이로 잰다. 여백은 여전히 스크롤 신호 밖(레이아웃 단계, 접기는 유휴)에서만 바꾼다.
-  - 통합 테스트 `top_click_no_shift`, `table_click_cell`(누른 행이 ±2px 안에 남음).
+  - 통합 테스트 `top_click_no_shift`, `table_click_cell`(누른 행이 ±2px 안에 남음), `table_click_big`(머리글 포함 200행 = `MAX_GRID_ROWS` 격자의
+    아래쪽 행, D45 ①, 위 "한 번에 동기로 칠하는 줄 수 상한").
 
 #### 조합 중 (MD-R5)
 
@@ -1204,6 +1217,8 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
   `reject()` → 편집 영역 자체의 글자 놓기가 받는다 (브라우저 링크를 끌면 URL 글자). 미리 읽기 전에 놓아 버린 경우에도 `drop`에서 `false`.
   순수 판정은 `image_input::local_paths` (단위 `drop_without_local_files_falls_through`), 통합 `file_drop_url`(`drag_source`가 `://` 인자를
   URI로 받아 파일 목록 + 글자로 내보냄).
+  파일과 섞인 목록(놓기·붙여넣기)이면 파일만 넣고, 파일이 아닌 항목은 넣지 않은 수(" · 넣을 수 없는 파일 N개는 뺐어요")에 센다
+  (D45 ⑥, `split_files` → `Ticket::skipped` → 작업 결과의 `rejected`, 통합 `file_drop_url` 둘째 부분).
 - **가르는 순서** (작업 스레드, `images::open_regular`로 연 핸들 하나로): 일반 파일이 아님(폴더·FIFO·장치·없음) → 거절 "일반 파일만 넣을 수 있어요" →
   머리 바이트가 PNG·JPEG·GIF·WebP → 이미지(§4.9 그대로: 복사 + 링크, 넣는 방식과 상관없음) → 경로만 넣기 → `@/경로` →
   아니면 텍스트로 읽기(한도, NUL·잘못된 UTF-8은 거절 "UTF-8 텍스트나 이미지(PNG·JPEG·GIF·WebP) 파일만 넣을 수 있어요 · 이름").
@@ -1222,7 +1237,12 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
   (`markdown::open_fence`, `in_fenced_code`와 같은 줄 단위 규칙) 바깥과 다른 펜스 글자를 쓴다: 바깥이 백틱이면 물결
   (내용 속 가장 긴 물결 줄기 + 1, 최소 3), 바깥이 물결이면 백틱. 그래서 넣은 블록의 펜스가 바깥 블록을 닫지 않고, 바깥 블록은 원래 닫는 펜스에서 닫힌다
   (단위 `fence_inside_outer_block`이 pulldown-cmark로 확인, 통합 `file_in_code_block`). 로그 "코드 블록 안에 넣음: 바깥 펜스 Some('`')".
-  한계: 넣는 **내용** 속에 바깥 펜스를 닫을 수 있는 줄(바깥과 같은 글자로 바깥 길이 이상)이 있으면 바깥 블록이 거기서 닫힌다 (내용 바이트는 바꾸지 않으므로).
+  넣는 **내용** 속에 바깥 블록을 닫는 줄(들여쓰기 공백 3칸 이하 + 바깥과 같은 펜스 글자가 `open_fence` 길이 이상 + 뒤는 공백뿐,
+  `ContentBlock::closes_outer`)이 있으면 펜스 글자를 바꿔도 바깥 블록이 거기서 닫히므로 **그 파일은 넣지 않는다** (D45 ⑤, 내용 바이트는 바꾸지 않으므로).
+  안내는 너무 큰 파일과 같은 모양(경고 색, 8초, [경로만 넣기]): "코드 블록 안에는 넣을 수 없어요 · README.md · 바깥 블록을 닫는 줄이 있어요"
+  (`Notice::TooBig::in_code`, 다른 파일은 넣었으면 그 요약을 뒤에, 너무 큰 파일과 함께면 " · 코드 블록 안이라 N개는 넣지 않았어요").
+  [경로만 넣기]는 너무 큰 파일과 같은 목록(`Editor::too_big`)으로 지금 커서 자리에 `@/경로`를 넣는다.
+  단위 `files::tests::content_that_closes_outer_block`, 통합 `file_in_code_closing`(` ```rust ` 블록 안에 ` ```bash ` 블록이 있는 README).
 - 펜스 = 내용 속 가장 긴 백틱 줄기가 3 이상이면 그보다 하나 긴 백틱, 아니면 ` ``` ` (`fence_for`). pulldown-cmark로 되읽어 블록 하나인지 단위 테스트.
 - 경로 줄은 CommonMark 코드 스팬: 경로 속 가장 긴 백틱 줄기 + 1개 백틱, 백틱으로 시작·끝나면 공백을 덧댐 (`code_span`, 되읽기 테스트).
   경로에 줄바꿈이 있으면 그 글자만 `U+FFFD`로 바꿔 보인다 (경로 줄은 보이기용, 한 줄을 지키려고. 결정).
@@ -1237,9 +1257,11 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
   (`(^|\s)@`가 지켜지게), 경로 여럿은 공백 하나로 잇는다. 뒤가 줄 끝이거나 공백이 아닌 글자면 경로 뒤에 공백 하나를 두고 커서를 그 뒤에 둔다
   (D43 ⑤: `@/p/README.md참고`처럼 붙으면 Claude Code의 `@([^\s]+)`가 잘못 읽으므로). 뒤가 공백·탭이면 공백을 더하지 않고 커서는 경로 바로 뒤.
   예: `이것|봐` → `이것 @/p/a.md 봐`. 내용 블록·이미지와 섞이면 조각마다 줄을 차지하는 규칙 그대로이고, 마지막이 경로면 뒤 공백만 위와 같다.
-- **선택 영역** (D43 ⑥): 넣기를 요청할 때 선택 영역이 있으면 자리표가 선택 시작(왼쪽 gravity 마크)과 끝(오른쪽 gravity 마크 `Ticket::sel_end`)을 기억하고,
-  넣을 때 같은 사용자 동작 안에서 그 영역을 지우고 넣는다 → `Ctrl+Z` 한 번에 선택했던 글까지 되돌아간다 (로그 "선택 영역을 넣은 것으로 바꿈",
-  통합 `file_replace_selection`: 파일·이미지 각각 바꾸기·되돌리기). 끌어다 놓기는 놓은 자리에 넣고 선택은 그대로 둔다 (GTK 글자 놓기와 같게. 결정).
+- **선택 영역** (D43 ⑥, D45 ②): 넣기를 요청할 때 선택 영역이 있으면 자리표가 선택 시작(왼쪽 gravity 마크), 끝(**왼쪽** gravity 마크: 끝 자리에 친 글자는 범위 밖)과
+  그때 선택했던 글(`Ticket::sel_end`)을 기억한다. 넣을 때 그 범위의 글이 선택했던 글과 같을 때만 같은 사용자 동작 안에서 지우고 넣는다
+  → `Ctrl+Z` 한 번에 선택했던 글까지 되돌아간다 (로그 "선택 영역을 넣은 것으로 바꿈"). 작업하는 사이(큰 그림 인코딩, 포털 창) 그 범위를 고쳤으면
+  지우지 않고 시작 자리에 넣기만 한다 (로그 "선택했던 글이 바뀌어 선택을 지우지 않고 넣음"). 선택 끝에서 친 글자는 범위 밖이라 그대로 남는다.
+  통합 `file_replace_selection`: 파일·이미지 각각 바꾸기·되돌리기 + `LMP_TEST_ATTACH_DELAY_MS=1500` 사이 선택 끝에서 `XYZ`(남음)·선택 안에서 `Q`(지우지 않음). 끌어다 놓기는 놓은 자리에 넣고 선택은 그대로 둔다 (GTK 글자 놓기와 같게. 결정).
   로컬 파일이 없는 클립보드의 글자 붙여넣기 경로는 선택을 다시 잡고 GTK 기본 붙여넣기로 선택을 바꾼다.
 - **한글 조합 중** (D43 ③·⑪): 자리를 정하기 전에 `ImageInput::settle_then` → `behavior::settle_preedit`로 조합을 확정하고, **자리표는 확정이 들어온 뒤에** 만든다:
   1. `reset_im_context()`. reset 안에서(동기로) 확정이 들어왔으면 바로 이어 간다 (로그 "조합 확정: reset 안에서 들어옴").
@@ -1251,7 +1273,17 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
   기다리는 동안은 진행 중 작업으로 센다 (`pending`, 닫기가 기다림 D33). 그사이 문서가 통째로 바뀌면(세대) 직접 넣지 않는다.
   파일 선택 창은 기다린 뒤 닫기·패널이 시작됐으면 열지 않는다 (`Editor::choose_files`). 놓기는 `drop`에서 `true`를 돌려주고 자리(좌표 → iter)는 기다린 뒤 정한다.
   Ctrl+O·파일 버튼·이미지 버튼·Ctrl+V·Ctrl+Shift+V·[경로만 넣기]·놓기 모두 이 길로 온다. 로그 "조합 중 넣기: \"…\" 먼저 확정".
-  **기록 패널 열기**도 같은 함수를 쓰되 패널은 바로 연다 (늦은 확정도 편집 영역 커서 자리에 들어가므로, 직접 넣기만 기다린 뒤로 미룸).
+  **기록 패널 열기**도 같은 함수를 쓰고, 패널(`set_hold`, 검색 창 `grab_focus`)은 확정이 끝난 뒤(`then` 안, `Editor::open_history_now`)에 연다 (D45 ③):
+  GNOME Wayland text-input(GTK 4.14 `gtkimcontextwayland.c`)은 늦게 온 확정을 그때 포커스를 가진 위젯에 넣으므로, 먼저 검색 창에 포커스를 주면
+  확정이 검색 창으로 새고 문서에도 직접 넣기로 또 들어간다. 그래서 조합 중일 때만 패널이 최대 150ms 늦게 열린다 (보이는 지연, 조합 중이 아니면 바로).
+  기다리는 동안 패널이 없으므로 패널의 넣기·바꾸기(세대 올림)는 일어날 수 없고, `Alt+↑↓`(문서 바꾸기)도 기다리는 동안은 받지 않는다.
+  `preedit_late_commit`의 패널 경우가 로그 차례("조합 확정: 늦게 들어옴"이 "기록 패널 열기:"보다 먼저)를 본다. 시험용 장치는 편집 영역 버퍼에 바로 넣으므로
+  "검색 창으로 샘" 자체는 통합 테스트로 재현하지 못한다 (실기기 CHECKLIST 4절).
+- **확정을 기다리는 중의 다른 요청** (D45 ④): 단축키·버튼(Ctrl+O, 파일 버튼, 이미지 버튼)은 확정을 기다리는 중이거나 파일 선택 창이 열려 있으면
+  무시한다 (`ImageInput::request_busy`, 로그 "넣기 요청 무시: …"). 창이 둘 뜨거나 하나가 조합 글자 앞에 넣는 일을 막는다.
+  붙여넣기·놓기·[경로만 넣기]·기록 패널 열기는 기다리는 중이면 대기열(`ImageInput::queue`)에 넣어 확정이 끝난 뒤 차례대로 부른다
+  (로그 "조합 확정을 기다리는 중: … 요청은 그 뒤에", 대기 중인 것도 진행 중 작업으로 셈). 통합 `file_request_during_settle`
+  (늦은 확정 110ms 사이 Ctrl+O 두 번 → 창 하나·조합 글자 뒤에 넣음, 창을 닫으면 다시 받음, Ctrl+Shift+V 두 번 → 둘 다 차례대로).
   한계: 150ms를 넘겨 더 늦게 오는 확정은 직접 넣은 것과 겹칠 수 있다 (닫기 경로와 같은 한계).
   시험용 장치 `LMP_TEST_LATE_COMMIT_MS`(reset N ms 뒤 조합 문자열을 입력기 확정처럼 넣음) + 통합 `preedit_late_commit`
   (Ctrl+O·Ctrl+Shift+V·기록 패널: 글자 하나만, 넣은 것 앞에. 기다림을 0으로 줄인 빌드에서는 실패하는 것을 확인함).
@@ -1343,6 +1375,9 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
   `file_lone_cr`(단독 CR 파일 → LF·CRLF 문서, 뒤 글 태그가 코드 아님), `file_unreadable`(경로만 넣기 = `chmod 000`도 경로, 내용 넣기 = 읽은 것만 + 실패 수),
   `file_drop_url`(http URI 놓기 → URL 글자), `file_replace_selection`(파일·이미지가 선택을 바꿈, Ctrl+Z 한 번), `file_in_code_block`(바깥 백틱 블록 안 → 물결 펜스, 바깥 블록 끝 그대로).
   + `preedit_late_commit`(D43 ⑪, 위).
+- M4 재리뷰 수정 (D45 ②~⑥) 통합 2개 추가: `file_request_during_settle`, `file_in_code_closing`. 늘린 것: `file_replace_selection`(D45 ②), `file_drop_url`(D45 ⑥),
+  `preedit_late_commit`(패널을 확정 뒤에 여는 차례). 새 통합 테스트와 늘린 경우는 고치기 전 main 빌드에서 실패하는 것을 확인했다.
+  단위: `files::tests::content_that_closes_outer_block`, `ui::image_input::tests::messages`(코드 블록 안내), `drop_without_local_files_falls_through`(`split_files`).
   바뀐 기대값 (명세 변경): `file_paste_uri`의 `…README.mdplain` → `…README.md plain`, `file_shortcut`·`file_drop`·`file_too_big`의 `@/경로` 뒤 공백 하나,
   `file_shortcut`·`file_drop`의 경로는 새 줄이 아니라 같은 줄에 공백 하나 뒤 (D43 ⑩: `B @"…/run.log" `, `앞 줄 @…/a.py `).
   `file_too_big`의 바이트 한도 파일은 3,000B → 2,049B (한도 + 1B, 반올림하면 "2KB (한도 2KB)"가 되는 크기).
@@ -1373,9 +1408,13 @@ src/install.rs   --install / --uninstall (순수 함수: 경로, 표식 블록 �
 src/fallback.rs  화면 없을 때 대체 에디터 exec (INS-6)
 tests/install.sh        설치·삭제·대체 에디터 통합 테스트 (화면 필요 없음, 임시 HOME, 가짜 gsettings·vi)
 tests/gtk_min_version.py 실행 파일이 부르는 GTK·GLib·Pango 함수의 도입 버전 (INS-5)
-.github/workflows/ci.yml       push·PR: fmt, clippy -D warnings, test, 최소 GTK 확인, install.sh, integration.sh(Xvfb)
-.github/workflows/release.yml  v* 태그: build 잡(읽기 권한) 버전 확인 → 시험 → release 빌드 → 아티팩트, publish 잡(쓰기 권한, gh만)
-                               출처 증명 → lmp-x86_64-linux + .sha256을 Release **초안**에 (공개된 릴리스면 실패)
+.github/workflows/ci.yml       push·PR: fmt, clippy -D warnings, test, 릴리스 버전 시험, 최소 GTK 확인, install.sh, integration.sh(Xvfb)
+.github/workflows/bump.yml     "릴리스 만들기"(수동): 새 버전 계산 → 버전 커밋·주석 태그 → 한 번에 push → release.yml을 태그 ref로 실행 (D48)
+.github/workflows/release.yml  v* 태그(push 또는 bump.yml의 실행): build 잡(읽기 권한) 버전 확인 → 시험 → release 빌드 → 아티팩트(+ 릴리스 노트),
+                               publish 잡(쓰기 권한, gh만) 출처 증명 → 초안에 lmp-x86_64-linux + .sha256 → (draft가 아니면) 공개
+tools/release_version.py       bump.yml이 쓰는 버전 계산·Cargo.toml/Cargo.lock 버전 줄 바꾸기 (표준 라이브러리만)
+tests/release_version_test.py  위 스크립트 시험 (unittest, 진짜 Cargo.toml·Cargo.lock 사본으로 cargo metadata --locked --offline --filter-platform x86_64-unknown-linux-gnu,
+                               set의 출력 문자열, 워크플로의 태그 정규식이 TAG_RE와 같은지)
 ```
 
 `main.rs`의 순서: ① `fallback::exec_if_headless()` (GTK·환경 변수 설정보다 먼저) ② `cli::run_terminal_mode()`
@@ -1444,7 +1483,7 @@ tests/gtk_min_version.py 실행 파일이 부르는 GTK·GLib·Pango 함수의 �
 
 ```sh
 cargo build --release
-tests/install.sh                  # 39개 (업데이트 22개 포함, 끝에 "통과 N, 실패 N, 건너뜀 N"). 대화형 질문은 util-linux `script`로 의사 터미널을 만들어 확인
+tests/install.sh                  # 40개 (업데이트 23개 포함, 끝에 "통과 N, 실패 N, 건너뜀 N"). 대화형 질문은 util-linux `script`로 의사 터미널을 만들어 확인
 tests/install.sh fallback_exec    # 일부만, KEEP=1이면 임시 폴더를 남김
 tests/gtk_min_version.py -v       # 버전별 함수 목록
 actionlint .github/workflows/*.yml
@@ -1459,10 +1498,48 @@ actionlint .github/workflows/*.yml
 
 ### 릴리스
 
-`Cargo.toml` 버전을 올리고 같은 이름의 태그(`v0.1.0`)를 push하면 `release.yml`이 초안을 만든다. 공개(Publish)는
-GitHub에서 사람이 누른다 (D27: 외부 공개는 할 때마다 사용자 확인). 태그와 버전이 다르면 실패한다. aarch64는 아직 없다.
+릴리스는 Actions에서 만든다 (D48). **Actions → 릴리스 만들기 → Run workflow**에서 기본 브랜치를 고르고 `bump`를 고른다.
+사람이 이 버튼을 누르는 것이 외부 공개 확인이다 (D27). aarch64는 아직 없다.
 
-워크플로 보안 (D35, `ci.yml`도 같은 원칙):
+- `bump` = `patch`·`minor`·`major`. 새 버전 = 정확히 `vX.Y.Z` 모양인 태그 가운데 가장 높은 것(숫자로 비교: `v0.10.0` > `v0.9.3`,
+  `v1.0.0-rc.1` 같은 다른 모양은 무시, 없으면 0.0.0)을 그만큼 올린 값. 첫 릴리스는 `minor` → `v0.1.0` (Cargo.toml이 이미 0.1.0이라 버전 커밋 없이 태그만).
+- 멈추는 경우 (잡 로그에 이유): 기본 브랜치가 아닌 곳에서 실행, 실행한 커밋이 이 워크플로가 만든 릴리스 커밋이거나 이미 `vX.Y.Z` 태그가 붙음
+  (새로 릴리스할 것이 없음), 그 커밋의 CI(push) 실행이 없거나 아직 실행 중이거나 성공이 아님, 새 태그가 이미 있음, 새 버전이 Cargo.toml 버전보다 낮음.
+- 하는 일: `tools/release_version.py`로 Cargo.toml `[package]` version 줄과 Cargo.lock의 `name = "lmp"` version 줄만 바꾸고
+  `github-actions[bot]` 이름으로 "릴리스 vX.Y.Z" 커밋(바뀐 것이 없으면 건너뜀) → 주석 태그 `vX.Y.Z`("Let Me Prompt vX.Y.Z") →
+  `git push --atomic --force-with-lease=<브랜치>:<실행한 커밋>`으로 브랜치와 태그를 한 번에 (그 사이 브랜치가 움직였으면 둘 다 안 됨) →
+  `gh workflow run release.yml --ref vX.Y.Z -f draft=<입력>`(실패하면 몇 번 다시). 잡 요약에 단계별 실제 결과와 링크를 남긴다.
+  push 전에 원격 태그 목록(`git ls-remote`)과 release.yml이 활성이고 `workflow_dispatch`가 있는지도 본다 (dry_run에서도).
+- 왜 태그 ref로 직접 실행하나: GITHUB_TOKEN으로 push한 태그는 다른 워크플로를 깨우지 않는다(workflow_dispatch는 깨운다).
+  그리고 출처 증명 신원이 `release.yml@refs/tags/vX.Y.Z`여야 `lmp update`의 확인(D44 ①)이 통과한다.
+- `draft`(기본 꺼짐): 켜면 릴리스를 초안으로 둔다 (공개는 GitHub에서 직접). 꺼져 있으면 `release.yml`의 모든 단계가 성공한 뒤 공개한다.
+- `dry_run`: 계산과 확인(CI 결과, 태그, 버전 줄 바꾸기, 로컬 커밋·태그, `git push --dry-run`)만 하고 잡 요약에 계획을 남긴다.
+  원격에는 아무것도 쓰지 않고 release.yml도 부르지 않는다.
+- 본문: `docs/releases/vX.Y.Z.md`가 있으면 그것 (빌드 잡이 아티팩트에 넣어 넘김), 없으면 GitHub 자동 노트 + 설치 안내 한 단락.
+  릴리스 커밋보다 먼저 기본 브랜치에 노트를 넣어 둔다.
+- `release.yml`의 올리기: 늘 초안으로 먼저 만들고(이미 초안이면 본문을 새로 쓰고 `--clobber`) 두 파일과 출처 증명을 붙이고 파일 목록을 확인한 뒤,
+  `workflow_dispatch`이고 `draft`가 꺼져 있을 때만 `gh release edit vX.Y.Z --draft=false`로 공개. 공개된 릴리스에 파일이 빠지는 일이 없다.
+  Latest는 이 태그가 원격의 정확한 `vX.Y.Z` 태그(`git ls-remote`, 같은 정규식) 가운데 가장 높을 때만 `--latest`, 아니면 `--latest=false`
+  (`lmp update`는 releases/latest만 보므로 옛 버전을 나중에 공개해도 Latest를 빼앗지 않게).
+- 올리기 전에 출처 증명을 `lmp update`와 똑같이 확인한다 (`src/update_cli.rs` `verify_attestation`과 같은 인자):
+  `GH_HOST=github.com gh attestation verify dist/lmp-x86_64-linux --repo <저장소> --cert-identity https://github.com/<저장소>/.github/workflows/release.yml@refs/tags/<태그>`.
+  실패하면 올리지도 공개하지도 않는다. 인증서 신원이 태그 ref가 아니면(브랜치에서 돌린 경우 등) 여기서 막힌다.
+  이미 공개된 릴리스면 실패한다.
+- push는 됐는데 Release 실행 요청이 끝내 실패하면 잡이 오류로 끝나며 복구 방법을 알린다: bump를 다시 돌리지 말고
+  **Actions → Release → Run workflow → Use workflow from: 태그 `vX.Y.Z`**, `draft`를 원하는 값으로 (공개하려면 끔).
+- 다시 하기: 태그는 그대로 두고 **Actions → Release → Run workflow**에서 ref를 그 태그(`vX.Y.Z`)로 골라 돌린다. `draft`는 기본 켜짐(초안으로 둠).
+  끄면 성공한 뒤 공개한다. 태그가 아닌 ref(브랜치)로 돌리면 첫 단계에서 거절한다. 같은 버전을 다시 만들려고 bump를 또 돌리지 않는다
+  (다음 버전이 된다). 빌드가 아예 잘못됐으면 고친 뒤 bump를 다시 돌려 새 patch 버전을 낸다.
+- 손으로 태그를 push해도 (`git tag -a vX.Y.Z -m … && git push origin vX.Y.Z`, Cargo.toml 버전과 같아야 함) 예전처럼 초안만 만든다.
+  태그와 Cargo.toml 버전이 다르면 빌드 잡이 실패한다.
+
+워크플로 보안 (D35, `ci.yml`·`bump.yml`도 같은 원칙):
+- `bump.yml`: 최상위 `permissions: {}`, 잡에 `contents: write`(커밋·태그)와 `actions: write`(release.yml 실행, CI 결과 읽기)만.
+  기본 브랜치에서만 돌고, cargo 빌드·빌드 스크립트·의존성 코드는 돌리지 않는다 (기본 브랜치의 `tools/release_version.py`만).
+  checkout은 토큰을 남기지 않는다(`persist-credentials: false`). `GH_TOKEN`은 잡 env가 아니라 gh·git 원격을 쓰는 단계(CI 확인, 버전 계산의
+  원격 태그·워크플로 확인, push, Release 실행)의 env에만 두고, 스크립트는 `env -u GH_TOKEN`으로 토큰 없이 돌린다.
+  git에는 `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0`(extraheader)로 넘긴다 (`git -c`처럼 명령줄에 남지 않게).
+  `concurrency`로 두 실행이 겹치지 않는다.
 - 최상위 `permissions: {}`(ci.yml은 `contents: read`). 저장소 코드(빌드 스크립트·테스트)를 돌리는 잡은 `contents: read`만,
   `actions/checkout`은 `persist-credentials: false`(토큰을 `.git/config`에 남기지 않음). release의 결과물은 `actions/upload-artifact`로 넘긴다.
 - `publish` 잡만 `contents: write`·`id-token: write`·`attestations: write`. 저장소를 checkout하지 않고, 받은 아티팩트의 sha256을 확인한 뒤
@@ -1475,7 +1552,7 @@ GitHub에서 사람이 누른다 (D27: 외부 공개는 할 때마다 사용자 
   지금 고정: checkout v7.0.1, upload-artifact v7.0.2, download-artifact v8.0.2, attest-build-provenance v4.2.2, rust-cache v2.9.3.
 - 받는 사람 확인: `gh attestation verify lmp-x86_64-linux --repo <owner>/<repo>`. sha256 파일은 같은 곳에서 받으므로 전송 중 손상 확인용이다 (README).
 
-## 업데이트 (M4-C: UPD-1~6, D37·D38, 리뷰 보강 D42)
+## 업데이트 (M4-C: UPD-1~6, D37·D38, 리뷰 보강 D42·D44)
 
 사용자용 설명은 README "업데이트". 여기는 구현과 검증 방법.
 
@@ -1499,7 +1576,7 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
 - `fallback::decide`는 `Mode::Update`를 Continue (화면 없이 동작). 터미널 출력은 이 모드에서만.
 - 옵션: `--check`, `--rollback`, `-y`/`--yes`, `--skip-attestation`. 모르는 옵션은 코드 2 (`--check --rollback`,
   `--rollback --skip-attestation`도 2). 종료 코드 0 = 바꿈·이미 최신·확인 성공, 1 = 실패(공개 릴리스 없음, 확인 실패, 거절,
-  묻지 않음, 외부 링크 포함), 2 = 잘못된 옵션. 실패 안내는 둘로 나눈다 (`update_cli::Fail`): 아무것도 바꾸지 않았으면
+  묻지 않음, 외부 링크 포함), 2 = 잘못된 옵션. 외부 링크(아래)는 묻기 전·받기 전에 거절한다 (D44 ⑥). 실패 안내는 둘로 나눈다 (`update_cli::Fail`): 아무것도 바꾸지 않았으면
   "지금 버전을 그대로 둡니다", cargo가 이미 실행 파일을 바꾼 뒤의 실패면 무엇이 바뀌었는지와 `lmp.prev`·`--rollback`을 알린다.
 - 질문은 설치와 같은 `install::Ui::ask`(y/N). 표준 입력이 터미널이 아니고 `--yes`가 없으면 묻지 않고 바꾸지 않는다 (1, `--yes` 안내).
 
@@ -1529,15 +1606,20 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
   `.crates2.json`)에 `"lmp ` 항목이 있는 곳 (`cargo_root_of`). 그래서 cargo 설정의 `install.root`(예: `~/.local`)로 설치한 경우도
   ①로 그 폴더를 찾는다. 설정 파일(`~/.cargo/config.toml`)은 읽지 않는다: `install.root`로 설치한 lmp를 `lmp --install`로 따로
   복사해 썼다면 ①②로 못 찾고 ③에 새로 설치한다 (설치하는 곳과 읽는 곳은 그래도 같다. 옛 cargo 쪽 파일은 그대로 남음).
-- **cargo 방식의 이전 실행 파일 (D42 ⑦)**: cargo가 덮어쓰기 전에 `~/.local/bin/lmp`를 `lmp.prev`로 남긴다. `~/.local/bin/lmp`가
-  cargo가 덮어쓸 바로 그 파일이어도(①, 또는 cargo 설치를 가리키는 링크) `--rollback`할 수 있다. 따로 복사한 파일이면 교체 절차는
-  `lmp.prev`를 다시 쓰지 않는다 (`replace(…, keep_prev = false)`). cargo install이 실패하면 cargo는 실행 파일을 바꾸지 않는다
-  (빌드에 성공한 뒤에만 바꿈) → "그대로", 그리고 `lmp.prev`도 cargo 전 내용으로 돌린다 (그 전 버전으로 계속 되돌릴 수 있게). 그 뒤 단계(만든 실행 파일 없음·버전 다름·`~/.local/bin/lmp` 교체 실패)는 "이미 바뀜" 안내.
-- **외부 링크 (D42 ⑥, 리뷰 L8)**: `lmp --install`은 링크를 만들지 않는다(실행 파일을 복사한다. cargo 설치도 `~/.cargo/bin/lmp`를
+- **cargo 방식의 이전 실행 파일 (D42 ⑦, D44 ④)**: cargo 전에 지금 `~/.local/bin/lmp`를 데이터 폴더의 임시 이름
+  `.lmp.prev.lmp-tmp.<pid>.<n>`(0700, fsync)으로 써 두고(`update_cli::StagedPrev`), 실행 파일이 실제로 바뀌는 순간에만 `lmp.prev`로
+  rename한다: `~/.local/bin/lmp`가 cargo가 덮어쓸 바로 그 파일이면(①, 또는 cargo 설치를 가리키는 링크) cargo가 성공한 직후,
+  따로 복사한 파일이면 교체 절차의 4단계(`replace(…, Prev::Staged)`). cargo install이 실패하면(cargo는 빌드에 성공한 뒤에만 바꿈),
+  따로 복사한 파일이 그대로인 채 끝나면(버전 다름·교체 실패), 신호로 끝나면(터미널 Ctrl-C) 이전 `lmp.prev`가 그대로 남는다.
+  임시 이름은 그 자리에서 지우거나(`Drop`) 신호로 남으면 다음 실행이 지운다 (아래 "남은 임시 파일"). 안내: 아무것도 안 바뀌었으면
+  "그대로", cargo가 바꾼 뒤의 실패면 "이미 바뀜"(`lmp.prev`로 옮겼을 때만 `--rollback` 안내).
+- **외부 링크 (D42 ⑥, D44 ③⑥, 리뷰 L8)**: `lmp --install`은 링크를 만들지 않는다(실행 파일을 복사한다. cargo 설치도 `~/.cargo/bin/lmp`를
   `~/.local/bin/lmp`로 복사). 그래서 `~/.local/bin/lmp`가 심볼릭 링크면 stow·home-manager 같은 다른 도구가 만든 것으로 보고
-  release 방식 업데이트와 `--rollback`은 받기 전에 안내와 함께 1로 끝난다 (rename이 링크를 일반 파일로 바꿔 버리므로).
-  cargo 방식은 그 링크가 cargo 설치 폴더의 `bin/lmp`를 가리킬 때만 진행한다 (cargo가 대상을 바꾸고 링크는 그대로). 다른 링크면
-  cargo를 실행하기 전에 1. (D42 ⑥은 release 방식만 말하지만 되돌리기·cargo 방식도 같은 이유로 링크를 바꾸지 않는다.)
+  업데이트(방식과 상관없이)와 `--rollback`은 안내와 함께 1로 끝난다 (rename이 링크를 일반 파일로 바꿔 버리므로). 업데이트는 방식을
+  정한 직후, 받기 전·묻기 전에 거절하고, `--check`는 확인한 뒤 "이 설치는 lmp update로 바꿀 수 없습니다: …"를 알린다 (0).
+  예외는 cargo 설치 폴더의 `bin/lmp`를 가리키는 링크(`cargo_link_target`): 업데이트(cargo가 대상을 바꿈)도 `--rollback`도 그 대상
+  자리(정규화한 `…/bin/lmp`)에서 바꾸고 링크는 그대로 둔다 (`swap_path`). 그래서 업데이트 뒤 "되돌리려면: lmp update --rollback"
+  안내가 그대로 맞는다.
 
 ### 확인과 받기 (UPD-3)
 
@@ -1559,12 +1641,19 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
   끝남, 종료 코드 63 → 같은 "응답이 너무 큽니다" 문구). 다 받은 뒤 크기가 알린 것과 다르면(작으면) 거절.
 - 받은 실행 파일: 크기 → `.sha256`(`sha256sum` 형식, 이름이 있으면 `lmp-x86_64-linux`)과 `sha256::hex` 비교 → lmp 표식(D29의
   `StartupWMClass=lmp`) → 빌드 출처 증명 → 교체 절차의 `--version`.
-- **빌드 출처 증명 (D35, D42 ⑤, 리뷰 L4)**: `gh`가 PATH에 없으면 "gh가 없어 건너뜀". 있으면 먼저 `gh auth status --hostname github.com`의
-  **종료 코드**로 로그인 상태를 본다 (출력 문구는 보지 않는다. 0이 아니면, 토큰 만료 포함, "로그인돼 있지 않아 건너뜀"). 로그인돼 있으면
-  임시 폴더(0700)에 쓴 파일로 `gh attestation verify <파일> --hostname github.com --repo kost0806/popup-editor
-  --signer-workflow kost0806/popup-editor/.github/workflows/release.yml --source-ref refs/tags/<태그>` (이 저장소의 release.yml이 그 태그에서
-  서명한 증명만 통과. 플래그는 gh 2.89의 `gh attestation verify --help`로 확인). 실패하면 멈추고 `lmp update --skip-attestation` 안내.
-  `--skip-attestation`이면 gh를 부르지 않는다 (sha256은 그대로 확인).
+- **빌드 출처 증명 (D35, D42 ⑤, D44 ①②, 리뷰 L4)**: 임시 폴더(0700)에 쓴 파일로
+  `gh attestation verify <파일> --repo kost0806/popup-editor --cert-identity https://github.com/kost0806/popup-editor/.github/workflows/release.yml@refs/tags/<태그>`,
+  자식 환경 `GH_HOST=github.com`. `--cert-identity`는 인증서 SAN과 정확히 같아야 통과한다 (이 저장소의 release.yml이 그 태그에서 서명한 증명만).
+  - gh 버전별 (cli/cli 소스 태그별로 확인): `gh attestation`·`verify --repo`·`--cert-identity`는 2.49.0부터, `--signer-workflow` 2.52.0,
+    `--hostname` 2.57.0, `--source-ref` 2.68.0부터. 그래서 앞의 셋만 쓴다. 호스트는 `GH_HOST`(gh의 `DefaultHost`가 읽음, 2.49부터)로 정한다.
+  - `gh auth status`는 쓰지 않는다: 2.40~2.53은 토큰이 무효여도 0, 2.54부터는 그 호스트의 아무 계정이나 무효면 1이라 뜻이 버전마다 다르다.
+  - 건너뜀(알리고 바꿈, sha256은 늘 확인): gh가 PATH에 없음 / `gh --version` 첫 줄(`gh version X.Y.Z (…)`)이 2.49.0보다 낮음
+    (모르는 모양이면 verify를 해 본다) / verify 표준 오류의 첫 줄이 cobra의 `unknown command `·`unknown flag: `·`unknown shorthand flag: `
+    ("2.49 이상 필요". 첫 줄만 봐서 확인 실패 문구에 섞인 같은 말로는 건너뛰지 않음) / 종료 코드 4 ("로그인돼 있지 않아"). gh의 4는 `exitAuth`: 명령 실행 전 검사(`CheckAuth`)에서 환경 변수 토큰도
+    저장된 호스트도 없을 때만 (2.49 `cmd/gh/main.go`, 2.89 `internal/ghcmd/cmd.go`. verify 안의 API 오류는 감싸져 1). 이 컨테이너의 gh 2.89에서
+    인증 없이 4, 모르는 플래그·명령 1 확인.
+  - 그 밖의 실패(무효·만료 토큰의 HTTP 401, 증명 없음 404, 다른 워크플로·태그, 시간 초과)는 멈추고 gh의 `Error:` 줄(없으면 마지막 줄)과
+    `gh auth login`·`lmp update --skip-attestation`을 안내한다. `--skip-attestation`이면 gh를 부르지 않는다.
 
 ### HTTP 클라이언트 (D38) — 시스템 `curl`/`wget` 실행
 
@@ -1598,12 +1687,14 @@ Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시�
   이미 끝났는지(`getppid`가 바뀜) 다시 본다. curl·wget·gh·받은 실행 파일의 `--version`·`--install --refresh`에 쓴다 (cargo는 아님:
   터미널의 Ctrl-C가 같이 간다). 신호는 자식을 만든 스레드가 끝날 때 가므로 자식은 늘 그것을 기다리는 스레드에서 만든다
   (단위 테스트 `child_dies_with_parent_thread`). 컨테이너의 init이 거두지 않은 좀비는 `kill -0`에 살아 있게 보이므로 시험은 상태(`ps`)를 본다.
-- **남은 임시 파일 (D42 ③, 리뷰 M2·L3)**: 신호로 끝난 lmp는 `$TMPDIR/lmp-update.<pid>.*`(gh 확인용 폴더), `~/.local/bin/.lmp.lmp-tmp.<pid>.*`
-  (교체 중), `$XDG_DATA_HOME/lmp/.lmp.prev.lmp-tmp.*`·`.install.toml.lmp-tmp.*`, `$XDG_STATE_HOME/lmp/.update-check.toml.lmp-tmp.*`를
-  남길 수 있다. `lmp update`·`--rollback`이 시작할 때와 편집 창 확인(하루 한 번, 작업 스레드)이 `update::clean_stale_all`로 지운다:
-  이름의 pid가 없는 프로세스이고(`kill(pid, 0)`이 ESRCH. 다른 사용자 것이라 EPERM이면 있음으로 봄) 지금 사용자 소유인 일반 파일·폴더만,
-  링크는 따라가지도 지우지도 않는다. 지웠으면 한 줄 알린다. 같은 pid가 다른 프로세스로 다시 쓰이면 그동안은 남는다(지우지 않는 쪽).
-  다른 pid 이름공간(샌드박스)에서 같은 `$TMPDIR`을 쓰면 살아 있는 프로세스의 것을 지울 수 있다 (lmp는 그렇게 쓰지 않음).
+- **남은 임시 파일 (D42 ③, D44 ⑤, 리뷰 M2·L3)**: 신호로 끝난 lmp는 `$TMPDIR/lmp-update.<pid>.<ms>.<n>`(gh 확인용 0700 폴더),
+  `~/.local/bin/.lmp.lmp-tmp.<pid>.<n>`(교체 중. cargo 설치를 가리키는 링크면 그 대상 폴더), `$XDG_DATA_HOME/lmp/.lmp.prev.lmp-tmp.<pid>.<n>`
+  (cargo 전에 써 둔 lmp.prev 포함)·`.install.toml.lmp-tmp.<pid>.<n>`, `$XDG_STATE_HOME/lmp/.update-check.toml.lmp-tmp.<pid>.<n>`을 남길 수 있다.
+  `lmp update`·`--rollback`이 시작할 때와 편집 창 확인(하루 한 번, 작업 스레드)이 `update::clean_stale_all`로 지운다. 모두 맞을 때만:
+  이름이 정확히 그 모양(접두어 + 숫자 칸 2개 또는 3개, `update::Stale`), pid의 프로세스가 없음(`kill(pid, 0)`이 ESRCH. 다른 사용자 것이라
+  EPERM이면 있음으로 봄), 지금 사용자 소유, 링크가 아님(따라가지도 않음), 종류가 맞음(폴더는 0700, 나머지는 일반 파일),
+  마지막으로 바뀐 지 1시간 이상(`STALE_AGE`: HOME·TMPDIR을 여러 컴퓨터가 공유하면 다른 컴퓨터의 pid는 여기서 알 수 없어서).
+  지웠으면 한 줄 알린다. 같은 pid가 다른 프로세스로 다시 쓰이면 그동안은 남는다(지우지 않는 쪽).
 - curl 응답: `-w '%{stderr}\nlmp-http: %{http_code} %{redirect_url}\n'` (`%{stderr}`는 curl 7.63부터. GTK 4.14가 있는 배포판은 curl 8).
   종료 코드 28은 "시간 초과", 63은 "응답이 너무 큽니다". wget 응답: `--server-response` 출력에서 마지막 `HTTP/x.y NNN`과 `Location`
   (`parse_wget_headers`, 프록시 CONNECT 응답이 앞에 올 수 있어 마지막 것).
@@ -1616,11 +1707,14 @@ Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시�
 1. `~/.local/bin/lmp`가 있고 lmp인지 (D29 `install::is_lmp_binary`). 아니면(LAMMPS 등) 받지도 않고 1.
 2. 같은 폴더에 `.lmp.lmp-tmp.<pid>.<n>`을 `O_EXCL|O_NOFOLLOW|O_CLOEXEC`, 0700으로 새로 만들어 쓰고 fsync (`update::create_staged`).
 3. 그 임시 파일을 `--version`으로 실행 (20초 한도): `lmp <릴리스 버전>`이 아니면 지우고 거절 (시스템 GTK가 낮아 시작하지 못하는 경우도 여기서 걸림).
-4. 지금 파일을 `$XDG_DATA_HOME/lmp/lmp.prev`(폴더 0700, 파일 0700, 임시 파일 + rename)로 남긴다.
+4. 지금 파일을 `$XDG_DATA_HOME/lmp/lmp.prev`(폴더 0700, 파일 0700, 임시 파일 + rename)로 남긴다 (cargo 방식은 써 둔 것을 rename, 위).
 5. 0755로 바꾸고 rename, 폴더 fsync. 떠 있는 lmp 창은 열린 옛 inode로 계속 동작한다.
+   바꾸는 자리는 `~/.local/bin/lmp`, 그것이 cargo 설치를 가리키는 링크면 그 대상 (임시 파일도 그 폴더에. 링크는 그대로, D44 ③).
 6. 새 실행 파일로 `lmp --install --refresh` (숨은 비대화형 모드: `.desktop`·아이콘·설치 기록만, 셸 설정·gsettings·실행 파일 복사 없음).
    그 버전이 `--refresh`를 모르면(이 기능 전 버전으로 되돌린 경우) 지금 실행 파일에 든 `.desktop`·아이콘을 쓴다.
-- `--rollback`: `lmp.prev`가 lmp인지·`--version` 확인 → 묻기 → 같은 교체 절차 (그래서 지금 파일이 `lmp.prev`가 되어 한 번 더 하면 다시 새 버전).
+- `--rollback`: `lmp.prev`가 lmp인지·외부 링크가 아닌지·`--version` 확인 → 묻기 → 같은 교체 절차 (그래서 지금 파일이 `lmp.prev`가 되어
+  한 번 더 하면 다시 새 버전). cargo 설치를 가리키는 링크면 그 대상을 되돌린다 (cargo의 `.crates.toml`은 새 버전 그대로라 다음
+  `lmp update`가 다시 cargo로 바꾼다).
 - 실패하면 어느 단계든 임시 파일을 지우고 지금 파일은 그대로 (시험이 임시 파일 남김을 확인). 신호로 끝나 남은 임시 파일은 다음 실행이 지운다 (위).
 - 1단계 전에 외부 링크 검사 (위 "설치 방식"). 설치 폴더에 쓸 수 없으면 2단계에서 "임시 파일을 만들지 못했습니다"로 1 (`lmp.prev`도 안 씀).
 
@@ -1647,20 +1741,25 @@ Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시�
   업데이트 시험만 가짜 서버(`fr_start`)와 `LMP_UPDATE_URL`. install.sh의 업데이트 시험은 PATH를 가짜 명령 + curl로 좁혀
   러너의 진짜 `gh`(GitHub 접속)·`cargo`가 끼지 않게 한다. CI(`ci.yml`)는 이 스크립트들과 `cargo test`만 돌리므로 GitHub에 접속하지 않는다.
 - 가짜 새 버전은 셸 스크립트(`fr_asset`: lmp 표식 주석, `--version` → `lmp 9.9.9`, 받은 인자를 `$HOME/fake-lmp.log`에).
-- `tests/install.sh` (+22개): `install_record`(기록 내용·폴더 0700·모르는 키·기록 없음 짐작·삭제), `update_latest`(이미 최신, 화면 없음,
+- `tests/install.sh` (+23개): `install_record`(기록 내용·폴더 0700·모르는 키·기록 없음 짐작·삭제), `update_latest`(이미 최신, 화면 없음,
   요청 머리글), `update_replace`(교체·inode·0755·lmp.prev 0700·임시 파일로 --version·--refresh·셸/gsettings 안 건드림),
   `update_sha_mismatch`, `update_version_fail`(--version 실패·버전 다름), `update_no_release`(404), `update_redirect`(허용 밖 호스트 거절,
   loopback 안 리다이렉트는 따라감, 시험 주소 검사), `update_rollback`(이전 없음, 묻지 않음, 되돌림과 맞바꿈, .desktop 다시 씀),
   `update_foreign`(LAMMPS 보호), `update_d37`, `update_cargo`(가짜 cargo, `--tag`), `update_noninteractive`, `update_wget`(curl 없이),
-  `update_attestation`(가짜 gh: 로그인 상태에서 실패 → 멈춤·`--skip-attestation` 안내(문구에 authentication이 있어도), 인자
-  `--signer-workflow`·`--source-ref`, `gh auth status` 실패 → 건너뜀, `--skip-attestation` → gh 안 부름·sha256은 확인, 성공, TMPDIR에 안 남음),
+  `update_attestation`(가짜 gh: 인자 `--repo`·`--cert-identity …release.yml@refs/tags/v9.9.9`와 `GH_HOST=github.com`, `auth status`·`--hostname`
+  등 안 씀, 만료 토큰 401·다른 증명 → 멈춤과 `gh auth login`·`--skip-attestation` 안내, 종료 코드 4 → 로그인 안내와 건너뜀, gh 2.45 → verify 안 부르고
+  건너뜀, 버전 모르는 gh의 unknown flag·unknown command → 건너뜀, `--skip-attestation` → gh 안 부름·sha256은 확인, gh 2.49로 성공, TMPDIR에 안 남음),
   `update_cargo_inplace`(~/.local이 cargo 설치 폴더: `--root`, 덮어쓰기 전 lmp.prev와 되돌리기, cargo 뒤 버전 다름은 "이미 바뀜", cargo 실패는 "그대로"·lmp.prev 그대로),
+  `update_cargo_prev`(따로 복사한 설치, 예전 lmp.prev: cargo가 다른 버전 → 실행 파일·lmp.prev 그대로, cargo 실패 → 그대로, cargo 도중 신호 →
+  lmp.prev 그대로·써 둔 임시 이름만 남고 1시간 뒤 다음 실행이 지움, 성공하면 교체 직전에 옮김),
   `update_asset_url`(다른 저장소·태그·이름·호스트의 실행 파일 주소, 다른 sha256 주소: 받지 않음), `update_size`(curl·wget 각각: 끝없는 확인 응답·
   알린 크기보다 큰 실행 파일을 받는 도중에 끊음(서버가 보낸 양 < 32MiB, 끝까지 받으면 200MiB), Content-Length가 한도보다 큼, 알린 크기보다 작음),
   `update_truncated`(curl·wget 각각: 잘려도 올바른 JSON, 잘린 실행 파일), `update_readonly`(설치 폴더 쓰기 불가, root면 nobody로: 그대로·lmp.prev 없음,
-  cargo 방식은 "바뀌었고 … 그대로" 안내), `update_symlink`(stow 링크: release·되돌리기·cargo 모두 건드리지 않음, cargo 설치를 가리키는 링크는 cargo로),
+  cargo 방식은 "바뀌었고 … 그대로" 안내), `update_symlink`(stow 링크: release·되돌리기·cargo 모두 건드리지 않음, 확인·받기·묻기 전에 거절,
+  `--check`는 바꿀 수 없다고 알림, cargo 설치를 가리키는 링크는 cargo로 바꾸고 `--rollback`도 대상 자리에서·링크 그대로),
   `update_keep_method`(새 실행 파일이 방식 cargo를 적어도 release 유지, 되돌린 뒤에도), `update_interrupted`(`--version` 단계에서 신호로 끝냄:
-  자식도 끝남, 남은 `.lmp.lmp-tmp.<pid>.*`·`lmp-update.<pid>.*`를 다음 실행이 지우고 살아 있는 pid의 것은 둠). `update_redirect`의
+  자식도 끝남, 남은 `.lmp.lmp-tmp.<pid>.<n>`·`lmp-update.<pid>.<ms>.<n>`은 1시간 전이면 두고 지난 뒤 지움, 살아 있는 pid·0700이 아닌 폴더·
+  모양이 다른 이름은 둠). `update_redirect`의
   `http://127.0.0.2:1`은 연결 거절이 아니라 주소 검사 문구로 확인.
 - `tests/integration.sh` (+4개): `update_notice`(첫 프레임 로그 뒤에 "업데이트 확인 시작" → 정보 상태 + [명령 복사] "lmp update", 상태 파일 0600,
   같은 날 두 번째 창은 요청·알림 없음, 하루 지난 뒤 응답 없는 서버 → 3초 시간 초과 로그만, 확인 중에 닫아도 1.5초 안에 끝나고 그때 시도 시각이
@@ -1668,14 +1767,16 @@ Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시�
   상태 없음, `latest`는 적음), `update_state_corrupt`(깨진 상태 파일 → 처음처럼 확인·알림 후 0600으로 다시 씀, 상태 파일 자리가 폴더 → 알림은 되고
   쓰기 실패 로그만, 둘 다 편집·종료 그대로).
 - 단위 테스트: semver, 응답 파싱, sha256 파일, 호스트·리다이렉트, 자산 주소, wget 머리글, 설치 기록, 상태·일정, 상태 파일 권한, 옵션, D37 모드,
-  cargo 폴더·설치 폴더 찾기·외부 링크, 남은 임시 파일 정리, `run_capture`(한도·시간·손자), `PR_SET_PDEATHSIG`, SHA-256 벡터(블록 경계 55·56·63·64·65바이트).
+  cargo 폴더·설치 폴더 찾기·외부 링크·cargo 링크의 바꿀 자리, 남은 임시 파일 정리(이름 모양·종류·나이), `gh --version`·cobra 오류 판별,
+  `run_capture`(한도·시간·손자), `PR_SET_PDEATHSIG`, SHA-256 벡터(블록 경계 55·56·63·64·65바이트).
 
 ### 실제 릴리스가 공개된 뒤 확인할 것
 
 - `curl -sI` 등으로 자산 다운로드가 `github.com` → `release-assets.githubusercontent.com`(또는 `objects.githubusercontent.com`)으로
   리다이렉트되는지. 다른 호스트로 바뀌면 `update::ALLOWED_HOSTS`에 더한다 (지금은 이 넷만).
-- 진짜 `gh attestation verify --signer-workflow … --source-ref refs/tags/<태그>`가 받은 파일에서 통과하는지 (이 컨테이너에서는 플래그가
-  받아들여지는 것만 확인: 증명이 없는 파일은 HTTP 404로 1). gh 로그인 없이는 `gh auth status`가 1, `gh attestation verify`가 4.
+- 진짜 `gh attestation verify --repo … --cert-identity https://github.com/kost0806/popup-editor/.github/workflows/release.yml@refs/tags/<태그>`가
+  받은 파일에서 통과하는지 (이 컨테이너의 gh 2.89에서는 받아들여지는 것만 확인: 증명이 없는 파일은 `Error: HTTP 404`로 1, 인증 정보 없이는 4).
+  가능하면 gh 2.49에서도 한 번.
 - 릴리스 빌드의 `install.toml`에 `method = "release"`가 적히는지 (`LMP_BUILD_SOURCE`).
 - Ubuntu 기본 wget, Fedora curl에서 한 번씩.
 

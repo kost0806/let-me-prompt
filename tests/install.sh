@@ -756,7 +756,57 @@ t_update_cargo_inplace() {
   expect_out "cargo install이 실패했습니다" || return 1
   expect_out "지금 버전을 그대로 둡니다" || return 1
   cmp -s "$T/wrong" "$T/$LBIN" || fail "cargo가 실패했는데 실행 파일이 바뀜" || return 1
-  cmp -s "$BIN" "$T/$PREV" || fail "cargo가 실패했는데 lmp.prev가 바뀜 (그 전 버전으로 되돌릴 수 없음)"
+  cmp -s "$BIN" "$T/$PREV" || fail "cargo가 실패했는데 lmp.prev가 바뀜 (그 전 버전으로 되돌릴 수 없음)" || return 1
+  no_tmp_left
+}
+
+# D44 ④ (재리뷰 낮음 1): cargo 방식의 lmp.prev는 미리 임시 이름으로 써 두고, 실행 파일이 실제로 바뀔 때만 옮긴다.
+# 따로 복사한 설치에서 cargo가 다른 버전을 만들어 ~/.local/bin/lmp가 그대로면(e2), cargo 도중 신호로 끝나면(e3)
+# 이전 lmp.prev가 그대로 남는다. 신호로 남은 임시 파일은 1시간이 지난 뒤 다음 실행이 지운다 (D44 ⑤).
+t_update_cargo_prev() {
+  upd_case update_cargo_prev cargo || return 1
+  fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
+  fr_asset "$T/older" 0.0.1; cp "$T/older" "$T/$PREV"
+  local data="$T/home/.local/share/lmp" staged
+  # e2: cargo는 됐지만 다른 버전 → ~/.local/bin/lmp 그대로, lmp.prev도 그대로.
+  fr_asset "$T/wrong" 9.9.8; fake_cargo "$T/wrong"
+  run_lmp update --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "버전이 9.9.8입니다" || return 1
+  cmp -s "$BIN" "$T/$LBIN" || fail "설치한 실행 파일(~/.local/bin/lmp)이 바뀜" || return 1
+  cmp -s "$T/older" "$T/$PREV" || fail "실행 파일이 그대로인데 lmp.prev가 바뀜 (그 전 버전을 잃음)" || return 1
+  ! grep -qF "바꾸기 전 실행 파일은" "$T/out" || fail "lmp.prev를 옮기지 않았는데 그렇다고 안내" || return 1
+  [[ -z "$(find "$data" -name '.lmp.prev.lmp-tmp.*')" ]] || fail "임시 lmp.prev가 남음" || return 1
+  # 교체 직전에 실패 (설치 폴더 쓰기 불가는 update_readonly): cargo 실패도 그대로.
+  printf '#!/bin/sh\nexit 101\n' >"$T/fake/cargo"
+  run_lmp update --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "지금 버전을 그대로 둡니다" || return 1
+  cmp -s "$T/older" "$T/$PREV" || fail "cargo가 실패했는데 lmp.prev가 바뀜" || return 1
+  [[ -z "$(find "$data" -name '.lmp.prev.lmp-tmp.*')" ]] || fail "임시 lmp.prev가 남음" || return 1
+  # e3: cargo 도중 lmp가 신호로 끝남 (터미널 Ctrl-C처럼): lmp.prev 그대로, 임시 이름만 남는다.
+  printf '#!/bin/sh\nkill -TERM $PPID; sleep 0.2; exit 130\n' >"$T/fake/cargo"
+  run_lmp update --yes </dev/null
+  [[ "$RC" == 143 ]] || fail "신호로 끝나지 않음 (시험 전제): rc $RC" || return 1
+  cmp -s "$T/older" "$T/$PREV" || fail "신호로 끝났는데 lmp.prev가 바뀜" || return 1
+  staged=$(find "$data" -name '.lmp.prev.lmp-tmp.*')
+  [[ -n "$staged" ]] && cmp -s "$BIN" "$staged" || fail "써 둔 임시 lmp.prev가 없음 (시험 전제): $staged" || return 1
+  # 1시간이 안 됐으면 지우지 않고, 지난 뒤에는 지운다.
+  run_lmp update --check </dev/null
+  expect_rc 0 || return 1
+  [[ -e "$staged" ]] || fail "1시간이 안 된 임시 파일을 지움" || return 1
+  touch -d '2 hours ago' "$staged"
+  run_lmp update --check </dev/null
+  expect_rc 0 || return 1
+  expect_out "남긴 임시 파일 1개를 지웠습니다" || return 1
+  [[ ! -e "$staged" ]] || fail "남은 임시 lmp.prev를 지우지 않음" || return 1
+  cmp -s "$T/older" "$T/$PREV" || fail "정리가 lmp.prev를 건드림" || return 1
+  # cargo가 되고 버전이 맞으면 교체 직전에 옮긴다.
+  fake_cargo "$T/new"
+  run_lmp update --yes </dev/null
+  expect_rc 0 || return 1
+  cmp -s "$T/new" "$T/$LBIN" && cmp -s "$BIN" "$T/$PREV" || fail "바꾼 뒤 lmp.prev가 바꾸기 전 실행 파일이 아님" || return 1
+  no_tmp_left
 }
 
 # 표준 입력이 터미널이 아니고 --yes가 없으면 묻지 않고 바꾸지 않는다 (1).
@@ -790,51 +840,80 @@ t_update_wget() {
   expect_out "curl 또는 wget이 필요합니다"
 }
 
-# fake_gh <auth status 종료 코드> <attestation verify 종료 코드> [verify 오류 문구]: 받은 인자는 $T/gh.log에.
+# fake_gh <gh --version의 버전> <attestation verify 종료 코드> [verify 오류 문구]: 받은 인자는 GH_HOST와 함께 $T/gh.log에.
 fake_gh() {
   cat >"$T/fake/gh" <<EOS
 #!/bin/sh
-echo "\$*" >>"$T/gh.log"
+echo "GH_HOST=\${GH_HOST-} \$*" >>"$T/gh.log"
+case "\$1" in --version) echo "gh version $1 (2026-01-01)"; echo "https://github.com/cli/cli/releases/tag/v$1"; exit 0 ;; esac
 case "\$1 \$2" in
-  "auth status") exit $1 ;;
-  "attestation verify") echo "${3:-verification failed: no attestations}" >&2; exit $2 ;;
+  "attestation verify") /bin/cat "$T/gh.msg" >&2; exit $2 ;;
 esac
 exit 99
 EOS
   chmod +x "$T/fake/gh"
+  printf '%s\n' "${3:-Error: verification failed: no attestations}" >"$T/gh.msg"
   : >"$T/gh.log"
 }
 
-# 빌드 출처 증명 (D42 ⑤, 가짜 gh): 로그인돼 있으면 release.yml·태그로 묶어 확인하고, 실패하면 멈춘다(오류 문구와
-# 상관없이, --skip-attestation 안내). gh auth status가 실패하면 건너뛰고 알린다. --skip-attestation이면 gh를 부르지 않고,
-# sha256은 그래도 확인한다.
+# 빌드 출처 증명 (D42 ⑤, D44 ①②, 가짜 gh): --repo + --cert-identity(release.yml@refs/tags/<태그>)로 묶고 호스트는 GH_HOST.
+# gh auth status로 미리 판단하지 않는다. gh가 2.49보다 오래됐거나 명령·플래그를 모르면, 또는 인증 정보가 없으면(4)
+# 건너뛰고 알린다. 그 밖의 실패(만료된 토큰 등)는 멈추고 gh auth login·--skip-attestation을 안내한다.
+# --skip-attestation이면 gh를 부르지 않고, sha256은 그래도 확인한다.
 t_update_attestation() {
   upd_case update_attestation || return 1
   mkdir -p "$T/tmp"; EXTRA+=("TMPDIR=$T/tmp")
   fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
-  # 문구에 authentication이 있어도 로그인 상태(종료 코드 0)면 실패로 멈춘다 (리뷰 L4 a).
-  fake_gh 0 1 "HTTP 401: Requires authentication"
+  local id="https://github.com/kost0806/popup-editor/.github/workflows/release.yml@refs/tags/v9.9.9"
+  # 만료된 토큰 (API 401, 종료 코드 1): 멈춘다.
+  fake_gh 2.89.0 1 "Error: failed to fetch attestations from kost0806/popup-editor: HTTP 401: Bad credentials"
   run_lmp update --yes </dev/null
   expect_rc 1 || return 1
   expect_out "빌드 출처 증명을 확인하지 못했습니다" || return 1
-  expect_out "Requires authentication" || return 1
+  expect_out "HTTP 401: Bad credentials" || return 1
+  expect_out "gh auth login" || return 1
   expect_out "lmp update --skip-attestation" || return 1
   cmp -s "$BIN" "$T/$LBIN" || fail "증명 실패인데 바꿈" || return 1
   [[ ! -e "$T/$PREV" ]] || fail "lmp.prev를 만듦" || return 1
   no_tmp_left || return 1
   [[ -z "$(ls -A "$T/tmp")" ]] || fail "TMPDIR에 남음: $(ls -A "$T/tmp")" || return 1
-  grep -qx "auth status --hostname github.com" "$T/gh.log" || fail "gh auth status 인자: $(cat "$T/gh.log")" || return 1
-  grep -qE "^attestation verify $T/tmp/lmp-update\.[0-9]+\.[0-9]+\.[0-9]+/lmp-x86_64-linux --hostname github.com --repo kost0806/popup-editor --signer-workflow kost0806/popup-editor/\.github/workflows/release\.yml --source-ref refs/tags/v9\.9\.9$" "$T/gh.log" \
+  grep -qxF "GH_HOST= --version" "$T/gh.log" || fail "gh --version: $(cat "$T/gh.log")" || return 1
+  sed -E "s#^(GH_HOST=[^ ]* attestation verify )$T/tmp/lmp-update\.[0-9]+\.[0-9]+\.[0-9]+/#\1TMP/#" "$T/gh.log" \
+    | grep -qxF "GH_HOST=github.com attestation verify TMP/lmp-x86_64-linux --repo kost0806/popup-editor --cert-identity $id" \
     || fail "gh verify 인자: $(cat "$T/gh.log")" || return 1
-  # 로그인돼 있지 않음(gh auth status 실패): 건너뛰고 바꾼다. verify는 부르지 않는다.
-  fake_gh 1 1
+  ! grep -qE " auth |--hostname|--signer-workflow|--source-ref" "$T/gh.log" || fail "2.49에 없는 인자·auth status: $(cat "$T/gh.log")" || return 1
+  [[ "$(wc -l <"$T/gh.log")" == 2 ]] || fail "gh 호출: $(cat "$T/gh.log")" || return 1
+  # 다른 워크플로·태그의 증명 등 그 밖의 실패도 멈춘다.
+  fake_gh 2.89.0 1 "Error: verifying with issuer \"sigstore.dev\": no matching certificate identity"
+  run_lmp update --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "no matching certificate identity" || return 1
+  cmp -s "$BIN" "$T/$LBIN" || fail "증명 실패인데 바꿈" || return 1
+  # 인증 정보가 아예 없음 (gh 종료 코드 4): 로그인 안내와 함께 건너뛰고 바꾼다.
+  fake_gh 2.89.0 4 "To get started with GitHub CLI, please run:  gh auth login"
   run_lmp update --yes </dev/null
   expect_rc 0 || return 1
-  expect_out "로그인돼 있지 않아(gh auth status 실패) 건너뜀" || return 1
-  ! grep -q "^attestation" "$T/gh.log" || fail "로그인 없이 verify를 부름" || return 1
+  expect_out "gh에 로그인돼 있지 않아 건너뜀 (gh auth login 뒤 확인됩니다)" || return 1
   cmp -s "$T/new" "$T/$LBIN" || fail "건너뛰고 바꾸지 않음" || return 1
+  # 2.49보다 오래된 gh: verify를 부르지 않고 건너뛴다 (sha256은 확인).
+  cp "$BIN" "$T/$LBIN"; fake_gh 2.45.0 1
+  run_lmp update --yes </dev/null
+  expect_rc 0 || return 1
+  expect_out "gh 2.45.0로는 확인하지 못해 건너뜀 (2.49 이상 필요, sha256은 확인함)" || return 1
+  ! grep -q "attestation" "$T/gh.log" || fail "오래된 gh로 verify를 부름: $(cat "$T/gh.log")" || return 1
+  cmp -s "$T/new" "$T/$LBIN" || fail "건너뛰고 바꾸지 않음" || return 1
+  # 버전을 모르는 gh(개발 빌드)가 플래그·명령을 모름: 건너뛴다 (리뷰 재검토 e4).
+  local msg
+  for msg in "unknown flag: --cert-identity" 'unknown command "attestation" for "gh"'; do
+    cp "$BIN" "$T/$LBIN"; fake_gh DEV 1 "$msg"
+    run_lmp update --yes </dev/null
+    expect_rc 0 || return 1
+    expect_out "attestation 명령·플래그를 몰라 확인하지 못해 건너뜀 (2.49 이상 필요" || return 1
+    grep -q "attestation verify" "$T/gh.log" || fail "버전을 모르는데 verify를 부르지 않음" || return 1
+    cmp -s "$T/new" "$T/$LBIN" || fail "$msg: 건너뛰고 바꾸지 않음" || return 1
+  done
   # --skip-attestation: 실패하는 gh도 부르지 않고 바꾼다.
-  cp "$BIN" "$T/$LBIN"; fake_gh 0 1
+  cp "$BIN" "$T/$LBIN"; fake_gh 2.89.0 1
   run_lmp update --yes --skip-attestation </dev/null
   expect_rc 0 || return 1
   expect_out "--skip-attestation이라 확인하지 않음" || return 1
@@ -847,11 +926,11 @@ t_update_attestation() {
   expect_rc 1 || return 1
   expect_out "sha256이 맞지 않습니다" || return 1
   cmp -s "$BIN" "$T/$LBIN" || fail "sha256이 틀렸는데 바꿈" || return 1
-  # 확인 성공.
-  fr_release 9.9.9 "$T/new"; fake_gh 0 0
+  # 확인 성공 (2.49 그대로도).
+  fr_release 9.9.9 "$T/new"; fake_gh 2.49.0 0
   run_lmp update --yes </dev/null
   expect_rc 0 || return 1
-  expect_out "빌드 출처 증명: 확인함 (kost0806/popup-editor/.github/workflows/release.yml, refs/tags/v9.9.9)" || return 1
+  expect_out "빌드 출처 증명: 확인함 ($id)" || return 1
   cmp -s "$T/new" "$T/$LBIN" || fail "바꾸지 않음" || return 1
   [[ -z "$(ls -A "$T/tmp")" ]] || fail "TMPDIR에 남음: $(ls -A "$T/tmp")"
 }
@@ -1005,8 +1084,9 @@ t_update_readonly() {
   no_tmp_left
 }
 
-# D42 ⑥ (리뷰 L8): ~/.local/bin/lmp가 다른 도구(stow 등)가 만든 링크면 release 방식 업데이트·되돌리기는 건드리지 않고 1
-# (받지도 않음). cargo 방식은 cargo가 설치한 그 lmp를 가리키는 링크일 때만 바꾼다 (링크는 그대로, 대상이 새 것).
+# D42 ⑥ (리뷰 L8), D44 ③⑥: ~/.local/bin/lmp가 다른 도구(stow 등)가 만든 링크면 업데이트·되돌리기는 건드리지 않고 1.
+# 묻기 전에(받기 전에) 거절하고, --check는 그 설치를 lmp update로 바꿀 수 없다고 알린다 (0).
+# cargo가 설치한 그 lmp를 가리키는 링크는 업데이트(cargo)도 되돌리기도 그 대상 자리에서 바꾸고 링크는 그대로 둔다.
 t_update_symlink() {
   upd_case update_symlink || return 1
   fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
@@ -1017,8 +1097,19 @@ t_update_symlink() {
   expect_out "stow" || return 1
   [[ -L "$T/$LBIN" && "$(readlink "$T/$LBIN")" == "$T/dotfiles/lmp" ]] || fail "링크가 바뀜" || return 1
   cmp -s "$BIN" "$T/dotfiles/lmp" || fail "링크 대상이 바뀜" || return 1
-  [[ "$(fr_requests "$FR_ASSET")" == 0 ]] || fail "받기까지 함" || return 1
+  [[ "$(fr_requests "$FR_ASSET")" == 0 && "$(fr_requests /latest)" == 0 ]] || fail "확인·받기까지 함" || return 1
   [[ ! -e "$T/$PREV" ]] || fail "lmp.prev를 만듦" || return 1
+  # 묻기 전에 거절한다 (--yes 없이: 묻지 않음 안내가 아니라 링크 안내).
+  run_lmp update </dev/null
+  expect_rc 1 || return 1
+  expect_out "다른 곳을 가리키는 링크입니다" || return 1
+  ! grep -qF "바꿀까요" "$T/out" && ! grep -qF "묻지 않고 바꾸려면" "$T/out" || fail "링크인데 물음" || return 1
+  # --check: 새 버전은 알리되 lmp update로 바꿀 수 없다고 한다.
+  run_lmp update --check </dev/null
+  expect_rc 0 || return 1
+  expect_out "새 버전 9.9.9가 있어요." || return 1
+  expect_out "이 설치는 lmp update로 바꿀 수 없습니다: ~/.local/bin/lmp가 다른 곳을 가리키는 링크입니다" || return 1
+  ! grep -qF "바꾸려면: lmp update" "$T/out" || fail "--check가 lmp update로 바꾸라고 함" || return 1
   cp "$T/new" "$T/$PREV"
   run_lmp update --rollback --yes </dev/null
   expect_rc 1 || return 1
@@ -1037,9 +1128,18 @@ t_update_symlink() {
   ln -sfn "$T/home/.cargo/bin/lmp" "$T/$LBIN"
   run_lmp update --yes </dev/null
   expect_rc 0 || return 1
+  expect_out "되돌리려면: lmp update --rollback" || return 1
   [[ -L "$T/$LBIN" && "$(readlink "$T/$LBIN")" == "$T/home/.cargo/bin/lmp" ]] || fail "cargo 링크가 바뀜" || return 1
   cmp -s "$T/new" "$T/home/.cargo/bin/lmp" || fail "cargo 쪽이 새 것이 아님" || return 1
-  cmp -s "$BIN" "$T/$PREV" || fail "cargo가 덮어쓰기 전 실행 파일이 lmp.prev에 없음 (D42 ⑦)"
+  cmp -s "$BIN" "$T/$PREV" || fail "cargo가 덮어쓰기 전 실행 파일이 lmp.prev에 없음 (D42 ⑦)" || return 1
+  # 안내대로 되돌린다 (D44 ③): 링크 대상 자리에서 바꾸고 링크는 그대로, lmp.prev는 되돌리기 전 것.
+  run_lmp update --rollback --yes </dev/null
+  expect_rc 0 || return 1
+  expect_out "링크는 그대로" || return 1
+  [[ -L "$T/$LBIN" && "$(readlink "$T/$LBIN")" == "$T/home/.cargo/bin/lmp" ]] || fail "되돌리기가 cargo 링크를 바꿈" || return 1
+  cmp -s "$BIN" "$T/home/.cargo/bin/lmp" || fail "cargo 쪽을 되돌리지 않음" || return 1
+  cmp -s "$T/new" "$T/$PREV" || fail "되돌리기 전 실행 파일이 lmp.prev에 없음" || return 1
+  [[ -z "$(find "$T/home" -name '*.lmp-tmp.*')" ]] || fail "임시 파일 남음: $(find "$T/home" -name '*.lmp-tmp.*')"
 }
 
 # D42 ⑧ (리뷰 L6): 바꾼 뒤에도 설치 기록의 방식은 그대로. 새 실행 파일의 --install --refresh가 방식을 cargo로 적어도
@@ -1067,8 +1167,9 @@ EOF
   ! grep -qF "그대로, 버전" "$T/out" || fail "이 빌드의 --refresh가 방식을 바꿈"
 }
 
-# D42 ③ (리뷰 L3): Ctrl-C 등 신호로 끝난 lmp update가 남긴 임시 파일(설치 폴더의 .lmp.lmp-tmp.<pid>.*, $TMPDIR/lmp-update.<pid>.*)은
-# 다음 실행이 지운다 (만든 프로세스가 끝났고 내 것만). 확인 중이던 자식(받은 실행 파일의 --version)도 lmp와 함께 끝난다.
+# D42 ③ (리뷰 L3), D44 ⑤: Ctrl-C 등 신호로 끝난 lmp update가 남긴 임시 파일(설치 폴더의 .lmp.lmp-tmp.<pid>.<n>,
+# $TMPDIR/lmp-update.<pid>.<ms>.<n> 0700 폴더)은 다음 실행이 지운다: 만든 프로세스가 끝났고, 내 것이고, 1시간이 지난 것만.
+# 확인 중이던 자식(받은 실행 파일의 --version)도 lmp와 함께 끝난다.
 t_update_interrupted() {
   upd_case update_interrupted || return 1
   mkdir -p "$T/tmp"; EXTRA+=("TMPDIR=$T/tmp")
@@ -1091,13 +1192,21 @@ EOF
   for _ in $(seq 20); do running "$child" || break; sleep 0.05; done
   ! running "$child" || { kill "$child"; fail "lmp가 끝났는데 자식(--version)이 남음"; return 1; }
   [[ -e "$tmpf" ]] || fail "신호로 끝났는데 임시 파일이 없음 (시험 전제)" || return 1
-  # 끝난 pid의 임시 폴더와, 살아 있는 pid(이 시험 셸)의 것.
-  mkdir "$T/tmp/lmp-update.$pid.1.0" "$T/tmp/lmp-update.$$.1.0"
+  # 끝난 pid의 임시 폴더, 살아 있는 pid(이 시험 셸)의 것, 0700이 아닌 것, 모양이 다른 것.
+  mkdir -m 700 "$T/tmp/lmp-update.$pid.1.0" "$T/tmp/lmp-update.$$.1.0" "$T/tmp/lmp-update.$pid.1"
+  mkdir -m 755 "$T/tmp/lmp-update.$pid.1.1"
+  # 1시간이 안 됐으면 (HOME을 공유하는 다른 컴퓨터에서 진행 중일 수 있음) 아무것도 지우지 않는다.
+  run_lmp update --check </dev/null
+  expect_rc 0 || return 1
+  ! grep -qF "임시 파일" "$T/out" || fail "1시간이 안 된 것을 지움: $(cat "$T/out")" || return 1
+  [[ -e "$tmpf" && -d "$T/tmp/lmp-update.$pid.1.0" ]] || fail "1시간이 안 된 임시 파일을 지움" || return 1
+  touch -d '2 hours ago' "$tmpf" "$T/tmp"/lmp-update.*
   run_lmp update --check </dev/null
   expect_rc 0 || return 1
   expect_out "남긴 임시 파일 2개를 지웠습니다" || return 1
   [[ ! -e "$tmpf" && ! -e "$T/tmp/lmp-update.$pid.1.0" ]] || fail "남은 임시 파일을 지우지 않음" || return 1
-  [[ -d "$T/tmp/lmp-update.$$.1.0" ]] || fail "살아 있는 프로세스의 임시 폴더를 지움"
+  [[ -d "$T/tmp/lmp-update.$$.1.0" ]] || fail "살아 있는 프로세스의 임시 폴더를 지움" || return 1
+  [[ -d "$T/tmp/lmp-update.$pid.1.1" && -d "$T/tmp/lmp-update.$pid.1" ]] || fail "모양·권한이 다른 것을 지움"
 }
 
 ALL=(install_yes install_twice noninteractive interactive no_shell_no_gnome gnome_paths zsh_fish_xdg
@@ -1105,7 +1214,7 @@ ALL=(install_yes install_twice noninteractive interactive no_shell_no_gnome gnom
   headless_install
   install_record update_latest update_replace update_sha_mismatch update_version_fail update_no_release update_redirect
   update_rollback update_foreign update_d37 update_cargo update_noninteractive update_wget update_attestation
-  update_cargo_inplace update_asset_url update_size update_truncated update_readonly update_symlink update_keep_method
+  update_cargo_inplace update_cargo_prev update_asset_url update_size update_truncated update_readonly update_symlink update_keep_method
   update_interrupted)
 
 CASES=("$@")

@@ -31,19 +31,20 @@ cp "$BIN" "$WORK/lmp"
 chmod 755 "$WORK/lmp"
 BIN="$WORK/lmp"
 
-DISP=":$(( 90 + RANDOM % 400 ))"
-Xvfb "$DISP" -screen 0 1024x768x24 -ac -nolisten tcp >/dev/null 2>&1 &
-XVFB_PID=$!
 # shellcheck source=tests/fake_releases.sh
 . "$ROOT/tests/fake_releases.sh"
+# shellcheck source=tests/xvfb.sh
+. "$ROOT/tests/xvfb.sh"
+XVFB_PID=""
 cleanup() {
   fr_stop_all
   pkill -f "$WORK/lmp" 2>/dev/null
-  kill "$XVFB_PID" 2>/dev/null
+  [[ -n "$XVFB_PID" ]] && kill "$XVFB_PID" 2>/dev/null
   [[ -n "${KEEP:-}" ]] || rm -rf "$WORK"
 }
 trap cleanup EXIT
-for _ in $(seq 50); do DISPLAY=$DISP xdotool getdisplaygeometry >/dev/null 2>&1 && break; sleep 0.1; done
+# 빈 디스플레이 번호에 우리 Xvfb를 띄운다 (DISP·XVFB_PID). 못 띄우면 "[환경 오류]"로 종료 코드 3.
+xvfb_start "$WORK" 1024x768x24
 
 export LC_ALL=C.UTF-8
 export DISPLAY="$DISP" GDK_BACKEND=x11 GSK_RENDERER="${GSK_RENDERER:-cairo}" NO_AT_BRIDGE=1
@@ -1203,6 +1204,43 @@ t_table_click_cell() {   # MD-R6: 격자 셀을 누르면 그 글자의 원문 �
   key ctrl+Return
   wait_exit
   expect_rc 0 && expect_bytes "$T/p.md" '| 환경 | 결과 |\n|:---|---:|\n| Chrome 131 | 재현됨Y |\n| ZFirefox 133 | **정상** |\n\n끝'
+}
+
+t_table_click_big() {   # MD-R6 + G3, D45 ①: 허용하는 가장 큰 격자 표(머리글 포함 200행)의 아래쪽 행을 표 끝이 화면 위쪽에 있을 때 눌러도 누른 행은 화면에서 그대로
+  new_case table_click_big
+  local R=199 i
+  { printf '머리\n\n| 번호 | 값 |\n|---|---|\n'; for i in $(seq "$R"); do printf '| r%d | v%d |\n' "$i" "$i"; done; printf '\n끝1\n끝2\n'; } >"$T/p.md"
+  local last=$(( 3 + R )) lines="" k
+  for k in $(seq 1 12); do lines+="$(( last - k + 1 )),"; done
+  export LMP_LOG_LINE_Y="${lines%,}"
+  # 고치기 전에는 미룬 원문 줄을 유휴 칠하기가 언제 칠하느냐에 따라 가끔(약 6번에 1번) 그대로였다: 세 번 띄워 본다.
+  local try step ly pick y yy ln after
+  for try in 1 2 3; do
+    start "$T/p.md" || return 1
+    key ctrl+End
+    sleep 0.4
+    # 휠로 조금씩 올려(커서는 그대로) 표 끝이 화면 위쪽에 오게 한다.
+    for step in $(seq 1 30); do
+      xdotool mousemove --window "$WID" 300 150 click 4; sleep 0.15
+      ly=$(line_y "$last")
+      [[ -n "$ly" && "$ly" != "?" ]] && (( ly > 20 )) && break
+    done
+    sleep 0.3
+    pick=""; y=""
+    for k in $(seq 1 12); do
+      ln=$(( last - k + 1 )); yy=$(line_y "$ln")
+      if [[ -n "$yy" && "$yy" != "?" ]] && (( yy > 10 && yy < 200 )); then pick=$ln; y=$yy; break; fi
+    done
+    [[ -n "$pick" ]] || { echo "  $try: 보이는 행 없음: $(grep -a '줄 위치 ' "$T/log" | tail -1)"; return 1; }
+    click_at $(( WIN_X0 + 35 )) $(( WIN_Y0 + y + 13 ))
+    grep -a '블록 클릭' "$T/log" | tail -1 | grep -q "→ $pick:2\$" || { echo "  $try: 클릭 위치: $(grep -a '블록 클릭' "$T/log" | tail -1) (기대 $pick:2)"; return 1; }
+    sleep 0.8
+    after=$(line_y "$pick")
+    (( after - y <= 2 && y - after <= 2 )) || { echo "  $try: 누른 행 $pick이 화면에서 움직임: $y → $after"; return 1; }
+    kill_case
+  done
+  unset LMP_LOG_LINE_Y
+  return 0
 }
 
 t_table_bytes_unchanged() {   # INT-5: 표가 있는 문서(CRLF, BOM)를 격자↔원문으로 오가고 눌러도 저장 바이트·수정 시각 그대로, 실행 취소도 안 건드림
@@ -3278,7 +3316,16 @@ t_file_drop_url() {   # D43 ⑧: 파일이 아닌 URI(http)만 끌어다 놓으�
   grep -aq '넣기 결과' "$T/log" && { echo "  넣기로 받음:"; grep -a '넣기 결과' "$T/log"; return 1; }
   xdotool windowfocus --sync "$WID"; sleep 0.2
   key ctrl+Return; wait_exit
-  expect_rc 0 && expect_bytes "$T/p.md" '앞 줄http://example.com/page\n뒤 줄'
+  expect_rc 0 && expect_bytes "$T/p.md" '앞 줄http://example.com/page\n뒤 줄' || return 1
+  # D45 ⑥: 파일과 섞인 목록이면 파일만 넣고, 파일이 아닌 항목은 넣지 않은 수에 센다.
+  printf 'ok\n' >"$T/a.txt"
+  printf '앞 줄\n뒤 줄' >"$T/p.md"
+  start "$T/p.md" || return 1
+  drag_file "$T/a.txt" "http://example.com/page"
+  wait_log '안내 줄 알림: 파일 내용을 넣었어요 · a.txt · 1줄 · 3B · 넣을 수 없는 파일 1개는 뺐어요' || { grep -a '넣기 결과\|끌어다' "$T/log"; return 1; }
+  xdotool windowfocus --sync "$WID"; sleep 0.2
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" "앞 줄\n\`$T/a.txt\`\n\`\`\`\nok\n\`\`\`\n\n뒤 줄"
 }
 
 t_file_replace_selection() {   # D43 ⑥: 선택 영역이 있으면 파일·이미지 넣기가 선택을 바꾸고, Ctrl+Z 한 번에 선택했던 글까지 되돌아간다
@@ -3307,6 +3354,30 @@ t_file_replace_selection() {   # D43 ⑥: 선택 영역이 있으면 파일·이
         expect_bytes "$T/p.md" "a \n![이미지 1]($(img_dir)/$(img_files | tail -1))\n b" || return 1
       fi
     done
+  done
+  # D45 ②: 작업하는 사이 친 글자는 지우지 않는다. 선택 끝에서 친 글자는 범위 밖(선택했던 글은 그대로라 바꿈),
+  # 선택 안에 친 글자가 있으면 선택했던 글과 달라 지우지 않고 그 자리에 넣기만 한다.
+  local where
+  for where in end inside; do
+    printf 'a SEL b' >"$T/p.md"
+    rm -f "$T/log"
+    EXTRA_ENV="LMP_TEST_ATTACH_DELAY_MS=1500" start "$T/p.md" || return 1
+    key Home Right Right shift+Right shift+Right shift+Right
+    clip_uris "$T/x.txt"
+    key ctrl+v
+    sleep 0.2
+    if [[ $where = end ]]; then key Right; typ 'XYZ'; else key Left Right; typ 'Q'; fi
+    wait_log '파일 넣음' 80 || { clip_stop; echo "  ($where)"; return 1; }
+    clip_stop
+    key ctrl+Return; wait_exit
+    expect_rc 0 || return 1
+    if [[ $where = end ]]; then
+      grep -aq '선택 영역을 넣은 것으로 바꿈' "$T/log" || { echo "  ($where) 선택을 바꾸지 않음"; return 1; }
+      expect_bytes "$T/p.md" "a \n\`$T/x.txt\`\n\`\`\`\nx\n\`\`\`\nXYZ b" || { echo "  ($where) 친 글자가 사라짐"; return 1; }
+    else
+      grep -aq '선택했던 글이 바뀌어 선택을 지우지 않고 넣음' "$T/log" || { echo "  ($where) 로그 없음"; return 1; }
+      expect_bytes "$T/p.md" "a \n\`$T/x.txt\`\n\`\`\`\nx\n\`\`\`\nSQEL b" || { echo "  ($where)"; return 1; }
+    fi
   done
 }
 
@@ -3355,7 +3426,14 @@ t_preedit_late_commit() {   # D43 ⑪: reset 뒤 늦게(비동기로) 확정하�
     case $how in
       shortcut) dialog_pick "$T/x.txt" '파일 넣음' || return 1 ;;
       paste_path) wait_log '파일 넣음' || { clip_stop; return 1; }; clip_stop ;;
-      panel) sleep 0.3; key ctrl+r; sleep 0.2 ;;
+      panel)
+        # D45 ③: 패널(검색 창 포커스)은 확정이 들어온 뒤에 연다.
+        wait_log '기록 패널 열기:' || return 1
+        local lc lp
+        lc=$(grep -an '조합 확정: 늦게 들어옴' "$T/log" | head -1 | cut -d: -f1)
+        lp=$(grep -an '기록 패널 열기:' "$T/log" | head -1 | cut -d: -f1)
+        (( lc < lp )) || { echo "  확정 전에 패널을 엶 ($lc, $lp)"; return 1; }
+        sleep 0.3; key ctrl+r; sleep 0.2 ;;
     esac
     key ctrl+Return; wait_exit
     expect_rc 0 && expect_quiet || return 1
@@ -3365,6 +3443,62 @@ t_preedit_late_commit() {   # D43 ⑪: reset 뒤 늦게(비동기로) 확정하�
       panel) expect_bytes "$T/p.md" "ab´" || { echo "  ($how)"; return 1; } ;;
     esac
   done
+}
+
+t_file_request_during_settle() {   # D45 ④: 확정을 기다리는 중 Ctrl+O 두 번 → 창 하나(두 번째는 무시), 붙여넣기 두 번 → 차례대로 둘 다
+  new_case file_request_settle
+  printf 'x\n' >"$T/x.txt"
+  printf 'a' >"$T/p.md"
+  # 늦은 확정 110ms (기다림 150ms 안): 그사이 두 번째 요청이 들어오게.
+  EXTRA_ENV="LMP_TEST_LATE_COMMIT_MS=110" start "$T/p.md" || return 1
+  typ 'b'
+  key dead_acute
+  sleep 0.2
+  xdotool key --delay 10 ctrl+o ctrl+o
+  wait_log '파일 선택 창 열기' || return 1
+  sleep 0.6
+  [[ $(grep -ac '파일 선택 창 열기' "$T/log") = 1 ]] || { echo "  파일 선택 창을 $(grep -ac '파일 선택 창 열기' "$T/log")번 엶"; return 1; }
+  grep -aq '넣기 요청 무시' "$T/log" || { echo "  두 번째 요청을 무시한 로그 없음"; return 1; }
+  local wins; wins=$(xdotool search --onlyvisible --pid "$PID" 2>/dev/null | grep -vc "^$WID$")
+  [[ "$wins" = 1 ]] || { echo "  다른 창 $wins개"; return 1; }
+  dialog_pick "$T/x.txt" '파일 넣음' || return 1
+  # 창이 열려 있는 동안·닫힌 뒤: 창이 닫히면 다시 받는다 (무시 상태가 남지 않음).
+  key ctrl+o
+  wait_log '파일 선택 창 열기 (Files, Content)' || return 1
+  [[ $(grep -ac '파일 선택 창 열기' "$T/log") = 2 ]] || { echo "  창을 닫은 뒤 다시 열지 못함"; return 1; }
+  local dw; dw=$(xdotool search --onlyvisible --pid "$PID" | grep -v "^$WID$" | head -1)
+  xdotool windowfocus --sync "$dw"; sleep 0.3; key Escape; sleep 0.3
+  xdotool windowfocus --sync "$WID"; sleep 0.2
+  key ctrl+End
+  typ 'c'
+  key dead_acute
+  sleep 0.2
+  clip_uris "$T/x.txt"
+  xdotool key --delay 10 ctrl+shift+v ctrl+shift+v
+  for _ in $(seq 60); do [[ $(grep -ac '파일 넣음' "$T/log") = 3 ]] && break; sleep 0.05; done
+  clip_stop
+  grep -aq '조합 확정을 기다리는 중: 넣기 요청은 그 뒤에' "$T/log" || { echo "  붙여넣기를 잇지 않음"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  expect_bytes "$T/p.md" "ab´\n\`$T/x.txt\`\n\`\`\`\nx\n\`\`\`\nc´ @$T/x.txt @$T/x.txt "
+}
+
+t_file_in_code_closing() {   # D45 ⑤: 펜스 블록 안에 바깥 블록을 닫는 줄이 있는 내용(README의 ```)은 넣지 않고 안내 + [경로만 넣기]
+  new_case file_in_code_closing
+  printf '# Title\n```bash\nls\n```\ntext\n' >"$T/README.md"
+  printf '```rust\nfn a() {}\n```\n뒤\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home Down End
+  clip_uris "$T/README.md"
+  key ctrl+v
+  wait_log '안내 줄 알림: 코드 블록 안에는 넣을 수 없어요 · README.md · 바깥 블록을 닫는 줄이 있어요' || { clip_stop; grep -a '넣기 결과' "$T/log"; return 1; }
+  clip_stop
+  sleep 0.3
+  grep -aq '파일 넣음' "$T/log" && { echo "  내용을 넣음"; return 1; }
+  click_at "${FLASH_BTN[@]}"
+  wait_log '파일 넣음 (내용 0, 경로 1)' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" "\`\`\`rust\nfn a() {} @$T/README.md \n\`\`\`\n뒤\n"
 }
 
 # --- M4 합치기: 파일 넣기가 넣은 코드 블록도 문법 강조 (FILE-2 + SYN-1) ---
@@ -3516,8 +3650,8 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   file_button_dialog file_shortcut file_drop file_paste_uri file_too_big file_reject file_crlf file_undo
   file_panel_defer file_close_wait file_settings syntax_inserted_file
   file_preedit_insert file_lone_cr file_unreadable file_drop_url file_replace_selection file_in_code_block
-  preedit_late_commit
-  git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep
+  preedit_late_commit file_request_during_settle file_in_code_closing
+  git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep table_click_big
 
   update_notice update_check_off update_no_notice update_state_corrupt)
 

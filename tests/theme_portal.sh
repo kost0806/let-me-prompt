@@ -20,11 +20,12 @@ if [[ -z "${LMP_IN_BUS:-}" ]]; then
 fi
 
 W="$(mktemp -d /tmp/lmp-theme.XXXXXX)"
-DISP=":$(( 500 + RANDOM % 400 ))"
-Xvfb "$DISP" -screen 0 800x600x24 -ac -nolisten tcp >/dev/null 2>&1 &
-XVFB=$!
-trap 'kill $XVFB 2>/dev/null; pkill -P $$ 2>/dev/null; rm -rf "$W"' EXIT
-sleep 0.5
+# shellcheck source=tests/xvfb.sh
+. "$ROOT/tests/xvfb.sh"
+XVFB_PID=""
+trap '[[ -n "$XVFB_PID" ]] && kill "$XVFB_PID" 2>/dev/null; pkill -P $$ 2>/dev/null; rm -rf "$W"' EXIT
+# 빈 디스플레이 번호에 우리 Xvfb를 띄운다 (DISP·XVFB_PID). 못 띄우면 "[환경 오류]"로 종료 코드 3.
+xvfb_start "$W" 800x600x24
 export DISPLAY="$DISP" GDK_BACKEND=x11 GSK_RENDERER=cairo NO_AT_BRIDGE=1
 
 # 처음엔 다크(1), 1.5초 뒤 라이트(2)로 바뀐다.
