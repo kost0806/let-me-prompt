@@ -1256,7 +1256,19 @@ t_table_grid_gap() {   # TBL-1·2: 격자 바로 아래(아래 바깥 여백 4px
       { printf '머리\n\n| 번호 | 값 |\n|---|---|\n'; for i in $(seq "$R"); do printf '| r%d 가 | 값 %d 😀 |\n' "$i" "$i"; done; printf '\n끝\n'; } >"$T/p$R.md"
       after=$(( 4 + R ))   # 표 바로 다음 빈 줄
       export LMP_LOG_LINE_Y="2,$after"
+      local n0; n0=$(cat "$T/log" 2>/dev/null | wc -l)
       EXTRA_ENV="GDK_SCALE=$sc" start "$T/p$R.md" || return 1
+      # 2행 표는 다음 줄이 첫 화면 안: 처음 그린 프레임부터 자리가 맞아야 한다 (배율·글꼴을 창이 뜬 뒤 알고 다시 재면
+      # 그 전 프레임이 틀린 자리로 그려진다). 200행 표의 다음 줄은 첫 화면 밖이라 GTK가 아직 재지 않은 추정 자리다.
+      if (( R == 2 )); then
+        local first fh f2 fa
+        first=$(tail -n +$(( n0 + 1 )) "$T/log" | grep -a '줄 위치 ' | head -1)
+        fh=$(tail -n +$(( n0 + 1 )) "$T/log" | grep -a '표 격자: 줄 2 ' | tail -1 | sed 's/.* 높이 \([0-9]*\) .*/\1/')
+        f2=$(grep -o " 2=[-0-9]*" <<<"$first" | cut -d= -f2); fa=$(grep -o " $after=[-0-9]*" <<<"$first" | cut -d= -f2)
+        [[ "$fh" =~ ^[0-9]+$ && "$f2" =~ ^-?[0-9]+$ && "$fa" =~ ^-?[0-9]+$ ]] || { echo "  배율 $sc '$font': 첫 프레임 위치 로그 없음 ($first, 높이 $fh)"; return 1; }
+        gap=$(( fa - (f2 - 6) - fh ))
+        (( gap >= -1 && gap <= 2 )) || { echo "  배율 $sc '$font': 처음 그린 프레임에서 격자 아래와 다음 줄 사이 ${gap}px ($first, 높이 $fh)"; return 1; }
+      fi
       key ctrl+End
       sleep 0.6
       h=$(grep -a '표 격자: 줄 2 ' "$T/log" | tail -1 | sed 's/.* 높이 \([0-9]*\) .*/\1/')
@@ -1283,6 +1295,42 @@ PY
   done
   unset LMP_LOG_LINE_Y
   expect_quiet
+}
+
+t_table_grid_scale_live() {   # TBL-1·2: 창이 뜬 뒤 화면 배율이 바뀌어도(XSETTINGS Gdk/WindowScalingFactor 1 → 2 → 1) 그 뒤 그린 모든 프레임에서 격자 아래 빈칸·겹침 없음
+  command -v xsettingsd >/dev/null || { echo "  (xsettingsd가 없어 건너뜀)"; return 77; }
+  new_case table_grid_scale_live
+  printf 'Gdk/WindowScalingFactor 1\n' >"$T/xs.conf"
+  xsettingsd -c "$T/xs.conf" >"$T/xs.log" 2>&1 &
+  local xs=$!
+  sleep 0.5
+  { printf '머리\n\n| 번호 | 값 |\n|---|---|\n'; printf '| r%d 가 | 값 %d 😀 |\n' 1 1 2 2; printf '\n끝\n'; } >"$T/p.md"
+  export LMP_LOG_LINE_Y="2,6"
+  start "$T/p.md" || { kill "$xs"; return 1; }
+  sleep 0.8
+  local sc n0 bad w0 w1
+  w0=$(xdotool getwindowgeometry "$WID" | sed -n 's/.*Geometry: \([0-9]*\)x.*/\1/p')
+  for sc in 2 1; do
+    n0=$(wc -l <"$T/log")
+    printf 'Gdk/WindowScalingFactor %d\n' "$sc" >"$T/xs.conf"; kill -HUP "$xs"
+    sleep 1.5
+    # 창(장치 px)이 커지고(화면 너비에서 멈춤) 다시 작아졌는가.
+    w1=$(xdotool getwindowgeometry "$WID" | sed -n 's/.*Geometry: \([0-9]*\)x.*/\1/p')
+    [[ "$w1" =~ ^[0-9]+$ && "$w0" =~ ^[0-9]+$ ]] && (( sc == 1 ? w1 < w0 : w1 > w0 )) || { echo "  배율 $sc로 바뀌지 않음 (창 너비 $w0 → $w1)"; kill "$xs"; return 1; }
+    w0=$w1
+    # 바뀐 뒤 프레임마다: 그때까지(바뀌기 전 포함) 마지막 격자 높이로 다음 줄 위 − 격자 아래.
+    bad=$(awk -v n0="$n0" '
+      /표 격자: 줄 2 / { if (match($0, /높이 [0-9]+/)) h = substr($0, RSTART + 6, RLENGTH - 6) + 0 }
+      /줄 위치 / && NR > n0 { n++; if (h == 0) { print "격자 높이 로그 없음"; exit }; a = b = ""
+        for (i = 1; i <= NF; i++) { if ($i ~ /^2=/) a = substr($i, 3) + 0; if ($i ~ /^6=/) b = substr($i, 3) + 0 }
+        g = b - (a - 6) - h; if (g < -1 || g > 2) { print "프레임 " n ": 빈칸 " g "px (" $0 ")"; exit } }
+      END { if (n == 0) print "프레임 없음" }' "$T/log")
+    [[ -z "$bad" ]] || { echo "  배율 $sc: $bad"; kill "$xs"; return 1; }
+  done
+  kill "$xs"
+  unset LMP_LOG_LINE_Y
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet
 }
 
 t_table_click_tall() {   # MD-R6 + G3, D45 ①: 칸이 여러 줄로 감겨 원문이 아주 긴 200행 표의 아래쪽 행을 표 끝이 화면 위쪽에 있을 때 눌러도 누른 행은 그대로
@@ -3735,7 +3783,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   file_panel_defer file_close_wait file_settings syntax_inserted_file
   file_preedit_insert file_lone_cr file_unreadable file_drop_url file_replace_selection file_in_code_block
   preedit_late_commit file_request_during_settle file_in_code_closing
-  git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep table_click_big table_click_tall table_grid_gap
+  git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep table_click_big table_click_tall table_grid_gap table_grid_scale_live
 
   update_notice update_check_off update_no_notice update_state_corrupt)
 

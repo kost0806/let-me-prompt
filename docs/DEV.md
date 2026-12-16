@@ -48,6 +48,7 @@ M1 MVP 중 1a(창·종료·저장·기록)와 1b(라이브 프리뷰, 이미지 
 sudo apt-get install -y libgtk-4-dev          # GTK 4.14
 # 통합 테스트용
 sudo apt-get install -y xvfb xdotool imagemagick fonts-noto-cjk x11-utils
+sudo apt-get install -y xsettingsd             # 있으면: 창이 뜬 뒤 화면 배율 바꾸기 (table_grid_scale_live, 없으면 건너뜀)
 ```
 
 - Rust edition 2024 (rustc 1.85 이상; 개발은 1.97에서 했다).
@@ -92,7 +93,7 @@ cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (148개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 4개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 2개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (149개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 4개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 3개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -693,11 +694,28 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
   받침 줄은 `lmp-blockh-N`, 나머지 줄은 `lmp-foldh-N` 태그. 이미지 줄(줄 하나)은 받침 줄에 전부.
   - **접은 줄 높이는 줄마다 GTK 식으로 잰다** (`folded_heights`): GtkTextLayout은 줄 높이를 Pango 논리 높이의 반올림(`PANGO_PIXELS`,
     gtktextlayout.c `display->height`)으로 정한다. 0.02배 글자의 논리 높이는 글꼴·대체 글꼴·화면 배율에 따라 소수 px이라 줄마다 다르다
-    (본문 14px·한글 글꼴·배율 1은 2px, 배율 2는 0px, 한글 없는 본문 글꼴(DejaVu Sans 등)은 한글 줄이 대체 글꼴 높이를 탄다). 그래서 뷰의
-    Pango 컨텍스트로 줄 글자마다 레이아웃을 만들어 같은 식으로 반올림하고, 표·이미지 열쇠별로 캐시한다. 올림(`pixel_size`)으로 한 높이로 쓰던
-    첫 구현은 배율 2나 한글 없는 본문 글꼴에서 줄마다 1px 크게 잡아, 200행 표 뒤 글이 격자 아래쪽을 약 200px 덮었다 (덮인 행은 누를 수 없음).
-  - 캐시는 창이 화면에 붙을 때(`map`), 화면 배율이 바뀔 때(`notify::scale-factor`), 글꼴·힌팅·DPI 설정(`gtk-xft-*`, `gtk-font-name`,
-    `gtk-hint-font-metrics`, `gtk-font-rendering`)이 바뀔 때와 색·글꼴 설정을 다시 읽을 때 비우고 문서를 다시 훑는다.
+    (본문 14px·한글 글꼴·배율 1은 2px, 배율 2는 0px, 한글 없는 본문 글꼴(DejaVu Sans 등)은 한글 줄이 대체 글꼴 높이를 탄다). 그래서
+    **TextView가 줄 배치에 쓰는 그 컨텍스트**(`gtk_text_view_get_ltr_context`)로 줄 글자마다 레이아웃을 만들어 같은 식으로 반올림하고,
+    표·이미지 열쇠별로 캐시한다. 올림(`pixel_size`)으로 한 높이로 쓰던 첫 구현은 배율 2나 한글 없는 본문 글꼴에서 줄마다 1px 크게 잡아,
+    200행 표 뒤 글이 격자 아래쪽을 약 200px 덮었다 (덮인 행은 누를 수 없음).
+  - 배율이 높이에 들어가는 길: `gtk_widget_update_pango_context`는 배율이 1이면 글꼴 메트릭 힌팅을 켜고(`hint-metrics on`,
+    글리프 위치 반올림) 1보다 크면 `gtk-hint-font-metrics` 설정을 따른다(기본 끔). 그래서 배율 1이냐 아니냐로 접은 줄 높이가 2px/0px로
+    갈린다. GTK 4.14 TextView는 배율이 바뀌어도 자기 줄 배치 컨텍스트를 바로 고치지 않는다 (`gtk_text_view_update_pango_contexts`는
+    CSS 글자 스타일·DPI·글꼴 설정이 바뀔 때만). 위젯 기본 컨텍스트로 재면 창이 뜬 뒤 배율이 바뀔 때 GTK와 어긋났다 (배율 1 → 2에서 2행 표 8px 빈칸).
+  - **다시 재기** (`remeasure`): 프레임 시계의 레이아웃 단계마다(`attach_anchor`, GTK가 스타일을 갱신하고 크기를 배정한 뒤·그리기 전)
+    잴 때의 두 컨텍스트(줄 배치용, 위젯 기본) `serial`과 지금을 비교해, 달라졌으면 접은 줄 높이와 격자를 버리고 이미 칠한 블록 단위 줄을
+    그 자리에서 다시 칠한 뒤 `queue_allocate` + 레이아웃 단계 요청으로 같은 프레임 안에서 다시 배정받는다(프레임 시계는 레이아웃 단계를
+    요청이 없을 때까지 최대 4번 되풀이, gdkframeclockidle.c). 그래서 바뀐 컨텍스트로 그리는 첫 프레임부터 자리가 맞다. 유휴 시간으로 미루지 않는다.
+  - **창이 뜨기 전 배율** (첫 칠하기는 창이 뜨기 전, D43 ⑫): `gtk_widget_get_scale_factor`는 실현 전이면 최상위 창, 그것도 없으면
+    모니터 0의 배율을 돌려준다. X11(Xvfb 포함)은 배율이 디스플레이 전체 값(`GDK_SCALE` 또는 XSETTINGS `Gdk/WindowScalingFactor`)이라
+    첫 칠하기 때 이미 맞다: 로그로 확인, 배율 2에서 접은 줄 높이는 한 번만 재고(0px) 처음 그린 프레임의 빈칸 0. Wayland(GTK 4.14)는
+    서피스를 만들 때 모니터 0의 정수 배율로 시작하고(gdksurface-wayland.c `constructed`), 실제 배율은 합성기가 창을 모니터에 놓은 뒤
+    보낸다(mutter 46: `wp_fractional_scale_v1.preferred_scale`·`wl_surface.preferred_buffer_scale`, 창의 가장 높은 배율 모니터 기준).
+    모니터가 하나이거나 모두 같은 배율이면 처음 추정이 맞아 다시 잴 일이 없다. 배율이 다른 모니터 여럿에서 모니터 0이 아닌 곳에 뜨면
+    GTK 자신도 첫 프레임을 추정 배율로 그린 뒤 다시 그리는데, 그때도 위 컨텍스트 비교가 그 다시 그리는 프레임 전에 맞춘다. 실제 Wayland는
+    여기서 확인하지 못했다 (통합 테스트는 X11).
+  - 통합: `table_grid_gap`(2행 표는 처음 그린 프레임의 빈칸도 봄), `table_grid_scale_live`(xsettingsd로 창이 뜬 뒤 배율 1 → 2 → 1,
+    바뀐 뒤 그린 모든 프레임에서 빈칸 −1~2px. 위젯 기본 컨텍스트로 재던 빌드는 8px).
   - 너비가 바뀌어 이미 칠한 격자 크기가 달라지면 받침 줄을 칠하는 자리에서 그 표의 다른 줄 자리도 한꺼번에 다시 잡는다 (유휴 시간에 나눠 칠하면
     몇 프레임 동안 격자와 줄 자리가 어긋남).
   - 전에는 자리를 받침 줄에만 잡아 접은 줄이 격자 아래에 줄마다 2px씩 빈칸으로 남았다: 200행 표 402px, 2행 표 8px (통합 `table_grid_gap`:

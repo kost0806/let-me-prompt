@@ -47,11 +47,12 @@ jobs:
           persist-credentials: false
       - name: 테스트에 필요한 패키지
         # tests/integration.sh: Xvfb, xdotool, xprop(x11-utils), import·convert(imagemagick), python3 + PIL,
-        # xclip(있으면 클립보드 확인), 한글 글꼴. tests/install.sh: script(util-linux), zsh·fish는 있으면 씀.
+        # xclip(있으면 클립보드 확인), xsettingsd(있으면 창이 뜬 뒤 화면 배율 바꾸기 확인), 한글 글꼴.
+        # tests/install.sh: script(util-linux), zsh·fish는 있으면 씀.
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev \
-            xvfb xdotool x11-utils imagemagick fonts-noto-cjk python3-pil xclip zsh fish
+            xvfb xdotool x11-utils imagemagick fonts-noto-cjk python3-pil xclip xsettingsd zsh fish
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-12)
         with:
           toolchain: 1.97.0

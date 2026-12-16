@@ -178,9 +178,11 @@ pub struct Preview {
     fold_tags: RefCell<HashMap<i32, gtk::TextTag>>,
     pad_tags: RefCell<HashMap<i32, gtk::TextTag>>,
     font_base: RefCell<Option<Rc<FontBase>>>,
-    /// 블록 단위(열쇠: 표·이미지 `key`)의 줄마다 접은 높이 px ([`Self::folded_heights`]). 배율·글꼴 설정이 바뀌거나
-    /// 창이 뜨면 비운다 ([`Self::reset_folded`]).
+    /// 블록 단위(열쇠: 표·이미지 `key`)의 줄마다 접은 높이 px ([`Self::folded_heights`]). 잰 Pango 컨텍스트가
+    /// 바뀌면(배율·글꼴 설정) 다시 잰다 ([`Self::remeasure`]).
     folded: RefCell<HashMap<u64, Rc<[i32]>>>,
+    /// `folded`를 잰 Pango 컨텍스트 상태 ([`Self::context_serials`]; 없음: 아직 안 잼).
+    measured: Cell<Option<(u32, u32)>>,
     /// 나머지 줄 칠하기: 다음에 볼 줄 (없으면 할 일 없음).
     sweep: Cell<Option<usize>>,
     /// 지금 훑기가 문서 맨 위(0)부터다: 끝나면 문서의 모든 블록을 한 번씩 본 것이라 캐시를 정리해도 된다.
@@ -312,6 +314,7 @@ impl Preview {
             pad_tags: RefCell::new(HashMap::new()),
             font_base: RefCell::new(None),
             folded: RefCell::new(HashMap::new()),
+            measured: Cell::new(None),
             sweep: Cell::new(None),
             sweep_full: Cell::new(false),
             sweep_scheduled: Cell::new(false),
@@ -375,40 +378,6 @@ impl Preview {
                 }
             });
         }
-        {
-            // 접은 줄 높이는 화면 배율·글꼴 렌더링 설정에 달렸다 (`folded_heights`): 창이 뜬 뒤, 바뀐 뒤 다시 잰다.
-            let w = Rc::downgrade(&this);
-            view.connect_map(move |_| {
-                if let Some(p) = w.upgrade() {
-                    p.reset_folded();
-                }
-            });
-            let w = Rc::downgrade(&this);
-            view.connect_scale_factor_notify(move |_| {
-                if let Some(p) = w.upgrade() {
-                    p.reset_folded();
-                }
-            });
-            if let Some(settings) = gtk::Settings::default() {
-                let w = Rc::downgrade(&this);
-                settings.connect_notify_local(None, move |_, spec| {
-                    let font = matches!(
-                        spec.name(),
-                        "gtk-xft-dpi"
-                            | "gtk-xft-hinting"
-                            | "gtk-xft-hintstyle"
-                            | "gtk-xft-antialias"
-                            | "gtk-xft-rgba"
-                            | "gtk-hint-font-metrics"
-                            | "gtk-font-rendering"
-                            | "gtk-font-name"
-                    );
-                    if font && let Some(p) = w.upgrade() {
-                        p.reset_folded();
-                    }
-                });
-            }
-        }
         this.render();
         this
     }
@@ -425,6 +394,7 @@ impl Preview {
             let w2 = w.clone();
             clock.connect_local("layout", true, move |_| {
                 if let Some(p) = w2.upgrade() {
+                    p.remeasure();
                     p.restore_anchor();
                 }
                 None
@@ -1172,7 +1142,13 @@ impl Preview {
         {
             return v.clone();
         }
-        let layout = self.view.create_pango_layout(None);
+        // TextView가 줄 높이를 재는 바로 그 컨텍스트로 잰다. GTK 4.14 TextView는 화면 배율이 바뀌어도 이 컨텍스트를 바로 바꾸지
+        // 않아(스타일·시스템 설정이 바뀔 때만 `gtk_text_view_update_pango_contexts`) 위젯 기본 컨텍스트와 다를 수 있다.
+        let ctx = self.view.ltr_context();
+        if self.measured.get().is_none() {
+            self.measured.set(Some(self.context_serials()));
+        }
+        let layout = gtk::pango::Layout::new(&ctx);
         let attrs = gtk::pango::AttrList::new();
         attrs.insert(gtk::pango::AttrFloat::new_scale(HIDDEN_SCALE));
         attrs.insert(gtk::pango::AttrInt::new_letter_spacing(0));
@@ -1204,15 +1180,60 @@ impl Preview {
         v
     }
 
-    /// 접은 줄 높이 캐시를 비우고 다시 훑는다: 창이 뜬 뒤(그 전 컨텍스트는 화면 배율을 모른다), 배율·글꼴 렌더링 설정이
-    /// 바뀐 뒤.
-    fn reset_folded(&self) {
-        if self.folded.borrow().is_empty() {
+    /// 접은 줄 높이·격자를 잰 Pango 컨텍스트(TextView 줄 배치용 `ltr_context`, 위젯 기본 컨텍스트)의 상태.
+    fn context_serials(&self) -> (u32, u32) {
+        (
+            self.view.ltr_context().serial(),
+            self.view.pango_context().serial(),
+        )
+    }
+
+    /// 레이아웃 단계마다 (`attach_anchor`, GTK가 스타일을 갱신하고 크기를 배정한 뒤, 그리기 전): 잰 뒤 Pango 컨텍스트가
+    /// 바뀌었으면(화면 배율·글꼴·힌팅·DPI) 접은 줄 높이와 격자를 다시 재고, 이미 칠한 블록 단위 줄을 지금 다시 칠한 뒤
+    /// 같은 프레임에서 다시 배정받게 한다 — 바뀐 컨텍스트로 그리는 첫 프레임부터 자리가 맞다 (docs/DEV.md 9절 "표 격자").
+    fn remeasure(&self) {
+        let now = self.context_serials();
+        if self.measured.get().is_none_or(|m| m == now) {
             return;
         }
+        let t0 = Instant::now();
+        self.measured.set(None);
         self.folded.borrow_mut().clear();
-        crate::logging::log("접은 줄 높이 다시 잼");
-        self.resweep();
+        self.blocks.borrow_mut().clear();
+        let Ok(mut inner) = self.inner.try_borrow_mut() else {
+            return;
+        };
+        if inner.text_dirty {
+            // 곧 render가 모두 다시 칠한다.
+            return;
+        }
+        let lines: Vec<usize> = inner
+            .analysis
+            .units
+            .iter()
+            .filter(|u| u.block.is_some())
+            .flat_map(|u| u.lines.clone())
+            .filter(|l| inner.applied.get(*l).is_some_and(|a| a.is_some()))
+            .collect();
+        let buffer = self.view.buffer();
+        let raw = inner.raw.clone();
+        let mut painted = 0;
+        for l in lines {
+            painted += self.paint_line(&buffer, &mut inner, l, &raw) as usize;
+        }
+        drop(inner);
+        if painted > 0 {
+            // 프레임 시계는 레이아웃 단계를 요청이 없어질 때까지(최대 4번) 되풀이한다: 이번 프레임 안에서 다시 잰다.
+            self.view.queue_allocate();
+            if let Some(c) = self.view.frame_clock() {
+                c.request_phase(gtk::gdk::FrameClockPhase::LAYOUT);
+            }
+        }
+        crate::logging::log(&format!(
+            "접은 줄 높이 다시 잼: 배율 {}, 다시 칠한 줄 {painted} ({:.2}ms)",
+            self.view.scale_factor(),
+            t0.elapsed().as_secs_f64() * 1000.0
+        ));
     }
 
     fn font_base(&self) -> Rc<FontBase> {
