@@ -1,0 +1,176 @@
+//! GtkTextView에 붙이는 편집 보조 동작: 리스트 이어쓰기(EDIT-7), Tab 들여쓰기(EDIT-6).
+//! 규칙 자체는 [`crate::editing`]에 있고 여기서는 버퍼에 적용만 한다.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use gtk::{gdk, glib};
+
+use crate::editing::{self, NewlineAction};
+
+/// 편집 상태 공유값.
+pub struct EditState {
+    /// 지금 조합 중인 글자 (`preedit-changed`로 추적, EXIT-9·EDIT 보조 동작 억제용).
+    pub preedit: RefCell<String>,
+    /// 프로그램이 버퍼를 바꾸는 중 (보조 동작이 다시 걸리지 않게).
+    pub suppress: Cell<bool>,
+}
+
+impl EditState {
+    pub fn new() -> Rc<Self> {
+        Rc::new(Self {
+            preedit: RefCell::new(String::new()),
+            suppress: Cell::new(false),
+        })
+    }
+    pub fn composing(&self) -> bool {
+        !self.preedit.borrow().is_empty()
+    }
+}
+
+pub fn attach(view: &gtk::TextView, state: &Rc<EditState>) {
+    {
+        let state = state.clone();
+        view.connect_preedit_changed(move |_, s| {
+            *state.preedit.borrow_mut() = s.to_owned();
+        });
+    }
+    attach_list_continuation(view, state);
+    attach_tab(view, state);
+}
+
+/// Enter로 들어간 `\n` 뒤에 리스트 표지를 넣거나 빈 항목을 끝낸다.
+/// 키 이벤트가 아니라 버퍼의 `insert-text`(기본 처리 뒤)에 붙인다. 그래서 입력기가
+/// 조합을 확정하며 넣은 줄바꿈도 같은 규칙을 따르고, 입력기 처리 순서를 건드리지 않는다.
+/// 같은 사용자 동작 안에서 바꾸므로 실행 취소 한 번에 함께 되돌아간다.
+fn attach_list_continuation(view: &gtk::TextView, state: &Rc<EditState>) {
+    let buffer = view.buffer();
+    let state = state.clone();
+    let view_weak = view.downgrade();
+    buffer.connect_local("insert-text", true, move |args| {
+        if state.suppress.get() {
+            return None;
+        }
+        let len = args.get(3)?.get::<i32>().ok()?;
+        if len != 1 {
+            return None;
+        }
+        let buffer = args.first()?.get::<gtk::TextBuffer>().ok()?;
+        let iter = args.get(1)?.get::<gtk::TextIter>().ok()?;
+        let view = view_weak.upgrade()?;
+        if !view.is_editable() {
+            return None;
+        }
+        let mut nl = iter;
+        if !nl.backward_char() || nl.char() != '\n' {
+            return None;
+        }
+        // nl = 방금 넣은 '\n' 자리. 그 줄의 처음.
+        let mut line_start = nl;
+        line_start.set_line_offset(0);
+        let before = buffer.text(&line_start, &nl, true);
+        let doc_before = buffer.text(&buffer.start_iter(), &line_start, true);
+        if crate::markdown::in_fenced_code(&doc_before) {
+            return None;
+        }
+        let action = editing::on_newline(&before, iter.ends_line())?;
+        state.suppress.set(true);
+        match action {
+            NewlineAction::Continue(prefix) => {
+                let mut at = iter;
+                buffer.insert(&mut at, &prefix);
+            }
+            NewlineAction::EndList => {
+                let mut a = line_start;
+                let mut b = iter;
+                buffer.delete(&mut a, &mut b);
+            }
+        }
+        state.suppress.set(false);
+        None
+    });
+}
+
+const MODS: gdk::ModifierType = gdk::ModifierType::SHIFT_MASK
+    .union(gdk::ModifierType::CONTROL_MASK)
+    .union(gdk::ModifierType::ALT_MASK)
+    .union(gdk::ModifierType::SUPER_MASK)
+    .union(gdk::ModifierType::META_MASK);
+
+fn attach_tab(view: &gtk::TextView, state: &Rc<EditState>) {
+    let key = gtk::EventControllerKey::new();
+    key.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let state = state.clone();
+    let view_weak = view.downgrade();
+    key.connect_key_pressed(move |_, keyval, _, mods| {
+        let Some(view) = view_weak.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        if !view.is_editable() || state.composing() {
+            return glib::Propagation::Proceed;
+        }
+        let m = mods & MODS;
+        let outdent = match (keyval, m) {
+            (gdk::Key::Tab, gdk::ModifierType::NO_MODIFIER_MASK) => false,
+            (gdk::Key::ISO_Left_Tab | gdk::Key::Tab, gdk::ModifierType::SHIFT_MASK) => true,
+            _ => return glib::Propagation::Proceed,
+        };
+        indent(&view.buffer(), outdent, &state);
+        view.scroll_mark_onscreen(&view.buffer().get_insert());
+        glib::Propagation::Stop
+    });
+    view.add_controller(key);
+}
+
+fn indent(buffer: &gtk::TextBuffer, outdent: bool, state: &EditState) {
+    let unit = editing::DEFAULT_INDENT;
+    let (start, end, has_sel) = match buffer.selection_bounds() {
+        Some((a, b)) => (a, b, true),
+        None => {
+            let i = buffer.iter_at_mark(&buffer.get_insert());
+            (i, i, false)
+        }
+    };
+    let first = start.line();
+    let mut last = end.line();
+    if has_sel && end.starts_line() && last > first {
+        last -= 1;
+    }
+    let line_text = |l: i32| -> String {
+        let Some(a) = buffer.iter_at_line(l) else {
+            return String::new();
+        };
+        let mut b = a;
+        if !b.ends_line() {
+            b.forward_to_line_end();
+        }
+        buffer.text(&a, &b, true).to_string()
+    };
+    let is_list = editing::parse_list_item(&line_text(first)).is_some();
+
+    state.suppress.set(true);
+    buffer.begin_user_action();
+    if !outdent && !has_sel && !is_list {
+        // 일반 줄에서 Tab: 커서 자리에 들여쓰기 단위를 넣는다.
+        buffer.insert_interactive_at_cursor(unit, true);
+    } else {
+        for l in first..=last {
+            let Some(mut a) = buffer.iter_at_line(l) else {
+                continue;
+            };
+            if outdent {
+                let n = editing::outdent_len(&line_text(l), unit);
+                if n > 0 {
+                    let mut b = a;
+                    b.forward_chars(n as i32);
+                    buffer.delete_interactive(&mut a, &mut b, true);
+                }
+            } else if !(a.ends_line() && has_sel) {
+                buffer.insert_interactive(&mut a, unit, true);
+            }
+        }
+    }
+    buffer.end_user_action();
+    state.suppress.set(false);
+}

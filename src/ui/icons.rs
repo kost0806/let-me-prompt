@@ -1,0 +1,185 @@
+//! 상단 바·안내 줄 아이콘. 시안(Main.dc.html)의 SVG 경로를 cairo로 그대로 옮겼다.
+//! 선 색은 위젯의 CSS `color`를 따르고, 강조 부분은 [`set_accent`] 값을 쓴다.
+
+use std::cell::Cell;
+use std::f64::consts::PI;
+
+use gtk::prelude::*;
+use gtk::{cairo, gdk};
+
+thread_local! {
+    static ACCENT: Cell<(f64, f64, f64)> = const { Cell::new((0x1c as f64 / 255.0, 0x71 as f64 / 255.0, 0xd8 as f64 / 255.0)) };
+}
+
+/// `#rrggbb` 형식의 강조색을 정한다.
+pub fn set_accent(hex: &str) {
+    if let Ok(c) = gdk::RGBA::parse(hex) {
+        ACCENT.with(|a| a.set((c.red() as f64, c.green() as f64, c.blue() as f64)));
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Icon {
+    /// 앱 아이콘 (말풍선 + 강조색 커서), 16px.
+    App,
+    /// 이미지 넣기, 14px.
+    Image,
+    /// 기록 (시계), 14px.
+    History,
+    /// 설정 (슬라이더), 14px.
+    Settings,
+    /// 닫기 ✕, 10px.
+    Close,
+    /// 오류 (원 + ✕), 14px.
+    Error,
+}
+
+impl Icon {
+    fn size(self) -> i32 {
+        match self {
+            Icon::App => 16,
+            Icon::Close => 10,
+            _ => 14,
+        }
+    }
+}
+
+pub fn widget(icon: Icon) -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::new();
+    let s = icon.size();
+    area.set_content_width(s);
+    area.set_content_height(s);
+    area.set_halign(gtk::Align::Center);
+    area.set_valign(gtk::Align::Center);
+    area.set_can_target(false);
+    area.add_css_class("lmp-icon");
+    area.set_draw_func(move |a, cr, _w, _h| draw(icon, &a.color(), cr));
+    area
+}
+
+fn draw(icon: Icon, fg: &gdk::RGBA, cr: &cairo::Context) {
+    cr.set_source_rgba(
+        fg.red() as f64,
+        fg.green() as f64,
+        fg.blue() as f64,
+        fg.alpha() as f64,
+    );
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+    let _ = match icon {
+        Icon::App => draw_app(cr),
+        Icon::Image => draw_image(cr),
+        Icon::History => draw_history(cr),
+        Icon::Settings => draw_settings(cr),
+        Icon::Close => draw_close(cr),
+        Icon::Error => draw_error(cr),
+    };
+}
+
+fn draw_app(cr: &cairo::Context) -> Result<(), cairo::Error> {
+    // M3 2.5h10a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 13 11.5H7l-3 2.5v-2.5H3A1.5 1.5 0 0 1 1.5 10V4A1.5 1.5 0 0 1 3 2.5z
+    cr.set_line_width(1.4);
+    cr.new_path();
+    cr.move_to(3.0, 2.5);
+    cr.line_to(13.0, 2.5);
+    cr.arc(13.0, 4.0, 1.5, -PI / 2.0, 0.0);
+    cr.line_to(14.5, 10.0);
+    cr.arc(13.0, 10.0, 1.5, 0.0, PI / 2.0);
+    cr.line_to(7.0, 11.5);
+    cr.line_to(4.0, 14.0);
+    cr.line_to(4.0, 11.5);
+    cr.line_to(3.0, 11.5);
+    cr.arc(3.0, 10.0, 1.5, PI / 2.0, PI);
+    cr.line_to(1.5, 4.0);
+    cr.arc(3.0, 4.0, 1.5, PI, 1.5 * PI);
+    cr.close_path();
+    cr.stroke()?;
+    // M8 5v4 (강조색)
+    let (r, g, b) = ACCENT.with(|a| a.get());
+    cr.set_source_rgb(r, g, b);
+    cr.set_line_width(1.6);
+    cr.move_to(8.0, 5.0);
+    cr.line_to(8.0, 9.0);
+    cr.stroke()
+}
+
+fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -PI / 2.0, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, PI / 2.0);
+    cr.arc(x + r, y + h - r, r, PI / 2.0, PI);
+    cr.arc(x + r, y + r, r, PI, 1.5 * PI);
+    cr.close_path();
+}
+
+fn draw_image(cr: &cairo::Context) -> Result<(), cairo::Error> {
+    cr.set_line_width(1.4);
+    rounded_rect(cr, 1.5, 2.5, 11.0, 9.0, 1.5);
+    cr.stroke()?;
+    cr.set_line_width(1.3);
+    cr.move_to(3.5, 9.5);
+    cr.line_to(6.0, 6.7);
+    cr.line_to(8.0, 8.7);
+    cr.line_to(9.4, 7.3);
+    cr.line_to(11.0, 9.5);
+    cr.stroke()?;
+    cr.arc(9.3, 5.3, 0.9, 0.0, 2.0 * PI);
+    cr.fill()
+}
+
+fn draw_history(cr: &cairo::Context) -> Result<(), cairo::Error> {
+    cr.set_line_width(1.4);
+    // M2.3 7a4.7 4.7 0 1 0 1.38-3.32 : 왼쪽에서 시작해 반시계로 돌아 왼쪽 위에서 끝나는 호.
+    cr.new_path();
+    cr.arc_negative(7.0, 7.0, 4.7, PI, 1.25 * PI);
+    cr.stroke()?;
+    cr.move_to(3.6, 1.5);
+    cr.line_to(3.6, 3.7);
+    cr.line_to(5.8, 3.7);
+    cr.stroke()?;
+    cr.move_to(7.0, 4.6);
+    cr.line_to(7.0, 7.0);
+    cr.line_to(8.7, 8.1);
+    cr.stroke()
+}
+
+fn draw_settings(cr: &cairo::Context) -> Result<(), cairo::Error> {
+    cr.set_line_width(1.4);
+    for (x1, y, x2) in [
+        (2.0, 4.0, 8.4),
+        (11.6, 4.0, 12.0),
+        (2.0, 10.0, 2.4),
+        (5.6, 10.0, 12.0),
+    ] {
+        cr.move_to(x1, y);
+        cr.line_to(x2, y);
+        cr.stroke()?;
+    }
+    cr.new_sub_path();
+    cr.arc(10.0, 4.0, 1.6, 0.0, 2.0 * PI);
+    cr.stroke()?;
+    cr.new_sub_path();
+    cr.arc(4.0, 10.0, 1.6, 0.0, 2.0 * PI);
+    cr.stroke()
+}
+
+fn draw_close(cr: &cairo::Context) -> Result<(), cairo::Error> {
+    cr.set_line_width(1.5);
+    cr.move_to(1.5, 1.5);
+    cr.line_to(8.5, 8.5);
+    cr.move_to(8.5, 1.5);
+    cr.line_to(1.5, 8.5);
+    cr.stroke()
+}
+
+fn draw_error(cr: &cairo::Context) -> Result<(), cairo::Error> {
+    cr.set_line_width(1.4);
+    cr.new_sub_path();
+    cr.arc(7.0, 7.0, 5.8, 0.0, 2.0 * PI);
+    cr.stroke()?;
+    cr.move_to(4.9, 4.9);
+    cr.line_to(9.1, 9.1);
+    cr.move_to(9.1, 4.9);
+    cr.line_to(4.9, 9.1);
+    cr.stroke()
+}
