@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# 시스템 라이트/다크 따라가기(CFG-3) 테스트: 가짜 포털(examples/fake_portal.rs)을 띄운
+# 세션 버스 안에서 lmp를 실행하고, 로그로 적용된 테마를 확인한다.
+#
+#   cargo build --release --example fake_portal && cargo build --release
+#   tests/theme_portal.sh
+set -u
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BIN="${LMP_BIN:-$ROOT/target/release/lmp}"
+PORTAL="$ROOT/target/release/examples/fake_portal"
+[[ -x "$BIN" && -x "$PORTAL" ]] || { echo "빌드 먼저: cargo build --release --example fake_portal && cargo build --release" >&2; exit 2; }
+
+if [[ -z "${LMP_IN_BUS:-}" ]]; then
+  exec env LMP_IN_BUS=1 dbus-run-session -- "$0" "$@"
+fi
+
+W="$(mktemp -d /tmp/lmp-theme.XXXXXX)"
+DISP=":$(( 500 + RANDOM % 400 ))"
+Xvfb "$DISP" -screen 0 800x600x24 -ac -nolisten tcp >/dev/null 2>&1 &
+XVFB=$!
+trap 'kill $XVFB 2>/dev/null; pkill -P $$ 2>/dev/null; rm -rf "$W"' EXIT
+sleep 0.5
+export DISPLAY="$DISP" GDK_BACKEND=x11 GSK_RENDERER=cairo NO_AT_BRIDGE=1
+
+# 처음엔 다크(1), 1.5초 뒤 라이트(2)로 바뀐다.
+"$PORTAL" 1 1500 2 >"$W/portal.out" &
+for _ in $(seq 50); do grep -q ready "$W/portal.out" 2>/dev/null && break; sleep 0.1; done
+
+printf 'x' >"$W/p.md"
+LMP_LOG="$W/log" XDG_DATA_HOME="$W/data" "$BIN" "$W/p.md" >"$W/out" 2>"$W/err" &
+P=$!
+sleep 1.0
+grep -q '테마 적용: Dark' "$W/log" && D=1 || D=0
+sleep 1.5
+grep -q 'changed 2' "$W/portal.out" && C=1 || C=0
+tail -1 "$W/log" >/dev/null
+L=$(grep '테마 적용' "$W/log" | tail -1)
+kill -TERM $P; wait $P; RC=$?
+echo "로그:"; grep -E '테마|첫 프레임' "$W/log" | sed 's/^/  /'
+FAIL=0
+[[ $D = 1 ]] && echo "ok   포털 다크 값을 읽어 다크 적용" || { echo "FAIL 다크 적용 안 됨"; FAIL=1; }
+[[ $C = 1 && "$L" == *Light ]] && echo "ok   SettingChanged로 라이트로 바뀜" || { echo "FAIL 바뀜 신호 반영 안 됨"; FAIL=1; }
+[[ $RC = 0 && ! -s "$W/out" && ! -s "$W/err" ]] && echo "ok   종료 코드 0, 터미널 출력 없음" || { echo "FAIL rc=$RC 또는 출력 있음"; FAIL=1; }
+exit $FAIL

@@ -1,0 +1,451 @@
+#!/usr/bin/env bash
+# lmp 실제 실행 파일 통합 테스트 (Xvfb + xdotool).
+#
+#   cargo build --release && tests/integration.sh            # target/release/lmp
+#   LMP_BIN=target/debug/lmp tests/integration.sh             # 다른 빌드
+#   tests/integration.sh save_basic crlf                       # 일부만
+#
+# 필요한 것: Xvfb, xdotool, (root로 돌릴 때) setpriv. GNOME·Wayland·ibus는 필요 없다.
+# GTK는 GDK_BACKEND=x11로 Xvfb에 띄운다. 창 관리자가 없으므로 xdotool이 직접 포커스를 준다.
+set -u
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BIN="${LMP_BIN:-$ROOT/target/release/lmp}"
+[[ "$BIN" = /* ]] || BIN="$ROOT/$BIN"
+if [[ ! -x "$BIN" ]]; then
+  echo "실행 파일이 없습니다: $BIN (cargo build --release 먼저)" >&2
+  exit 2
+fi
+
+WORK="$(mktemp -d /tmp/lmp-it.XXXXXX)"
+chmod 755 "$WORK"
+# root가 아닌 사용자로도 실행할 수 있게 실행 파일을 복사해 둔다.
+cp "$BIN" "$WORK/lmp"
+chmod 755 "$WORK/lmp"
+BIN="$WORK/lmp"
+
+DISP=":$(( 90 + RANDOM % 400 ))"
+Xvfb "$DISP" -screen 0 1024x768x24 -ac -nolisten tcp >/dev/null 2>&1 &
+XVFB_PID=$!
+cleanup() {
+  pkill -f "$WORK/lmp" 2>/dev/null
+  kill "$XVFB_PID" 2>/dev/null
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+for _ in $(seq 50); do DISPLAY=$DISP xdotool getdisplaygeometry >/dev/null 2>&1 && break; sleep 0.1; done
+
+export LC_ALL=C.UTF-8
+export DISPLAY="$DISP" GDK_BACKEND=x11 GSK_RENDERER="${GSK_RENDERER:-cairo}" NO_AT_BRIDGE=1
+unset DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY
+
+PASS=0
+FAIL=0
+FAILED=()
+
+# --- 도우미 -----------------------------------------------------------------
+
+T=""      # 현재 테스트 폴더
+PID=""    # 현재 lmp pid
+WID=""    # 현재 창 id
+RC=""     # 종료 코드
+
+new_case() {
+  T="$WORK/$1"
+  mkdir -p "$T/home" "$T/data"
+  chmod 777 "$T" "$T/home" "$T/data"
+}
+
+# start <인자...>: lmp를 띄우고 창이 뜰 때까지 기다린다.
+start() {
+  LMP_LOG="$T/log" HOME="$T/home" XDG_DATA_HOME="$T/data" XDG_RUNTIME_DIR="$T" \
+    ${AS_USER:-} "$BIN" "$@" >"$T/stdout" 2>"$T/stderr" &
+  PID=$!
+  WID=""
+  for _ in $(seq 100); do
+    WID="$(xdotool search --onlyvisible --pid "$PID" 2>/dev/null | head -1)"
+    [[ -n "$WID" ]] && break
+    sleep 0.05
+  done
+  if [[ -z "$WID" ]]; then
+    echo "  창이 뜨지 않음"; return 1
+  fi
+  xdotool windowfocus --sync "$WID" 2>/dev/null
+  sleep 0.3
+}
+
+typ() { xdotool type --delay 30 -- "$1"; sleep 0.15; }
+key() { xdotool key --delay 40 "$@"; sleep 0.15; }
+
+# wait_exit [초]: 끝날 때까지 기다리고 RC에 종료 코드를 둔다. 안 끝나면 RC=timeout.
+wait_exit() {
+  local limit="${1:-5}" i
+  for i in $(seq $(( limit * 20 ))); do
+    if ! kill -0 "$PID" 2>/dev/null; then
+      wait "$PID"; RC=$?; return 0
+    fi
+    sleep 0.05
+  done
+  RC=timeout
+}
+
+alive() { kill -0 "$PID" 2>/dev/null; }
+
+kill_case() { kill -9 "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; }
+
+hist_count() { ls "$T/data/lmp/history/"*.entry 2>/dev/null | wc -l; }
+hist_latest() { ls "$T/data/lmp/history/"*.entry 2>/dev/null | sort | tail -1; }
+# 기록 항목의 본문(첫 줄 메타데이터 다음)을 출력.
+hist_body() { tail -n +2 "$1"; }
+
+# 바이트 비교: expect_bytes 파일 printf-형식
+expect_bytes() {
+  local f="$1" fmt="$2"
+  if ! cmp -s "$f" <(printf -- "$fmt"); then
+    echo "  내용 다름: $f"
+    echo "    기대: $(printf -- "$fmt" | od -c | head -5 | tr -s ' ')"
+    echo "    실제: $(od -c "$f" | head -5 | tr -s ' ')"
+    return 1
+  fi
+}
+
+expect_rc() {
+  if [[ "$RC" != "$1" ]]; then echo "  종료 코드 기대 $1, 실제 $RC"; return 1; fi
+}
+
+expect_quiet() {
+  if [[ -s "$T/stderr" ]]; then echo "  stderr에 출력이 있음:"; head -3 "$T/stderr"; return 1; fi
+  if [[ "${1:-}" != allow_stdout && -s "$T/stdout" ]]; then echo "  stdout에 출력이 있음"; return 1; fi
+}
+
+# --- 테스트 -----------------------------------------------------------------
+
+t_save_basic() {   # INT-1·3·8, EXIT-2, HIST-1
+  new_case save_basic
+  printf 'hello\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ 'abc'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'hello\nabc' && expect_quiet || return 1
+  [[ "$(hist_count)" = 1 ]] || { echo "  기록 수 $(hist_count)"; return 1; }
+  grep -q '"closed_by":"saved"' "$(hist_latest)" || { echo "  기록 메타데이터"; return 1; }
+  cmp -s <(hist_body "$(hist_latest)") "$T/p.md" || { echo "  기록 본문 다름"; return 1; }
+  local m; m=$(stat -c %a "$T/data/lmp/history"); [[ "$m" = 700 ]] || { echo "  폴더 권한 $m"; return 1; }
+  m=$(stat -c %a "$(hist_latest)"); [[ "$m" = 600 ]] || { echo "  파일 권한 $m"; return 1; }
+}
+
+t_korean() {   # UTF-8 한글 (IME가 아니라 xdotool 키심 입력)
+  new_case korean
+  printf '# 제목\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ '한글 입력'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '# 제목\n한글 입력'
+}
+
+t_inode_mode() {   # INT-4: 제자리 덮어쓰기
+  new_case inode_mode
+  printf 'x\n' >"$T/p.md"; chmod 640 "$T/p.md"
+  local ino; ino=$(stat -c %i "$T/p.md")
+  ln "$T/p.md" "$T/hardlink.md"
+  start "$T/p.md" || return 1
+  typ 'y'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'x\ny' || return 1
+  [[ "$(stat -c %i "$T/p.md")" = "$ino" ]] || { echo "  inode 바뀜"; return 1; }
+  [[ "$(stat -c %a "$T/p.md")" = 640 ]] || { echo "  권한 바뀜"; return 1; }
+  cmp -s "$T/p.md" "$T/hardlink.md" || { echo "  하드 링크가 끊김"; return 1; }
+}
+
+t_crlf() {   # INT-6: CRLF 유지, 새 줄도 CRLF
+  new_case crlf
+  printf 'a\r\nb\r\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ 'c'; key Return; typ 'd'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'a\r\nb\r\nc\r\nd'
+}
+
+t_crlf_backspace() {   # CRLF 줄바꿈을 백스페이스로 지우면 \r\n이 함께 지워진다
+  new_case crlf_backspace
+  printf 'a\r\nb' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key Left BackSpace
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'ab'
+}
+
+t_bom_no_final_newline() {   # BOM, 끝 줄바꿈 없음 유지
+  new_case bom
+  printf '\xef\xbb\xbfx' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ 'y'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '\xef\xbb\xbfxy'
+}
+
+t_unchanged_not_rewritten() {   # INT-5: 그대로 닫으면 바이트·수정 시각 그대로
+  new_case unchanged
+  printf '  **굵게**  \r\n\n\ttab\n\n' >"$T/p.md"
+  touch -d '2020-01-01 00:00:00' "$T/p.md"
+  local before; before=$(stat -c %Y "$T/p.md")
+  start "$T/p.md" || return 1
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '  **굵게**  \r\n\n\ttab\n\n' || return 1
+  [[ "$(stat -c %Y "$T/p.md")" = "$before" ]] || { echo "  수정 시각이 바뀜"; return 1; }
+}
+
+t_new_file() {   # INT-7
+  new_case new_file
+  start "$T/new.md" || return 1
+  typ 'fresh'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/new.md" 'fresh'
+}
+
+t_discard() {   # EXIT-4: 원본 그대로, 코드 0, 기록에 남음
+  new_case discard
+  printf 'orig\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ 'thrown away'
+  key shift+Escape
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'orig\n' && expect_quiet || return 1
+  grep -q '"closed_by":"discarded"' "$(hist_latest)" || { echo "  기록 없음"; return 1; }
+  [[ "$(hist_body "$(hist_latest)")" = $'orig\nthrown away' ]] || { echo "  기록 본문 다름"; return 1; }
+}
+
+t_escape_noop() {   # EXIT-3: Esc는 아무 일도 없음
+  new_case escape
+  printf 'keep\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ 'ab'
+  key Escape
+  sleep 0.7
+  alive || { echo "  Esc로 종료됨"; return 1; }
+  key Escape Escape
+  typ 'c'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'keep\nabc'
+}
+
+t_close_button() {   # EXIT-1: ✕ = 저장하고 닫기
+  new_case close_button
+  printf 'z' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ '1'
+  local w; w=$(xdotool getwindowgeometry "$WID" | awk '/Geometry/ {split($2,a,"x"); print a[1]}')
+  xdotool mousemove --window "$WID" $(( w - 29 )) 26 click 1
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'z1'
+}
+
+t_sigterm() {   # EXIT-6
+  new_case sigterm
+  printf 's' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ 'ig'
+  kill -TERM "$PID"
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'sig' || return 1
+  grep -q '"trigger":"signal"' "$(hist_latest)" || { echo "  기록 trigger"; return 1; }
+}
+
+t_sighup() {   # EXIT-6
+  new_case sighup
+  printf 'h' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ 'up'
+  kill -HUP "$PID"
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'hup'
+}
+
+t_save_failure() {   # EXIT-10, INT-3: 저장 실패 → 창 유지 + 기록, 다시 시도/버리고 닫기
+  new_case save_failure
+  printf 'ro\n' >"$T/p.md"
+  local as=""
+  if [[ "$(id -u)" = 0 ]]; then
+    chmod 644 "$T/p.md"   # root 소유 → nobody는 못 씀
+    as="setpriv --reuid=65534 --regid=65534 --clear-groups"
+  else
+    chmod 444 "$T/p.md"
+  fi
+  AS_USER="$as" start "$T/p.md" || return 1
+  typ 'more'
+  key ctrl+Return
+  sleep 0.8
+  alive || { echo "  저장 실패인데 창이 닫힘 (rc=$(wait "$PID"; echo $?))"; return 1; }
+  expect_bytes "$T/p.md" 'ro\n' || return 1
+  grep -q '"closed_by":"save_failed"' "$(hist_latest)" || { echo "  실패 기록 없음"; return 1; }
+  [[ "$(hist_body "$(hist_latest)")" = $'ro\nmore' ]] || { echo "  기록 본문 다름"; return 1; }
+  grep -q '쓰기 권한 없음' "$T/log" || true
+  xdotool search --onlyvisible --pid "$PID" >/dev/null || { echo "  창이 안 보임"; return 1; }
+  import -window root "$WORK/save_failure.png" 2>/dev/null && cp "$WORK/save_failure.png" "${SHOT_DIR:-$WORK}/" 2>/dev/null
+  # 권한을 풀고 다시 저장 (= [다시 시도]와 같은 경로)
+  chmod 666 "$T/p.md"
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'ro\nmore'
+}
+
+t_save_failure_discard() {   # 저장 실패 후 Shift+Esc로 버리고 종료
+  new_case save_failure_discard
+  mkdir -p "$T/ro"; printf 'q' >"$T/ro/p.md"
+  local as=""
+  if [[ "$(id -u)" = 0 ]]; then as="setpriv --reuid=65534 --regid=65534 --clear-groups"; else chmod 444 "$T/ro/p.md"; fi
+  AS_USER="$as" start "$T/ro/p.md" || return 1
+  typ 'w'
+  key ctrl+Return
+  sleep 0.6
+  alive || { echo "  창이 닫힘"; return 1; }
+  key shift+Escape
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/ro/p.md" 'q'
+}
+
+t_load_failure() {   # INT-3 ①: 읽기 실패 → 편집 막음, 닫으면 코드 1, 파일 그대로
+  new_case load_failure
+  printf 'bad\xff\xfe\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ 'zzz'
+  key ctrl+Return
+  wait_exit
+  expect_rc 1 && expect_bytes "$T/p.md" 'bad\xff\xfe\n' && expect_quiet || return 1
+  [[ "$(hist_count)" = 0 ]] || { echo "  기록이 생김"; return 1; }
+}
+
+t_load_failure_signal() {
+  new_case load_failure_signal
+  printf '\xff' >"$T/p.md"
+  start "$T/p.md" || return 1
+  kill -TERM "$PID"
+  wait_exit
+  expect_rc 1 && expect_bytes "$T/p.md" '\xff'
+}
+
+t_undo() {   # EDIT-3: 실행 취소. 처음 불러온 내용은 실행 취소로 지워지지 않는다.
+  new_case undo
+  printf 'base' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ ' word'
+  key ctrl+z ctrl+z ctrl+z ctrl+z
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'base'
+}
+
+t_list_continue() {   # EDIT-7
+  new_case list
+  : >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ '- a'; key Return; typ 'b'; key Return; key Return; typ 'c'
+  key Return; typ '1. x'; key Return; typ 'y'
+  key Return; key Return; typ '- [x] done'; key Return; typ 'next'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '- a\n- b\nc\n1. x\n2. y\n- [x] done\n- [ ] next'
+}
+
+t_list_in_code_block() {   # 코드 블록 안에서는 이어쓰지 않음
+  new_case list_code
+  printf '```\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ '- a'; key Return; typ 'b'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '```\n- a\nb'
+}
+
+t_tab_indent() {   # EDIT-6
+  new_case tab
+  : >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ '- a'; key Tab; key Return; typ 'b'; key shift+Tab
+  key Return; key Return; typ 'x'; key Tab; typ 'y'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '  - a\n- b\nx  y'
+}
+
+t_stdout_mode() {   # INT-10: 인자 없음 → 저장 종료 시 stdout으로
+  new_case stdout_mode
+  start || return 1
+  typ 'piped'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/stdout" 'piped' || return 1
+  [[ ! -s "$T/stderr" ]] || { echo "  stderr 출력"; return 1; }
+}
+
+t_unknown_options() {   # INT-9
+  new_case options
+  printf 'o' >"$T/p.md"
+  start --wait --theme dark -x "$T/p.md" || return 1
+  typ 'k'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'ok' && expect_quiet
+}
+
+t_two_instances() {   # INT-2, NON_UNIQUE: 두 번째 실행이 첫 실행에 넘기고 끝나지 않는다
+  new_case two
+  printf '1' >"$T/a.md"; printf '2' >"$T/b.md"
+  start "$T/a.md" || return 1
+  local pid_a=$PID wid_a=$WID
+  start "$T/b.md" || return 1
+  local pid_b=$PID
+  sleep 0.5
+  kill -0 "$pid_a" && kill -0 "$pid_b" || { echo "  한쪽이 끝남"; return 1; }
+  typ 'B'; key ctrl+Return
+  wait_exit; expect_rc 0 || return 1
+  kill -0 "$pid_a" || { echo "  첫 실행이 같이 끝남"; return 1; }
+  PID=$pid_a; xdotool windowfocus --sync "$wid_a"; sleep 0.2
+  typ 'A'; key ctrl+Return
+  wait_exit; expect_rc 0 || return 1
+  expect_bytes "$T/a.md" '1A' && expect_bytes "$T/b.md" '2B'
+}
+
+t_history_dedupe() {   # HIST-1: 바로 앞과 같은 내용·빈 내용은 기록하지 않음
+  new_case dedupe
+  printf 'same' >"$T/p.md"
+  start "$T/p.md" || return 1; key ctrl+Return; wait_exit
+  start "$T/p.md" || return 1; key ctrl+Return; wait_exit
+  [[ "$(hist_count)" = 1 ]] || { echo "  기록 수 $(hist_count)"; return 1; }
+  : >"$T/e.md"
+  start "$T/e.md" || return 1; key ctrl+Return; wait_exit
+  [[ "$(hist_count)" = 1 ]] || { echo "  빈 내용이 기록됨"; return 1; }
+}
+
+ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
+  new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
+  load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
+  unknown_options two_instances history_dedupe)
+
+CASES=("$@")
+[[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")
+
+for c in "${CASES[@]}"; do
+  if out=$("t_$c" 2>&1); then
+    PASS=$((PASS + 1)); echo "ok   $c"
+  else
+    FAIL=$((FAIL + 1)); FAILED+=("$c"); echo "FAIL $c"; [[ -n "$out" ]] && echo "$out"
+    [[ -f "$WORK/$c/log" ]] && sed 's/^/    log: /' "$WORK/$c/log" | tail -5
+    kill_case
+  fi
+  # 남은 프로세스 정리
+  pkill -9 -f "$WORK/lmp" 2>/dev/null
+done
+
+echo
+echo "통과 $PASS, 실패 $FAIL"
+[[ $FAIL -eq 0 ]] || { echo "실패: ${FAILED[*]}"; exit 1; }
