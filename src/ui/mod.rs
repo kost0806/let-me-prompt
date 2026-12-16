@@ -658,11 +658,20 @@ impl Editor {
         if self.finished.get() || self.busy.get() {
             return;
         }
-        // 편집 영역에서 조합 중이었으면 먼저 확정한다 (패널에 가려진 채 조합이 남지 않게).
-        // 패널은 바로 연다: 늦게 오는 확정(D43 ⑪)도 편집 영역 커서 자리에 들어간다. 끝내 확정이 오지 않으면 잠시 뒤 직접 넣는다
-        // (그사이 패널에서 문서를 바꾸면 넣지 않음, 닫기는 그 기다림을 진행 중 작업으로 기다린다).
-        if self.state.composing() {
-            self.image_input.settle_then("기록 열기", |_| {});
+        // 편집 영역에서 조합 중이었으면 먼저 확정하고, 확정이 들어온 뒤에 패널을 열어 검색 창에 포커스를 준다 (D43 ⑪, D45 ③).
+        // GNOME Wayland text-input은 늦게 온 확정을 그때 포커스가 있는 위젯에 넣으므로, 먼저 검색 창에 포커스를 주면 확정이 검색 창으로 샌다.
+        // 그래서 조합 중일 때만 패널이 최대 PREEDIT_COMMIT_WAIT(150ms) 늦게 열린다. 기다리는 동안 패널이 없으므로 패널의 넣기·바꾸기도 없다.
+        let w = Rc::downgrade(self);
+        self.image_input.settle_then("기록 열기", move |_| {
+            if let Some(ed) = w.upgrade() {
+                ed.open_history_now();
+            }
+        });
+    }
+
+    fn open_history_now(self: &Rc<Self>) {
+        if self.finished.get() || self.busy.get() || self.panel_open.get() {
+            return;
         }
         let (store, enabled) = {
             let s = self.session.borrow();
@@ -744,7 +753,8 @@ impl Editor {
     /// HIST-9: `Alt+↑` = 하나 이전 기록, `Alt+↓` = 하나 다음(끝까지 오면 처음 문서). 문서 전체를 바꾸고,
     /// 바꿀 때마다 실행 취소 한 단계다. 그 사이 사용자가 고쳤으면 고친 문서에서 새로 시작한다.
     fn nav_history(&self, older: bool) {
-        if !self.view.is_editable() {
+        // 조합 확정을 기다리는 중에는 문서를 바꾸지 않는다 (확정할 글자가 엉뚱한 문서로 가거나 사라지지 않게).
+        if !self.view.is_editable() || self.image_input.settling() {
             return;
         }
         let current = self.text();
@@ -948,7 +958,14 @@ impl Editor {
     }
 
     /// 조합을 먼저 확정한 뒤(D43 ③·⑪) 파일 선택 창을 연다. 기다리는 사이 닫기·패널이 시작됐으면 열지 않는다.
+    /// 확정을 기다리는 중이거나 파일 선택 창이 열려 있으면 새 요청은 무시한다 (D45 ④: 창이 둘 뜨지 않게).
     fn choose_files(self: &Rc<Self>, kind: image_input::Chooser, flip: bool) {
+        if self.image_input.request_busy() {
+            crate::logging::log(
+                "넣기 요청 무시: 조합 확정을 기다리는 중이거나 파일 선택 창이 열려 있음",
+            );
+            return;
+        }
         let w = Rc::downgrade(self);
         self.image_input.settle_then("넣기", move |ii| {
             let Some(ed) = w.upgrade() else { return };
@@ -1009,9 +1026,16 @@ impl Editor {
                     (hintbar::FlashKind::Done, true, None, IMAGE_NOTICE_TIME)
                 }
                 image_input::Notice::TooBig {
-                    files, inserted, ..
+                    files,
+                    in_code,
+                    inserted,
+                    ..
                 } => {
-                    *ed.too_big.borrow_mut() = files.iter().map(|f| f.path.clone()).collect();
+                    *ed.too_big.borrow_mut() = files
+                        .iter()
+                        .map(|f| f.path.clone())
+                        .chain(in_code.iter().cloned())
+                        .collect();
                     (
                         hintbar::FlashKind::Warn,
                         inserted.is_some(),
