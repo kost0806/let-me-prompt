@@ -3,7 +3,7 @@
 
 표준 라이브러리만 쓴다. 저장소의 다른 코드(빌드 스크립트·의존성)는 부르지 않는다.
 
-    git tag -l | tools/release_version.py next --bump minor --cargo-toml Cargo.toml
+    git tag -l | tools/release_version.py next --bump minor --cargo-toml Cargo.toml [--existing-tags-file 원격태그]
         → 새 버전(예: 0.1.0)을 한 줄로. 멈춰야 하면 오류 문구와 함께 1로 끝난다.
     tools/release_version.py set 0.1.0 --cargo-toml Cargo.toml --cargo-lock Cargo.lock
         → [package] version 줄과 Cargo.lock의 name = "lmp" 버전 줄만 바꾼다. "changed" 또는 "unchanged".
@@ -21,6 +21,7 @@ import tomllib
 
 PACKAGE = "lmp"
 BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
+# bump.yml·release.yml의 grep -E 정규식과 같아야 한다 (tests/release_version_test.py가 확인).
 TAG_RE = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 RELEASE_SUBJECT_RE = re.compile(r"^릴리스 v[0-9]+\.[0-9]+\.[0-9]+$")
@@ -63,7 +64,8 @@ def bump(v, kind):
 
 
 def next_version(tags, kind, cargo_version, existing=()):
-    """tags: 저장소의 모든 태그 이름. existing: 그 밖에 이미 있다고 알려진 태그(예: 원격에서 따로 본 것)."""
+    """tags: checkout한 저장소의 모든 태그 이름 (여기서 가장 높은 vX.Y.Z를 찾는다).
+    existing: 원격에서 따로 본 태그 이름 (checkout 뒤에 누가 만든 태그가 새 태그와 겹치면 멈춘다)."""
     tags = [t.strip() for t in tags if t.strip()]
     found = release_tags(tags)
     base = max(found) if found else (0, 0, 0)
@@ -190,6 +192,7 @@ def main(argv):
     n = sub.add_parser("next", help="새 버전 계산 (태그 목록은 표준 입력, 한 줄에 하나)")
     n.add_argument("--bump", required=True)
     n.add_argument("--cargo-toml", required=True)
+    n.add_argument("--existing-tags-file", help="원격 태그 이름 목록 (한 줄에 하나)")
     s = sub.add_parser("set", help="Cargo.toml·Cargo.lock 버전 바꾸기")
     s.add_argument("version")
     s.add_argument("--cargo-toml", required=True)
@@ -202,7 +205,11 @@ def main(argv):
         if args.cmd == "next":
             with open(args.cargo_toml, encoding="utf-8") as f:
                 cargo = cargo_toml_version(f.read())
-            print(next_version(sys.stdin.read().splitlines(), args.bump, cargo))
+            existing = []
+            if args.existing_tags_file:
+                with open(args.existing_tags_file, encoding="utf-8") as f:
+                    existing = f.read().splitlines()
+            print(next_version(sys.stdin.read().splitlines(), args.bump, cargo, existing))
         elif args.cmd == "set":
             print("changed" if set_version(args.version, args.cargo_toml, args.cargo_lock) else "unchanged")
         else:

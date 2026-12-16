@@ -9,7 +9,8 @@
 # 보안 (D35):
 # - 기본 브랜치에서 실행할 때만. cargo 빌드·빌드 스크립트·의존성 코드는 돌리지 않는다
 #   (기본 브랜치의 tools/release_version.py만, 표준 라이브러리만 씀).
-# - checkout은 토큰을 남기지 않는다. push 단계에서만 토큰을 git에 넘긴다.
+# - checkout은 토큰을 남기지 않는다. 토큰(GH_TOKEN)은 gh·git push를 쓰는 단계의 env에만 둔다
+#   (tools/release_version.py를 돌리는 단계에는 없음). git에는 push 단계에서만 환경 변수 설정(GIT_CONFIG_*)으로 넘긴다.
 # - 태그를 GITHUB_TOKEN으로 push하면 다른 워크플로가 깨지 않으므로 release.yml은 workflow_dispatch로 직접 부른다.
 #   --ref를 태그로 줘야 출처 증명 신원이 release.yml@refs/tags/vX.Y.Z가 된다 (lmp update가 확인, D44 ①).
 # - 액션은 커밋 SHA로 고정한다 (옆 주석이 태그).
@@ -49,7 +50,6 @@ jobs:
       contents: write   # 버전 커밋과 태그 push
       actions: write    # release.yml 실행, CI 실행 결과 읽기
     env:
-      GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       BUMP: ${{ inputs.bump }}
       DRAFT: ${{ inputs.draft }}
@@ -86,10 +86,12 @@ jobs:
           fi
 
       - name: 이 커밋의 CI가 성공했는지
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # push 이벤트로 돈 CI 실행 가운데 가장 최근 것 (재실행하면 같은 실행의 결과가 바뀐다).
-          run="$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=20" \
+          run="$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=$GITHUB_REF_NAME&event=push&per_page=20" \
             --jq '.workflow_runs | sort_by(.created_at) | last | if . == null then "" else "\(.status) \(.conclusion // "-") \(.html_url)" end')"
           if [ -z "$run" ]; then
             echo "::error::커밋 ${GITHUB_SHA:0:7}의 CI 실행(push)이 없습니다. CI가 끝나 성공한 뒤 다시 실행하세요."
@@ -108,19 +110,34 @@ jobs:
 
       - name: 새 버전 계산
         id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version="$(git tag -l | python3 -I tools/release_version.py next --bump "$BUMP" --cargo-toml Cargo.toml)" || {
+          # checkout 뒤에 누가 태그를 만들었을 수도 있으니 원격 태그 목록도 본다 (push --atomic도 거절하지만 미리 알린다).
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+            git ls-remote --tags --refs origin | sed 's#^.*\trefs/tags/##' >"$RUNNER_TEMP/remote-tags"
+          echo "원격 태그 $(wc -l <"$RUNNER_TEMP/remote-tags")개"
+          # 스크립트에는 토큰을 넘기지 않는다.
+          version="$(git tag -l | env -u GH_TOKEN python3 -I tools/release_version.py next --bump "$BUMP" \
+            --cargo-toml Cargo.toml --existing-tags-file "$RUNNER_TEMP/remote-tags")" || {
             echo "::error::새 버전을 정하지 못했습니다 (위 문구 참고)."
             exit 1
           }
           tag="v$version"
-          # checkout 뒤에 누가 태그를 만들었을 수도 있으니 원격에서 한 번 더 본다 (push --atomic도 거절하지만 미리 알린다).
-          remote="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq "[.[] | select(.ref == \"refs/tags/$tag\")] | length")"
-          if [ "$remote" != 0 ]; then
-            echo "::error::태그 $tag 가 이미 원격에 있습니다."
+          # 나중에 부를 release.yml이 실행 가능한지 미리 (읽기만): 활성 상태이고, 태그에 들어갈 파일에 workflow_dispatch가 있는지.
+          state="$(gh api "repos/$GH_REPO/actions/workflows/release.yml" --jq .state)"
+          if [ "$state" != active ]; then
+            echo "::error::release.yml 워크플로가 활성 상태가 아닙니다($state). Actions에서 켠 뒤 다시 실행하세요."
             exit 1
           fi
+          if ! grep -qE '^  workflow_dispatch:' .github/workflows/release.yml; then
+            echo "::error::release.yml에 workflow_dispatch 트리거가 없어 태그 ref로 실행할 수 없습니다."
+            exit 1
+          fi
+          # 정규식은 tools/release_version.py의 TAG_RE와 같아야 한다 (tests/release_version_test.py가 확인).
           prev="$(git tag -l | grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' | sort -V | tail -n1 || true)"
           echo "이전 태그: ${prev:-없음}, bump: $BUMP → $tag"
           {
@@ -140,6 +157,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           result="$(python3 -I tools/release_version.py set "$VERSION" --cargo-toml Cargo.toml --cargo-lock Cargo.lock)"
           git diff
+          case "$result" in changed|unchanged) ;; *) echo "::error::release_version.py set의 출력이 뜻밖입니다: $result"; exit 1 ;; esac
           if [ "$result" = changed ]; then
             # 두 파일의 버전 줄만 바뀌었어야 한다.
             git diff --numstat
@@ -151,6 +169,10 @@ jobs:
             git commit -m "릴리스 $TAG"
             echo "commit=made" >>"$GITHUB_OUTPUT"
           else
+            if ! git diff --quiet; then
+              echo "::error::버전을 바꾸지 않았다는데 작업 트리가 바뀌었습니다."
+              exit 1
+            fi
             echo "Cargo.toml·Cargo.lock이 이미 $VERSION 이라 버전 커밋은 만들지 않습니다."
             echo "commit=skipped" >>"$GITHUB_OUTPUT"
           fi
@@ -158,30 +180,47 @@ jobs:
           git show --no-patch --format='%H %s' "$TAG"
 
       - name: 브랜치와 태그를 한 번에 push
+        id: push
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           echo "::add-mask::$auth"
+          # 인증 헤더는 환경 변수 설정으로 (git -c는 명령줄(argv)에 남는다).
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
           # --atomic: 둘 다 되거나 둘 다 안 된다. 브랜치는 실행한 커밋($GITHUB_SHA)에 그대로 있을 때만 옮긴다
           # (그 사이 누가 push했으면 브랜치도 태그도 만들지 않고 실패).
           args=(--atomic --force-with-lease="refs/heads/$GITHUB_REF_NAME:$GITHUB_SHA" origin
                 "HEAD:refs/heads/$GITHUB_REF_NAME" "refs/tags/$TAG:refs/tags/$TAG")
           if [ "$DRY_RUN" = true ]; then
-            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push --dry-run "${args[@]}"
+            git push --dry-run "${args[@]}"
             echo "dry_run: push하지 않음"
           else
-            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push "${args[@]}"
+            git push "${args[@]}"
           fi
 
       - name: release.yml을 태그 ref로 실행
+        id: dispatch
         if: ${{ !inputs.dry_run }}
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
         run: |
-          set -euo pipefail
-          gh workflow run release.yml --ref "$TAG" -f draft="$DRAFT"
+          set -uo pipefail
+          # 방금 push한 태그가 API에 보이기까지 잠깐 걸릴 수 있어 몇 번 다시 한다.
+          for wait in 0 5 15 30; do
+            sleep "$wait"
+            if gh workflow run release.yml --ref "$TAG" -f draft="$DRAFT"; then
+              exit 0
+            fi
+            echo "실행 요청 실패 (다시 시도)"
+          done
+          echo "::error::태그 $TAG 는 push됐지만 release.yml을 실행하지 못했습니다. bump를 다시 돌리지 말고 직접 실행하세요: Actions → Release → Run workflow → Use workflow from: 태그 $TAG, draft $( [ "$DRAFT" = true ] && echo 켬 || echo 끔 ) → Run workflow."
+          exit 1
 
       - name: 요약
         if: ${{ always() && steps.version.outputs.tag != '' }}
@@ -189,13 +228,21 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
           PREV: ${{ steps.version.outputs.prev }}
           COMMIT: ${{ steps.commit.outputs.commit }}
+          PUSH: ${{ steps.push.outcome }}
+          DISPATCH: ${{ steps.dispatch.outcome }}
           SERVER: ${{ github.server_url }}
         run: |
           {
             if [ "$DRY_RUN" = true ]; then
-              echo "## 릴리스 계획 $TAG (dry_run: 아무것도 push·실행하지 않음)"
+              echo "## 릴리스 계획 $TAG (dry_run: 원격에는 아무것도 쓰지 않고 실행하지 않음)"
+            elif [ "$PUSH" = success ] && [ "$DISPATCH" = success ]; then
+              echo "## 릴리스 $TAG: 태그 push, Release 실행 요청"
+            elif [ "$PUSH" = success ]; then
+              echo "## 릴리스 $TAG: 태그는 push됐지만 Release 실행 요청 실패"
+              echo
+              echo "**Actions → Release → Run workflow → Use workflow from: 태그 \`$TAG\`** 로 직접 실행하세요 (bump는 다시 돌리지 않음)."
             else
-              echo "## 릴리스 $TAG"
+              echo "## 릴리스 $TAG: 실패 (push 단계: ${PUSH:-skipped}). 원격에는 아무것도 쓰지 않았습니다"
             fi
             echo
             echo "- 이전 태그: $PREV, bump: \`$BUMP\` → **$TAG**"
@@ -204,7 +251,8 @@ jobs:
               made) echo "- 버전 커밋: \`$(git rev-parse --short HEAD)\` 릴리스 $TAG (Cargo.toml·Cargo.lock 버전 줄)" ;;
               skipped) echo "- 버전 커밋: 없음 (Cargo.toml이 이미 그 버전, 태그는 실행한 커밋에)" ;;
             esac
-            if [ "$DRAFT" = true ]; then echo "- 릴리스: 초안으로 둠 (공개는 GitHub에서 직접)"; else echo "- 릴리스: 빌드·시험·확인이 모두 성공하면 공개"; fi
+            echo "- 단계 결과: push \`${PUSH:-skipped}\`, Release 실행 \`${DISPATCH:-skipped}\`"
+            if [ "$DRAFT" = true ]; then echo "- 릴리스: 초안으로 둠 (공개는 GitHub에서 직접)"; else echo "- 릴리스: Release의 빌드·시험·확인이 모두 성공하면 공개 (Release 실행 결과를 볼 것)"; fi
             echo "- 릴리스 빌드 실행: $SERVER/$GH_REPO/actions/workflows/release.yml"
             echo "- 릴리스: $SERVER/$GH_REPO/releases/tag/$TAG"
           } >>"$GITHUB_STEP_SUMMARY"

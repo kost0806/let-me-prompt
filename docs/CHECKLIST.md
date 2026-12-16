@@ -395,7 +395,9 @@ L1~L3은 릴리스마다 하고, L4~L8은 첫 릴리스가 공개된 뒤에 한�
     `lmp-x86_64-linux`와 `lmp-x86_64-linux.sha256`, 출처 증명이 붙어 있다. `gh attestation verify lmp-x86_64-linux --repo kost0806/popup-editor
     --cert-identity https://github.com/kost0806/popup-editor/.github/workflows/release.yml@refs/tags/<태그>`가 통과한다.
     곧바로 한 번 더 돌리면 "릴리스할 것이 없습니다"로 멈춘다.
-  - 실패하면: 실패한 잡 로그 링크. Release만 실패했으면 Actions → Release → Run workflow에서 ref를 그 태그로 골라 다시 돌린다 (DEV.md "릴리스").
+  - 실패하면: 실패한 잡 로그 링크. Release만 실패했거나, 릴리스 만들기가 "태그는 push됐지만 release.yml을 실행하지 못했습니다"로 끝났으면
+    bump는 다시 돌리지 말고 Actions → Release → Run workflow → Use workflow from: 그 태그, draft 끔으로 돌린다 (DEV.md "릴리스").
+    Release의 "출처 증명을 lmp update와 똑같이 확인" 단계가 실패하면 그 로그(인증서 신원)를 보낸다.
 - [ ] **L2 받은 파일 확인과 설치** (필수)
   - 하기: 빈 폴더에서 두 파일을 받아 README "미리 빌드한 실행 파일" 절차대로:
     `gh attestation verify lmp-x86_64-linux --repo kost0806/popup-editor`, `sha256sum -c lmp-x86_64-linux.sha256`,

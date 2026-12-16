@@ -8,6 +8,7 @@
 """
 import importlib.util
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -15,6 +16,7 @@ import sys
 import tempfile
 import unittest
 
+LINUX = "x86_64-unknown-linux-gnu"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 spec = importlib.util.spec_from_file_location("release_version", os.path.join(ROOT, "tools", "release_version.py"))
 rv = importlib.util.module_from_spec(spec)
@@ -118,9 +120,10 @@ class SetVersion(unittest.TestCase):
         if not cargo:
             self.skipTest("cargo 없음: lockfile 확인 건너뜀")
         # --no-deps는 Cargo.lock을 맞춰 보지 않으므로(Cargo.toml만 바꿔도 통과) 의존성까지 푼다. 네트워크 없이
-        # 내려받아 둔 레지스트리로만 (CI에서는 cargo clippy·test 뒤에 돈다). --locked: 잠금 파일을 고쳐야 하면 실패.
+        # 내려받아 둔 레지스트리로만: --filter-platform으로 리눅스 crate만 (cargo build·clippy·test가 받는 것. 없으면
+        # windows-sys 같은 다른 플랫폼 crate까지 필요해 캐시가 빈 CI에서 실패). --locked: 잠금 파일을 고쳐야 하면 실패.
         r = subprocess.run(
-            [cargo, "metadata", "--locked", "--offline", "--format-version", "1"],
+            [cargo, "metadata", "--locked", "--offline", "--filter-platform", LINUX, "--format-version", "1"],
             cwd=repo, capture_output=True, text=True,
         )
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -131,7 +134,7 @@ class SetVersion(unittest.TestCase):
         # 거꾸로: Cargo.toml만 바꾸면 같은 명령이 실패해야 이 확인이 뜻이 있다.
         with open(toml, "w", encoding="utf-8") as f:
             f.write(rv.set_cargo_toml(old[toml], rv.fmt(rv.bump(rv.parse_version(target), "major"))))
-        r = subprocess.run([cargo, "metadata", "--locked", "--offline", "--format-version", "1"],
+        r = subprocess.run([cargo, "metadata", "--locked", "--offline", "--filter-platform", LINUX, "--format-version", "1"],
                            cwd=repo, capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
 
@@ -152,9 +155,73 @@ class SetVersion(unittest.TestCase):
                            input="", capture_output=True, text=True)
         self.assertEqual(r.returncode, 1)
         self.assertIn("낮습니다", r.stderr)
+        remote = os.path.join(tmp, "remote-tags")
+        with open(remote, "w") as f:
+            f.write("v0.1.0\nv0.2.0\n")
+        r = subprocess.run([sys.executable, "-I", tool, "next", "--bump", "minor", "--cargo-toml", toml,
+                            "--existing-tags-file", remote], input="v0.1.0\n", capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("태그 v0.2.0 가 이미 있습니다", r.stderr)
         r = subprocess.run([sys.executable, "-I", tool, "is-release-commit", "--subject", "릴리스 v0.1.0",
                             "--author-email", rv.BOT_EMAIL])
         self.assertEqual(r.returncode, 0)
+
+
+class SetCli(unittest.TestCase):
+    """bump.yml이 비교하는 set의 출력 문자열 ("changed"/"unchanged")."""
+
+    def test_outputs(self):
+        tool = os.path.join(ROOT, "tools", "release_version.py")
+        tmp = tempfile.mkdtemp(prefix="lmp-relver.")
+        self.addCleanup(shutil.rmtree, tmp)
+        for name in ("Cargo.toml", "Cargo.lock"):
+            shutil.copy2(os.path.join(ROOT, name), tmp)
+        toml, lock = os.path.join(tmp, "Cargo.toml"), os.path.join(tmp, "Cargo.lock")
+        cur = rv.cargo_toml_version(read(toml))
+
+        def run(v):
+            return subprocess.run([sys.executable, "-I", tool, "set", v, "--cargo-toml", toml, "--cargo-lock", lock],
+                                  capture_output=True, text=True)
+
+        r = run(cur)
+        self.assertEqual((r.returncode, r.stdout), (0, "unchanged\n"))
+        r = run("9.8.7")
+        self.assertEqual((r.returncode, r.stdout), (0, "changed\n"))
+        self.assertEqual(rv.cargo_toml_version(read(toml)), "9.8.7")
+        r = run("9.8.7")
+        self.assertEqual((r.returncode, r.stdout), (0, "unchanged\n"))
+        r = run("9.8")
+        self.assertEqual(r.returncode, 1)
+        # bump.yml은 이 두 문자열만 받는다.
+        with open(os.path.join(ROOT, ".github", "workflows", "bump.yml"), encoding="utf-8") as f:
+            wf = f.read()
+        self.assertIn('[ "$result" = changed ]', wf)
+        self.assertIn("changed|unchanged)", wf)
+
+
+class WorkflowRegex(unittest.TestCase):
+    """bump.yml·release.yml의 grep -E 태그 정규식이 TAG_RE와 같고, sort -V가 같은 순서를 내는지."""
+
+    def test_same_regex(self):
+        found = []
+        for name in ("bump.yml", "release.yml"):
+            with open(os.path.join(ROOT, ".github", "workflows", name), encoding="utf-8") as f:
+                found += re.findall(r"grep -[a-zA-Z]*E[a-zA-Z]* '(\^v[^']*)'", f.read())
+        self.assertGreaterEqual(len(found), 3, found)
+        for pat in found:
+            self.assertEqual(pat, rv.TAG_RE.pattern)
+
+    def test_grep_and_sort_agree(self):
+        if not shutil.which("grep") or not shutil.which("sort"):
+            self.skipTest("grep·sort 없음")
+        tags = ["v0.9.3", "v0.10.0", "v0.2.11", "v1.0.0-rc.1", "v01.0.0", "v2.0", "v0.10.0.1", "x1.0.0", "v0.10.1", "v0.1.99"]
+        r = subprocess.run(f"grep -E '{rv.TAG_RE.pattern}' | sort -V | tail -n1", shell=True,
+                           input="\n".join(tags) + "\n", capture_output=True, text=True)
+        best = "v" + rv.fmt(max(rv.release_tags(tags)))
+        self.assertEqual(r.stdout.strip(), best)
+        r = subprocess.run(f"grep -E '{rv.TAG_RE.pattern}'", shell=True,
+                           input="\n".join(tags) + "\n", capture_output=True, text=True)
+        self.assertEqual(r.stdout.split(), [t for t in tags if rv.TAG_RE.match(t)])
 
 
 if __name__ == "__main__":

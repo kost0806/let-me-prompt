@@ -15,6 +15,8 @@
 # - 액션은 커밋 SHA로 고정한다 (옆 주석이 태그). Rust 툴체인은 버전으로 고정한다.
 # - 이미 공개된 릴리스에는 올리지 않는다 (초안일 때만 올리고, 덮어쓰기(--clobber)도 초안일 때만).
 # - 실행 파일에 빌드 출처 증명(attestation)을 붙인다: `gh attestation verify`로 확인.
+#   올리기 전에 lmp update와 같은 인자(--repo, --cert-identity …release.yml@refs/tags/<태그>, GH_HOST)로 확인한다.
+# - 공개할 때 Latest는 이 태그가 가장 높은 vX.Y.Z일 때만 준다 (lmp update는 releases/latest만 본다).
 name: Release
 
 on:
@@ -131,6 +133,17 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/lmp-x86_64-linux
+      - name: 출처 증명을 lmp update와 똑같이 확인 (D44 ①)
+        # src/update_cli.rs verify_attestation과 같은 인자: --repo, --cert-identity …/release.yml@refs/tags/<태그>, 환경 GH_HOST=github.com.
+        # 실패하면 아무것도 올리거나 공개하지 않는다 (인증서 신원이 lmp update가 기대하는 값인지 첫 실행에서 드러남).
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          GH_HOST=github.com gh attestation verify dist/lmp-x86_64-linux --repo "$GH_REPO" \
+            --cert-identity "https://github.com/$GH_REPO/.github/workflows/release.yml@refs/tags/$TAG"
       - name: Release 초안에 올리기 (공개된 릴리스면 멈춤)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -186,7 +199,21 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          gh release edit "$TAG" --draft=false --latest
+          # Latest는 이 태그가 정확한 vX.Y.Z 가운데 가장 높을 때만 (lmp update는 releases/latest만 본다).
+          # 저장소 코드는 받지 않으므로 원격 태그 목록을 git ls-remote로 (페이지 나눔 없이 전부).
+          # 정규식은 tools/release_version.py의 TAG_RE와 같다 (tests/release_version_test.py가 확인). 앞자리 0이 없어 sort -V가 숫자 순서.
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+            git ls-remote --tags --refs "https://github.com/$GH_REPO" | sed 's#^.*\trefs/tags/##' >tags.txt
+          highest="$(grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' tags.txt | sort -V | tail -n1 || true)"
+          if [ -n "$highest" ] && [ "$highest" = "$TAG" ]; then
+            latest=--latest
+          else
+            latest=--latest=false
+          fi
+          echo "가장 높은 vX.Y.Z 태그: ${highest:-없음} → $latest"
+          gh release edit "$TAG" --draft=false "$latest"
           gh release view "$TAG" --json isDraft,url --jq '"공개됨: \(.url) (isDraft=\(.isDraft))"'
       - name: 요약
         if: ${{ always() }}

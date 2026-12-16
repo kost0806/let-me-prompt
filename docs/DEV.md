@@ -90,7 +90,7 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 cargo test                          # 단위 테스트 (275개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
-python3 -I tests/release_version_test.py   # 릴리스 버전 계산(tools/release_version.py, D48). cargo 빌드·시험 뒤에 (오프라인 cargo metadata)
+python3 -I tests/release_version_test.py   # 릴리스 버전 계산(tools/release_version.py, D48). cargo 빌드·시험 뒤에 (오프라인 cargo metadata, 리눅스 crate만: --filter-platform)
 
 cargo build --release
 tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (146개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 4개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
@@ -1413,7 +1413,8 @@ tests/gtk_min_version.py 실행 파일이 부르는 GTK·GLib·Pango 함수의 �
 .github/workflows/release.yml  v* 태그(push 또는 bump.yml의 실행): build 잡(읽기 권한) 버전 확인 → 시험 → release 빌드 → 아티팩트(+ 릴리스 노트),
                                publish 잡(쓰기 권한, gh만) 출처 증명 → 초안에 lmp-x86_64-linux + .sha256 → (draft가 아니면) 공개
 tools/release_version.py       bump.yml이 쓰는 버전 계산·Cargo.toml/Cargo.lock 버전 줄 바꾸기 (표준 라이브러리만)
-tests/release_version_test.py  위 스크립트 시험 (unittest, 진짜 Cargo.toml·Cargo.lock 사본으로 cargo metadata --locked --offline)
+tests/release_version_test.py  위 스크립트 시험 (unittest, 진짜 Cargo.toml·Cargo.lock 사본으로 cargo metadata --locked --offline --filter-platform x86_64-unknown-linux-gnu,
+                               set의 출력 문자열, 워크플로의 태그 정규식이 TAG_RE와 같은지)
 ```
 
 `main.rs`의 순서: ① `fallback::exec_if_headless()` (GTK·환경 변수 설정보다 먼저) ② `cli::run_terminal_mode()`
@@ -1507,7 +1508,8 @@ actionlint .github/workflows/*.yml
 - 하는 일: `tools/release_version.py`로 Cargo.toml `[package]` version 줄과 Cargo.lock의 `name = "lmp"` version 줄만 바꾸고
   `github-actions[bot]` 이름으로 "릴리스 vX.Y.Z" 커밋(바뀐 것이 없으면 건너뜀) → 주석 태그 `vX.Y.Z`("Let Me Prompt vX.Y.Z") →
   `git push --atomic --force-with-lease=<브랜치>:<실행한 커밋>`으로 브랜치와 태그를 한 번에 (그 사이 브랜치가 움직였으면 둘 다 안 됨) →
-  `gh workflow run release.yml --ref vX.Y.Z -f draft=<입력>`. 잡 요약에 태그와 실행 링크를 남긴다.
+  `gh workflow run release.yml --ref vX.Y.Z -f draft=<입력>`(실패하면 몇 번 다시). 잡 요약에 단계별 실제 결과와 링크를 남긴다.
+  push 전에 원격 태그 목록(`git ls-remote`)과 release.yml이 활성이고 `workflow_dispatch`가 있는지도 본다 (dry_run에서도).
 - 왜 태그 ref로 직접 실행하나: GITHUB_TOKEN으로 push한 태그는 다른 워크플로를 깨우지 않는다(workflow_dispatch는 깨운다).
   그리고 출처 증명 신원이 `release.yml@refs/tags/vX.Y.Z`여야 `lmp update`의 확인(D44 ①)이 통과한다.
 - `draft`(기본 꺼짐): 켜면 릴리스를 초안으로 둔다 (공개는 GitHub에서 직접). 꺼져 있으면 `release.yml`의 모든 단계가 성공한 뒤 공개한다.
@@ -1516,8 +1518,15 @@ actionlint .github/workflows/*.yml
 - 본문: `docs/releases/vX.Y.Z.md`가 있으면 그것 (빌드 잡이 아티팩트에 넣어 넘김), 없으면 GitHub 자동 노트 + 설치 안내 한 단락.
   릴리스 커밋보다 먼저 기본 브랜치에 노트를 넣어 둔다.
 - `release.yml`의 올리기: 늘 초안으로 먼저 만들고(이미 초안이면 본문을 새로 쓰고 `--clobber`) 두 파일과 출처 증명을 붙이고 파일 목록을 확인한 뒤,
-  `workflow_dispatch`이고 `draft`가 꺼져 있을 때만 `gh release edit vX.Y.Z --draft=false --latest`. 공개된 릴리스에 파일이 빠지는 일이 없다.
+  `workflow_dispatch`이고 `draft`가 꺼져 있을 때만 `gh release edit vX.Y.Z --draft=false`로 공개. 공개된 릴리스에 파일이 빠지는 일이 없다.
+  Latest는 이 태그가 원격의 정확한 `vX.Y.Z` 태그(`git ls-remote`, 같은 정규식) 가운데 가장 높을 때만 `--latest`, 아니면 `--latest=false`
+  (`lmp update`는 releases/latest만 보므로 옛 버전을 나중에 공개해도 Latest를 빼앗지 않게).
+- 올리기 전에 출처 증명을 `lmp update`와 똑같이 확인한다 (`src/update_cli.rs` `verify_attestation`과 같은 인자):
+  `GH_HOST=github.com gh attestation verify dist/lmp-x86_64-linux --repo <저장소> --cert-identity https://github.com/<저장소>/.github/workflows/release.yml@refs/tags/<태그>`.
+  실패하면 올리지도 공개하지도 않는다. 인증서 신원이 태그 ref가 아니면(브랜치에서 돌린 경우 등) 여기서 막힌다.
   이미 공개된 릴리스면 실패한다.
+- push는 됐는데 Release 실행 요청이 끝내 실패하면 잡이 오류로 끝나며 복구 방법을 알린다: bump를 다시 돌리지 말고
+  **Actions → Release → Run workflow → Use workflow from: 태그 `vX.Y.Z`**, `draft`를 원하는 값으로 (공개하려면 끔).
 - 다시 하기: 태그는 그대로 두고 **Actions → Release → Run workflow**에서 ref를 그 태그(`vX.Y.Z`)로 골라 돌린다. `draft`는 기본 켜짐(초안으로 둠).
   끄면 성공한 뒤 공개한다. 태그가 아닌 ref(브랜치)로 돌리면 첫 단계에서 거절한다. 같은 버전을 다시 만들려고 bump를 또 돌리지 않는다
   (다음 버전이 된다). 빌드가 아예 잘못됐으면 고친 뒤 bump를 다시 돌려 새 patch 버전을 낸다.
@@ -1527,7 +1536,10 @@ actionlint .github/workflows/*.yml
 워크플로 보안 (D35, `ci.yml`·`bump.yml`도 같은 원칙):
 - `bump.yml`: 최상위 `permissions: {}`, 잡에 `contents: write`(커밋·태그)와 `actions: write`(release.yml 실행, CI 결과 읽기)만.
   기본 브랜치에서만 돌고, cargo 빌드·빌드 스크립트·의존성 코드는 돌리지 않는다 (기본 브랜치의 `tools/release_version.py`만).
-  checkout은 토큰을 남기지 않고(`persist-credentials: false`) push 단계에서만 `http.extraheader`로 넘긴다. `concurrency`로 두 실행이 겹치지 않는다.
+  checkout은 토큰을 남기지 않는다(`persist-credentials: false`). `GH_TOKEN`은 잡 env가 아니라 gh·git 원격을 쓰는 단계(CI 확인, 버전 계산의
+  원격 태그·워크플로 확인, push, Release 실행)의 env에만 두고, 스크립트는 `env -u GH_TOKEN`으로 토큰 없이 돌린다.
+  git에는 `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0`(extraheader)로 넘긴다 (`git -c`처럼 명령줄에 남지 않게).
+  `concurrency`로 두 실행이 겹치지 않는다.
 - 최상위 `permissions: {}`(ci.yml은 `contents: read`). 저장소 코드(빌드 스크립트·테스트)를 돌리는 잡은 `contents: read`만,
   `actions/checkout`은 `persist-credentials: false`(토큰을 `.git/config`에 남기지 않음). release의 결과물은 `actions/upload-artifact`로 넘긴다.
 - `publish` 잡만 `contents: write`·`id-token: write`·`attestations: write`. 저장소를 checkout하지 않고, 받은 아티팩트의 sha256을 확인한 뒤
