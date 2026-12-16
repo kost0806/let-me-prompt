@@ -43,6 +43,46 @@ impl EditState {
     }
 }
 
+/// GTK 기본 입력기(GtkIMContextSimple)의 유니코드 입력 중 조합 문자열: `u` + 16진수 (D32).
+pub fn is_unicode_entry_preedit(s: &str) -> bool {
+    s.strip_prefix('u')
+        .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// 입력기가 `commits` 뒤로 확정해 넣지 않았으면 조합 문자열 `pending`을 커서 자리에 직접 넣는다
+/// (조합 중 닫기 EXIT-9, 패널 열기, 넣기 D43 ③). 유니코드 입력 문자열은 넣지 않는다 (D32).
+pub fn insert_if_not_committed(
+    view: &gtk::TextView,
+    state: &EditState,
+    commits: u64,
+    pending: &str,
+) {
+    if is_unicode_entry_preedit(pending) {
+        // D32: GTK 기본 입력기의 유니코드 입력(Ctrl+Shift+U) 중 문자열 `u1234`는 글자가 아니라 입력 과정이다.
+        crate::logging::log(&format!("유니코드 입력 중 문자열 {pending:?}은 넣지 않음"));
+        return;
+    }
+    if !pending.is_empty() && state.commits.get() == commits {
+        crate::logging::log("입력기가 확정하지 않아 조합 문자열을 직접 넣음");
+        view.buffer().insert_at_cursor(pending);
+    }
+}
+
+/// 조합 중이면 지금 확정한다: 입력기를 reset하고(확정하는 입력기는 이때 버퍼에 넣는다),
+/// 확정하지 않고 지우는 입력기면 조합 문자열을 직접 넣는다. 조합 중이었으면 `true`.
+/// 넣을 자리를 정하기 전에 부른다 (D43 ③: 조합 중 글자가 넣은 블록 뒤로 가지 않게).
+pub fn commit_preedit_now(view: &gtk::TextView, state: &EditState, why: &str) -> bool {
+    if !state.composing() || !view.is_editable() {
+        return false;
+    }
+    let pending = state.preedit.borrow().clone();
+    let commits = state.commits.get();
+    crate::logging::log(&format!("조합 중 {why}: {pending:?} 먼저 확정"));
+    view.reset_im_context();
+    insert_if_not_committed(view, state, commits, &pending);
+    true
+}
+
 pub fn attach(view: &gtk::TextView, state: &Rc<EditState>) {
     {
         let state = state.clone();

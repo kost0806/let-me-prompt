@@ -2,10 +2,12 @@
 //!
 //! - 읽기 [`read_text`]: 일반 파일만(`images::open_regular`, FIFO·장치 거부), UTF-8 텍스트만(NUL·잘못된 UTF-8 거부),
 //!   크기 제한(바이트·줄 수)을 넘으면 읽지 않고 [`ReadError::TooBig`].
-//! - 넣는 모양 [`content_block`]: `` `/절대/경로` `` 한 줄 + 코드 블록. 펜스는 내용 속 가장 긴 백틱 줄기보다 길게,
-//!   언어는 확장자([`crate::lang::from_path`]). 줄 끝은 문서 규칙(D19)에 맞춘다: CRLF 전용 문서면 `\r\n`, 아니면 `\n`.
-//!   내용 바이트는 줄 끝 말고는 바꾸지 않는다 (탭·후행 공백·단독 `\r` 그대로).
+//! - 넣는 모양 [`ContentBlock`]: `` `/절대/경로` `` 한 줄 + 코드 블록. 펜스는 내용 속 가장 긴 펜스 글자 줄기보다 길게,
+//!   커서가 펜스 코드 블록 안이면 바깥과 다른 펜스 글자(백틱↔물결, D43 ⑦). 언어는 확장자([`crate::lang::from_path`]).
+//!   줄 끝은 문서 규칙(D19)에 맞춘다: CRLF 전용 문서면 `\r\n`, 아니면 `\n`. 내용의 `\r\n`·`\n`·단독 `\r` 모두 그 줄 끝으로
+//!   바꾸고(D43 ④), 다른 바이트는 바꾸지 않는다 (탭·후행 공백 그대로).
 //! - 경로만 [`at_ref`]: `@/절대/경로` (Claude Code·Codex 파일 참조). 필요하면 `@"..."`로 감싼다.
+//!   경로 뒤에는 공백 하나를 둔다 ([`compose`], D43 ⑤).
 //! - 여러 조각(이미지 링크·파일 블록·경로)을 한 번에 [`compose`]로 이어 붙인다.
 
 use std::io::{self, Read};
@@ -191,8 +193,12 @@ fn longest_run(s: &str, c: char) -> usize {
 
 /// 코드 블록 펜스: 내용에 백틱이 세 개 이상 이어진 곳이 있으면 그보다 하나 긴 펜스 (FILE-2).
 pub fn fence_for(content: &str) -> String {
-    let run = longest_run(content, '`');
-    "`".repeat(if run >= 3 { run + 1 } else { 3 })
+    fence_of('`', longest_run(content, '`'))
+}
+
+/// 펜스 글자 `c`로, 내용 속 가장 긴 `c` 줄기(`run`)보다 긴 펜스 (최소 3개).
+fn fence_of(c: char, run: usize) -> String {
+    c.to_string().repeat(if run >= 3 { run + 1 } else { 3 })
 }
 
 /// 경로를 코드 스팬으로 감싼다 (CommonMark): 경로 속 가장 긴 백틱 줄기보다 긴 백틱으로, 백틱으로 시작·끝나면 공백을 덧댄다.
@@ -236,14 +242,17 @@ pub fn at_ref(path: &str) -> String {
     }
 }
 
-/// 내용의 줄 끝을 문서 규칙으로 바꾼다: `\r\n`과 `\n`을 `eol`로. 단독 `\r`과 다른 바이트는 그대로.
+/// 내용의 줄 끝을 문서 규칙으로 바꾼다: `\r\n`·`\n`·단독 `\r`을 `eol`로 (D43 ④: 단독 `\r`만으로 줄이 끝나는 파일도
+/// 닫는 펜스가 제 줄에 오게). 다른 바이트는 그대로.
 pub fn normalize_eol(content: &str, eol: &str) -> String {
     let mut out = String::with_capacity(content.len() + content.len() / 32);
-    let mut it = content.char_indices().peekable();
-    while let Some((_, c)) = it.next() {
+    let mut it = content.chars().peekable();
+    while let Some(c) = it.next() {
         match c {
-            '\r' if it.peek().is_some_and(|(_, n)| *n == '\n') => {
-                it.next();
+            '\r' => {
+                if it.peek() == Some(&'\n') {
+                    it.next();
+                }
                 out.push_str(eol);
             }
             '\n' => out.push_str(eol),
@@ -253,39 +262,78 @@ pub fn normalize_eol(content: &str, eol: &str) -> String {
     out
 }
 
-/// 파일 내용 조각: 경로 줄 + 코드 블록 (FILE-2). 마지막 줄바꿈은 붙이지 않는다 (닫는 펜스로 끝남).
-/// 내용이 줄바꿈으로 끝나지 않으면 닫는 펜스 앞에 줄바꿈을 넣는다. 빈 파일은 여는 펜스 바로 다음 줄이 닫는 펜스.
-pub fn content_block(path: &Path, content: &str, eol: &str) -> String {
-    let fence = fence_for(content);
-    let lang = crate::lang::from_path(path)
-        .map(|l| l.fence_name())
-        .unwrap_or("");
-    let body = normalize_eol(content, eol);
-    let mut s = String::with_capacity(body.len() + 64);
-    s.push_str(&code_span(&path.to_string_lossy()));
-    s.push_str(eol);
-    s.push_str(&fence);
-    s.push_str(lang);
-    s.push_str(eol);
-    s.push_str(&body);
-    if !body.is_empty() && !body.ends_with('\n') && !body.ends_with('\r') {
-        s.push_str(eol);
+/// 파일 내용 조각의 재료 (작업 스레드에서 만든다). 펜스는 넣을 자리를 알아야 정하므로 [`ContentBlock::render`]에서.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContentBlock {
+    /// 경로 줄 (코드 스팬).
+    head: String,
+    lang: &'static str,
+    /// 줄 끝을 문서 규칙으로 바꾼 내용.
+    body: String,
+    eol: &'static str,
+    /// 내용 속 가장 긴 백틱·물결 줄기.
+    ticks: usize,
+    tildes: usize,
+}
+
+impl ContentBlock {
+    pub fn new(path: &Path, content: &str, eol: &'static str) -> Self {
+        Self {
+            head: code_span(&path.to_string_lossy()),
+            lang: crate::lang::from_path(path)
+                .map(|l| l.fence_name())
+                .unwrap_or(""),
+            body: normalize_eol(content, eol),
+            eol,
+            ticks: longest_run(content, '`'),
+            tildes: longest_run(content, '~'),
+        }
     }
-    s.push_str(&fence);
-    s
+
+    /// 경로 줄 + 코드 블록 (FILE-2). 마지막 줄바꿈은 붙이지 않는다 (닫는 펜스로 끝남).
+    /// 내용이 줄바꿈(`\n`)으로 끝나지 않으면 닫는 펜스 앞에 줄바꿈을 넣는다. 빈 파일은 여는 펜스 바로 다음 줄이 닫는 펜스.
+    /// `outer`: 넣을 자리를 둘러싼 펜스 코드 블록의 펜스 글자. 있으면 다른 글자로 펜스를 만들어 바깥 블록을 닫지 않는다 (D43 ⑦).
+    pub fn render(&self, outer: Option<char>) -> String {
+        let fence = match outer {
+            Some('`') => fence_of('~', self.tildes),
+            _ => fence_of('`', self.ticks),
+        };
+        let eol = self.eol;
+        let mut s = String::with_capacity(self.body.len() + self.head.len() + 32);
+        s.push_str(&self.head);
+        s.push_str(eol);
+        s.push_str(&fence);
+        s.push_str(self.lang);
+        s.push_str(eol);
+        s.push_str(&self.body);
+        if !self.body.is_empty() && !self.body.ends_with('\n') {
+            s.push_str(eol);
+        }
+        s.push_str(&fence);
+        s
+    }
+}
+
+/// 파일 내용 조각 (둘러싼 코드 블록 없음): [`ContentBlock::render`]`(None)`.
+pub fn content_block(path: &Path, content: &str, eol: &'static str) -> String {
+    ContentBlock::new(path, content, eol).render(None)
 }
 
 /// 넣을 조각 하나.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Piece {
-    /// 한 줄 (이미지 링크, 경로 참조). 뒤에 글자가 없으면 줄바꿈 없이 끝난다 (이미지 IMG-5와 같음).
+    /// 한 줄 (이미지 링크). 뒤에 글자가 없으면 줄바꿈 없이 끝난다 (이미지 IMG-5와 같음).
     Line(String),
+    /// 경로 참조 `@/경로` (FILE-3). 마지막 조각이면 뒤에 공백 하나를 두고 같은 줄의 뒤 글자는 그대로 이어진다 (D43 ⑤).
+    Path(String),
     /// 여러 줄 블록 (파일 내용). 닫는 펜스 뒤에 글자를 이어 치지 않게 늘 줄바꿈으로 끝낸다.
     Block(String),
 }
 
 /// 커서 자리에 넣을 글 (FILE-2, IMG-5). 조각마다 줄을 차지하게 한다:
 /// 커서 앞(같은 줄)에 글자가 있으면 앞에 줄바꿈, 조각 사이 줄바꿈, 마지막이 블록이거나 뒤에 글자가 있으면 끝에 줄바꿈.
+/// 마지막이 경로 참조면(D43 ⑤) 줄을 바꾸지 않고, 뒤가 줄 끝이거나 공백이 아닌 글자면 경로 뒤에 공백 하나를 둔다
+/// (`@/경로참고`처럼 붙으면 Claude Code가 참조를 잘못 읽음). 커서는 그 공백 뒤.
 /// 돌려주는 값: (넣을 글, 넣은 뒤 커서 위치 = 넣을 글 시작부터 센 글자 수).
 /// 조각이 모두 [`Piece::Line`]이고 `eol`이 `\n`이면 [`crate::images::insertion`]과 같은 결과다.
 pub fn compose(
@@ -303,18 +351,34 @@ pub fn compose(
             s.push_str(eol);
         }
         match p {
-            Piece::Line(t) | Piece::Block(t) => s.push_str(t),
+            Piece::Line(t) | Piece::Path(t) | Piece::Block(t) => s.push_str(t),
         }
     }
-    let last_block = matches!(pieces.last(), Some(Piece::Block(_)));
-    if last_block {
-        s.push_str(eol);
+    match pieces.last() {
+        Some(Piece::Block(_)) => {
+            s.push_str(eol);
+            let cursor = s.chars().count();
+            (s, cursor)
+        }
+        Some(Piece::Path(_)) => {
+            if after_on_line
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_whitespace())
+            {
+                s.push(' ');
+            }
+            let cursor = s.chars().count();
+            (s, cursor)
+        }
+        _ => {
+            let cursor = s.chars().count();
+            if !after_on_line.trim().is_empty() {
+                s.push_str(eol);
+            }
+            (s, cursor)
+        }
     }
-    let cursor = s.chars().count();
-    if !after_on_line.trim().is_empty() && !last_block {
-        s.push_str(eol);
-    }
-    (s, cursor)
 }
 
 /// 파일 이름 (안내 줄용).
@@ -352,11 +416,24 @@ mod tests {
             content_block(p, "a\r\nb", "\n"),
             "`/w/main.rs`\n```rust\na\nb\n```"
         );
-        // CRLF 문서: 모두 CRLF. 탭·후행 공백·단독 \r 그대로.
+        // CRLF 문서: 모두 CRLF, 단독 \r도 (D43 ④). 탭·후행 공백 그대로.
         assert_eq!(
             content_block(p, "\tx  \ny\r\n z\rq\n", "\r\n"),
-            "`/w/main.rs`\r\n```rust\r\n\tx  \r\ny\r\n z\rq\r\n```"
+            "`/w/main.rs`\r\n```rust\r\n\tx  \r\ny\r\n z\r\nq\r\n```"
         );
+        // 단독 \r로만 줄이 끝나는 파일: 문서 줄 끝으로, 닫는 펜스가 제 줄에 와서 블록이 닫힌다.
+        let b = content_block(Path::new("/w/a.txt"), "a\rb\rc\r", "\n");
+        assert_eq!(b, "`/w/a.txt`\n```\na\nb\nc\n```");
+        assert_eq!(
+            content_block(Path::new("/w/a.txt"), "a\rb", "\r\n"),
+            "`/w/a.txt`\r\n```\r\na\r\nb\r\n```"
+        );
+        let doc = format!("{b}\n뒤 글");
+        let evs: Vec<_> = pulldown_cmark::Parser::new(&doc).collect();
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            pulldown_cmark::Event::Text(t) if t.as_ref() == "뒤 글"
+        )));
         // 빈 파일.
         assert_eq!(
             content_block(Path::new("/w/a.txt"), "", "\n"),
@@ -374,6 +451,52 @@ mod tests {
             })
             .count();
         assert_eq!(blocks, 1);
+    }
+
+    #[test]
+    fn fence_inside_outer_block() {
+        // 바깥이 백틱 블록이면 물결 펜스 (내용 속 가장 긴 물결 줄기보다 길게), 바깥이 물결이면 백틱.
+        let c = ContentBlock::new(Path::new("/w/a.py"), "x = 1\n~~~~\n", "\n");
+        assert_eq!(
+            c.render(Some('`')),
+            "`/w/a.py`\n~~~~~python\nx = 1\n~~~~\n~~~~~"
+        );
+        assert_eq!(
+            c.render(Some('~')),
+            "`/w/a.py`\n```python\nx = 1\n~~~~\n```"
+        );
+        assert_eq!(c.render(None), c.render(Some('~')));
+        let c = ContentBlock::new(Path::new("/w/a"), "```\n", "\n");
+        assert_eq!(c.render(Some('~')), "`/w/a`\n````\n```\n````");
+        assert_eq!(c.render(Some('`')), "`/w/a`\n~~~\n```\n~~~");
+        // 문서 속 바깥 블록 안에 넣어도 바깥 블록은 원래 닫히던 자리에서 닫힌다.
+        let block = ContentBlock::new(Path::new("/w/b.rs"), "fn f() {}\n", "\n");
+        let outer_end = |doc: &str| {
+            pulldown_cmark::Parser::new(doc)
+                .into_offset_iter()
+                .filter_map(|(e, r)| match e {
+                    pulldown_cmark::Event::End(pulldown_cmark::TagEnd::CodeBlock) => Some(r.end),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = "```text\nA\n";
+        let after = "```\n뒤\n";
+        let doc = format!("{before}{}\n{after}", block.render(Some('`')));
+        let closing = |doc: &str| doc.rfind("```\n뒤").unwrap() + 3;
+        assert_eq!(outer_end(&doc), vec![closing(&doc)]);
+        let blocks = pulldown_cmark::Parser::new(&doc)
+            .filter(|e| {
+                matches!(
+                    e,
+                    pulldown_cmark::Event::Start(pulldown_cmark::Tag::CodeBlock(_))
+                )
+            })
+            .count();
+        assert_eq!(blocks, 1);
+        // 예전 모양(백틱)이었다면 바깥 블록이 넣은 블록의 여는 펜스에서 닫혔다.
+        let bad = format!("{before}{}\n{after}", block.render(None));
+        assert_ne!(outer_end(&bad), vec![closing(&bad)]);
     }
 
     #[test]
@@ -485,8 +608,31 @@ mod tests {
         assert_eq!(s, "\n`/a`\n```\nx\n```\n");
         assert_eq!(c, s.chars().count());
         // 섞어서 차례대로, CRLF.
-        let (s, _) = compose("", "", &[img, blk], "\r\n");
+        let (s, _) = compose("", "", &[img, blk.clone()], "\r\n");
         assert_eq!(s, "![이미지 1](/i.png)\r\n`/a`\n```\nx\n```\r\n");
+        // 경로 참조 (D43 ⑤): 줄 끝이면 뒤에 공백 하나 + 커서는 그 뒤, 공백 아닌 글자가 이어지면 공백을 두고 같은 줄에.
+        let at = Piece::Path("@/p/a.md".into());
+        let path = std::slice::from_ref(&at);
+        assert_eq!(compose("", "", path, "\n"), ("@/p/a.md ".into(), 9));
+        assert_eq!(compose("앞", "", path, "\n"), ("\n@/p/a.md ".into(), 10));
+        assert_eq!(compose("", "참고", path, "\n"), ("@/p/a.md ".into(), 9));
+        assert_eq!(compose("", " 참고", path, "\n"), ("@/p/a.md".into(), 8));
+        assert_eq!(compose("", "\t", path, "\n"), ("@/p/a.md".into(), 8));
+        // 여럿이면 줄마다, 마지막 뒤에만 공백.
+        let two = [at.clone(), Piece::Path("@/p/b.md".into())];
+        assert_eq!(
+            compose("", "", &two, "\r\n"),
+            ("@/p/a.md\r\n@/p/b.md ".into(), 19)
+        );
+        // 경로 뒤에 블록이 오면 블록 규칙, 블록 뒤 경로면 경로 규칙.
+        assert_eq!(
+            compose("", "뒤", &[at.clone(), blk.clone()], "\n").0,
+            "@/p/a.md\n`/a`\n```\nx\n```\n"
+        );
+        assert_eq!(
+            compose("", "뒤", &[blk, at], "\n").0,
+            "`/a`\n```\nx\n```\n@/p/a.md "
+        );
     }
 
     #[test]

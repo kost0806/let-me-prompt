@@ -1310,16 +1310,7 @@ impl Editor {
 
     /// 조합 중 닫을 때: 입력기가 `commits` 뒤로 확정해 넣지 않았으면 조합 문자열을 직접 넣는다.
     fn insert_if_not_committed(&self, commits: u64, pending: &str) {
-        if is_unicode_entry_preedit(pending) {
-            // D32: GTK 기본 입력기의 유니코드 입력(Ctrl+Shift+U) 중 문자열 `u1234`는 글자가 아니라 입력 과정이다.
-            crate::logging::log(&format!("유니코드 입력 중 문자열 {pending:?}은 넣지 않음"));
-            return;
-        }
-        if !pending.is_empty() && self.state.commits.get() == commits {
-            crate::logging::log("입력기가 확정하지 않아 조합 문자열을 직접 넣음");
-            let b = self.view.buffer();
-            b.insert_at_cursor(pending);
-        }
+        behavior::insert_if_not_committed(&self.view, &self.state, commits, pending);
     }
 
     fn finish(&self, req: CloseRequest) {
@@ -1350,12 +1341,6 @@ impl Editor {
             }
         }
     }
-}
-
-/// GTK 기본 입력기(GtkIMContextSimple)의 유니코드 입력 중 조합 문자열: `u` + 16진수 (D32).
-fn is_unicode_entry_preedit(s: &str) -> bool {
-    s.strip_prefix('u')
-        .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 struct TopbarButtons {

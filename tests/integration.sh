@@ -2858,7 +2858,7 @@ t_file_shortcut() {   # FILE-1·3: Ctrl+O = 파일 선택 창, Ctrl+Shift+O = �
   grep -aq '안내 줄 알림: 파일 경로를 넣었어요 · run.log' "$T/log" || { echo "  안내:"; grep -a '알림' "$T/log"; return 1; }
   key ctrl+Return; wait_exit
   expect_rc 0 || return 1
-  expect_bytes "$T/p.md" "A\n\`$T/conf.toml\`\n\`\`\`toml\nx = 1\n\`\`\`\nB\n@\"$T/my dir/run.log\"" || return 1
+  expect_bytes "$T/p.md" "A\n\`$T/conf.toml\`\n\`\`\`toml\nx = 1\n\`\`\`\nB\n@\"$T/my dir/run.log\" " || return 1
   # 설정: 경로만이 기본이면 Ctrl+O가 경로, 단축키를 바꾸면 그 키.
   write_config <<'EOF2'
 [shortcuts]
@@ -2875,7 +2875,7 @@ EOF2
   wait_log '파일 선택 창 열기 (Files, Path)' || return 1
   dialog_pick "$T/conf.toml" '파일 넣음 (내용 0, 경로 1)' || return 1
   key ctrl+Return; wait_exit
-  expect_rc 0 && expect_bytes "$T/q.md" "@$T/conf.toml"
+  expect_rc 0 && expect_bytes "$T/q.md" "@$T/conf.toml "
 }
 
 t_file_drop() {   # FILE-1·3: 텍스트 파일을 끌어다 놓으면 놓은 자리에 내용, Shift를 누르고 놓으면 경로만
@@ -2894,10 +2894,11 @@ t_file_drop() {   # FILE-1·3: 텍스트 파일을 끌어다 놓으면 놓은 �
   grep -aq '끌어다 놓기: 파일 1개 (Shift)' "$T/log" || return 1
   xdotool windowfocus --sync "$WID"; sleep 0.2
   key ctrl+Return; wait_exit
-  expect_rc 0 && expect_bytes "$T/p.md" "앞 줄\n@$T/a.py\n\`$T/a.py\`\n\`\`\`python\nprint(\"a\")\n\`\`\`\n\`$T/b.json\`\n\`\`\`json\n{\"k\": 1}\n\`\`\`\n\n뒤 줄"
+  expect_rc 0 && expect_bytes "$T/p.md" "앞 줄\n@$T/a.py \n\`$T/a.py\`\n\`\`\`python\nprint(\"a\")\n\`\`\`\n\`$T/b.json\`\n\`\`\`json\n{\"k\": 1}\n\`\`\`\n\n뒤 줄"
 }
 
 t_file_paste_uri() {   # FILE-1·3: 복사한 텍스트 파일(text/uri-list) 붙여넣기 = 내용, Ctrl+Shift+V = 경로만, 펜스 길이, 경로 백틱
+  # D43 ⑤: 경로 뒤에는 공백 하나 + 커서는 그 뒤 → 이어 붙인 글자("plain")가 참조에 붙지 않는다.
   new_case file_paste
   printf '' >"$T/p.md"
   mkdir -p "$T/a\`b"
@@ -2915,7 +2916,7 @@ t_file_paste_uri() {   # FILE-1·3: 복사한 텍스트 파일(text/uri-list) �
   sleep 0.4
   clip_stop
   key ctrl+Return; wait_exit
-  expect_rc 0 && expect_bytes "$T/p.md" "\`\`$T/a\`b/README.md\`\`\n\`\`\`\`\nsee:\n\`\`\`sh\nls\n\`\`\`\n\`\`\`\`\n@$T/a\`b/README.mdplain"
+  expect_rc 0 && expect_bytes "$T/p.md" "\`\`$T/a\`b/README.md\`\`\n\`\`\`\`\nsee:\n\`\`\`sh\nls\n\`\`\`\n\`\`\`\`\n@$T/a\`b/README.md plain"
 }
 
 # 안내 줄 동작 버튼 (FILE-4 [경로만 넣기]): 창 오른쪽 아래. 600×320 창에서 잰 값.
@@ -2929,7 +2930,8 @@ max_bytes = 2048
 EOF2
   printf '' >"$T/p.md"
   seq 1 20 >"$T/lines.txt"
-  head -c 3000 /dev/zero | tr '\0' 'a' >"$T/bytes.txt"
+  # 한도를 1바이트 넘는 크기: 반올림하면 "2KB (한도 2KB)"가 되므로 올림해서 보인다 (D43).
+  head -c 2049 /dev/zero | tr '\0' 'a' >"$T/bytes.txt"
   start "$T/p.md" || return 1
   clip_uris "$T/lines.txt"
   key ctrl+v
@@ -2946,7 +2948,7 @@ EOF2
   wait_log '안내 줄 알림: 너무 커요 · bytes.txt · 3KB (한도 2KB)' || { clip_stop; return 1; }
   clip_stop
   key ctrl+Return; wait_exit
-  expect_rc 0 && expect_bytes "$T/p.md" "@$T/lines.txt\n"
+  expect_rc 0 && expect_bytes "$T/p.md" "@$T/lines.txt \n"
 }
 
 t_file_reject() {   # FILE-4: NUL·잘못된 UTF-8은 거부 + 안내, FIFO·폴더는 열지 않음 (멈추지 않음)
@@ -3099,6 +3101,165 @@ EOF2
 }
 
 
+# --- M4 리뷰 수정 (D43 ③~⑧): 파일 넣기 ---------------------------------------
+
+t_file_preedit_insert() {   # D43 ③: 조합 중 Ctrl+O·파일 버튼·이미지 버튼·Ctrl+Shift+V → 조합을 먼저 확정하고 그 뒤에 넣는다
+  # ibus가 없어 GTK 기본 입력기의 데드 키(´) 조합을 쓴다. 이 입력기는 reset 때 확정하지 않고 지우므로
+  # 조합 문자열을 직접 넣는 경로(insert_if_not_committed)가 돈다. 확정하는 입력기(ibus-hangul)는 reset 때 버퍼에 넣는다.
+  # 보통 Ctrl+V는 이 입력기가 조합 중에 키를 먹어 붙여넣기까지 오지 않으므로 여기서 못 본다 (창 단축키인 Ctrl+Shift+V로 같은 경로를 본다).
+  new_case file_preedit
+  printf 'x\n' >"$T/x.txt"
+  make_png "$T/i.png" 20 10 || return 1
+  local how
+  for how in shortcut file_button image_button paste_path; do
+    printf 'a' >"$T/p.md"
+    start "$T/p.md" || return 1
+    typ 'b'
+    key dead_acute
+    sleep 0.2
+    case $how in
+      shortcut) key ctrl+o ;;
+      file_button) xdotool mousemove --window "$WID" "$FILE_BTN_X" "$BAR_Y" click 1 ;;
+      image_button) xdotool mousemove --window "$WID" "$IMG_BTN_X" "$BAR_Y" click 1 ;;
+      paste_path) clip_uris "$T/x.txt"; key ctrl+shift+v ;;
+    esac
+    wait_log '조합 중 넣기: "´" 먼저 확정' || { clip_stop; echo "  ($how)"; return 1; }
+    case $how in
+      shortcut|file_button) dialog_pick "$T/x.txt" '파일 넣음' || return 1 ;;
+      image_button) dialog_pick "$T/i.png" '이미지 링크 넣음' || return 1 ;;
+      paste_path) wait_log '파일 넣음' || { clip_stop; return 1; }; clip_stop ;;
+    esac
+    key ctrl+Return; wait_exit
+    expect_rc 0 && expect_quiet || return 1
+    if [[ $how = image_button ]]; then
+      expect_bytes "$T/p.md" "ab´\n![이미지 1]($(img_dir)/$(img_files | tail -1))" || { echo "  ($how)"; return 1; }
+    elif [[ $how = paste_path ]]; then
+      expect_bytes "$T/p.md" "ab´\n@$T/x.txt " || { echo "  ($how)"; return 1; }
+    else
+      expect_bytes "$T/p.md" "ab´\n\`$T/x.txt\`\n\`\`\`\nx\n\`\`\`\n" || { echo "  ($how)"; return 1; }
+    fi
+    rm -f "$T/log"
+  done
+}
+
+t_file_lone_cr() {   # D43 ④: 단독 CR로만 줄이 끝나는 파일 → 내용 줄 끝도 문서 줄 끝으로, 닫는 펜스가 제 줄에 와서 뒤 글이 코드가 되지 않는다
+  new_case file_lone_cr
+  printf 'a\rb\rc\r' >"$T/cr.txt"
+  export LMP_LOG_TAGS=1
+  printf '앞\n뒤' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home End
+  clip_uris "$T/cr.txt"
+  key ctrl+v
+  wait_log '파일 넣음' || { clip_stop; return 1; }
+  clip_stop
+  sleep 0.5
+  local t; t=$(tags_at 8:0)
+  [[ -n "$t" && "$t" != *lmp-CodeBlock* ]] || { echo "  넣은 블록 뒤 글이 코드 블록이 됨: $t"; return 1; }
+  t=$(tags_at 4:0)
+  [[ "$t" == *lmp-CodeBlock* ]] || { echo "  넣은 내용이 코드 블록이 아님: $t"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" "앞\n\`$T/cr.txt\`\n\`\`\`\na\nb\nc\n\`\`\`\n\n뒤" || return 1
+  # CRLF 문서면 CRLF로.
+  printf 'one\r\ntwo\r\n' >"$T/q.md"
+  start "$T/q.md" || return 1
+  key ctrl+Home End
+  clip_uris "$T/cr.txt"
+  key ctrl+v
+  wait_log '파일 넣음' || { clip_stop; return 1; }
+  clip_stop
+  key ctrl+Return; wait_exit
+  unset LMP_LOG_TAGS
+  expect_rc 0 && expect_bytes "$T/q.md" "one\r\n\`$T/cr.txt\`\r\n\`\`\`\r\na\r\nb\r\nc\r\n\`\`\`\r\n\r\ntwo\r\n"
+}
+
+t_file_unreadable() {   # D43 ⑤·⑧: 경로만 넣기는 읽을 수 없는(chmod 000) 파일도 메타데이터만 보고 경로로, 내용 넣기는 읽은 것만 넣고 실패 수를 알린다
+  new_case file_unreadable
+  local as=""
+  # root는 권한과 상관없이 읽으므로 nobody로 띄운다.
+  [[ "$(id -u)" = 0 ]] && as="setpriv --reuid=65534 --regid=65534 --clear-groups"
+  printf '' >"$T/p.md"; chmod 666 "$T/p.md"
+  printf 'ok\n' >"$T/ok.txt"; chmod 644 "$T/ok.txt"
+  printf 'secret\n' >"$T/secret.txt"; chmod 000 "$T/secret.txt"
+  AS_USER="$as" start "$T/p.md" || return 1
+  clip_uris "$T/ok.txt" "$T/secret.txt"
+  key ctrl+shift+v
+  wait_log '안내 줄 알림: 파일 경로 2개를 넣었어요' || { clip_stop; grep -a '넣기 결과' "$T/log"; return 1; }
+  key Return
+  key ctrl+v
+  wait_log '안내 줄 알림: 파일 내용을 넣었어요 · ok.txt · 1줄 · 3B · 1개는 읽지 못해 넣지 않았어요' || { clip_stop; grep -a '넣기 결과' "$T/log"; return 1; }
+  clip_stop
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  expect_bytes "$T/p.md" "@$T/ok.txt\n@$T/secret.txt \n\`$T/ok.txt\`\n\`\`\`\nok\n\`\`\`\n"
+}
+
+t_file_drop_url() {   # D43 ⑧: 파일이 아닌 URI(http)만 끌어다 놓으면 받지 않고 기본 동작(글자 놓기)으로 넘긴다
+  new_case file_drop_url
+  local DS="${DRAG_SOURCE:-$ROOT/target/release/examples/drag_source}"
+  [[ -x "$DS" ]] || { echo "  drag_source가 없음"; return 1; }
+  printf '앞 줄\n뒤 줄' >"$T/p.md"
+  start "$T/p.md" || return 1
+  drag_file "http://example.com/page"
+  wait_log '로컬 파일이 없는 파일 목록 → 기본 동작' || return 1
+  sleep 0.3
+  grep -aq '넣기 결과' "$T/log" && { echo "  넣기로 받음:"; grep -a '넣기 결과' "$T/log"; return 1; }
+  xdotool windowfocus --sync "$WID"; sleep 0.2
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '앞 줄http://example.com/page\n뒤 줄'
+}
+
+t_file_replace_selection() {   # D43 ⑥: 선택 영역이 있으면 파일·이미지 넣기가 선택을 바꾸고, Ctrl+Z 한 번에 선택했던 글까지 되돌아간다
+  new_case file_selection
+  printf 'x\n' >"$T/x.txt"
+  make_png "$T/clip.png" 20 10 || return 1
+  local what undo
+  for what in file image; do
+    for undo in 0 1; do
+      printf 'a SEL b' >"$T/p.md"
+      rm -f "$T/log"
+      start "$T/p.md" || return 1
+      key Home Right Right shift+Right shift+Right shift+Right
+      if [[ $what = file ]]; then clip_uris "$T/x.txt"; else clip_xclip -t image/png -i "$T/clip.png"; fi
+      key ctrl+v
+      wait_log '선택 영역을 넣은 것으로 바꿈' || { clip_stop; echo "  ($what)"; return 1; }
+      clip_stop
+      [[ $undo = 1 ]] && key ctrl+z
+      key ctrl+Return; wait_exit
+      expect_rc 0 || return 1
+      if [[ $undo = 1 ]]; then
+        expect_bytes "$T/p.md" 'a SEL b' || { echo "  ($what) Ctrl+Z 한 번에 되돌아가지 않음"; return 1; }
+      elif [[ $what = file ]]; then
+        expect_bytes "$T/p.md" "a \n\`$T/x.txt\`\n\`\`\`\nx\n\`\`\`\n b" || return 1
+      else
+        expect_bytes "$T/p.md" "a \n![이미지 1]($(img_dir)/$(img_files | tail -1))\n b" || return 1
+      fi
+    done
+  done
+}
+
+t_file_in_code_block() {   # D43 ⑦: 커서가 펜스 코드 블록 안이면 넣는 블록은 다른 펜스 글자(물결) → 바깥 블록은 원래 자리에서 닫힌다
+  new_case file_in_code
+  printf 'x = 1\n' >"$T/a.py"
+  printf '```text\nA\n```\n뒤\n' >"$T/p.md"
+  export LMP_LOG_TAGS=1
+  start "$T/p.md" || return 1
+  key ctrl+Home Down End
+  clip_uris "$T/a.py"
+  key ctrl+v
+  wait_log "코드 블록 안에 넣음: 바깥 펜스 Some('\`')" || { clip_stop; return 1; }
+  clip_stop
+  sleep 0.5
+  # 0 ```text, 1 A, 2 `경로`, 3 ~~~python, 4 x = 1, 5 ~~~, 6 (빈 줄), 7 ```, 8 뒤
+  local t; t=$(tags_at 8:0)
+  [[ -n "$t" && "$t" != *lmp-CodeBlock* ]] || { echo "  바깥 블록 뒤 글이 코드가 됨: $t"; return 1; }
+  t=$(tags_at 6:0)
+  [[ "$t" == *lmp-CodeBlock* ]] || { echo "  바깥 블록이 일찍 닫힘: $t"; return 1; }
+  key ctrl+Return; wait_exit
+  unset LMP_LOG_TAGS
+  expect_rc 0 && expect_bytes "$T/p.md" "\`\`\`text\nA\n\`$T/a.py\`\n~~~python\nx = 1\n~~~\n\n\`\`\`\n뒤\n"
+}
+
 # --- M4 합치기: 파일 넣기가 넣은 코드 블록도 문법 강조 (FILE-2 + SYN-1) ---
 t_syntax_inserted_file() {   # 파일 넣기(Ctrl+O)로 들어온 ```python 블록이 칠해진다 (밝은·어두운 테마), 바이트는 넣은 그대로
   new_case syntax_inserted_file
@@ -3150,6 +3311,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   syntax_highlight syntax_off syntax_fence_lang syntax_long_block
   file_button_dialog file_shortcut file_drop file_paste_uri file_too_big file_reject file_crlf file_undo
   file_panel_defer file_close_wait file_settings syntax_inserted_file
+  file_preedit_insert file_lone_cr file_unreadable file_drop_url file_replace_selection file_in_code_block
 
   update_notice update_check_off)
 

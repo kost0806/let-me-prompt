@@ -81,6 +81,11 @@ pub fn line_count_from_buffer(buffer_lines: usize, last_line_empty: bool) -> usi
 
 /// `before`(문서 처음부터 어떤 줄의 시작까지)의 끝에서 펜스 코드 블록(```, ~~~) 안인가.
 pub fn in_fenced_code(before: &str) -> bool {
+    open_fence(before).is_some()
+}
+
+/// `before`(문서 처음부터 어떤 줄의 시작까지)의 끝에서 열려 있는 펜스 코드 블록의 펜스 글자(`` ` `` 또는 `~`)와 길이.
+pub fn open_fence(before: &str) -> Option<(char, usize)> {
     let mut open: Option<(u8, usize)> = None;
     for line in before.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
@@ -114,7 +119,7 @@ pub fn in_fenced_code(before: &str) -> bool {
             }
         }
     }
-    open.is_some()
+    open.map(|(c, n)| (c as char, n))
 }
 
 #[cfg(test)]
@@ -187,5 +192,8 @@ mod tests {
         assert!(!in_fenced_code("`` not a fence\n"));
         assert!(!in_fenced_code("    ```\n"));
         assert!(in_fenced_code("```\r\nx\r\n"));
+        assert_eq!(open_fence("~~~~\n```\n"), Some(('~', 4)));
+        assert_eq!(open_fence("  ```rust\nx\n"), Some(('`', 3)));
+        assert_eq!(open_fence("```\nx\n```\n"), None);
     }
 }
