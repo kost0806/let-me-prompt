@@ -33,7 +33,7 @@ M1 MVP 중 1a(창·종료·저장·기록)와 1b(라이브 프리뷰, 이미지 
   정리가 복구 초안 이미지 보호, 안내 줄 우선순위(잠깐 알림 > 오류), 조합 확정 판정을 입력기 확정 횟수로, 클립보드 파일 FIFO·비ASCII 이름. 5·12·15절.
 - M4-A 코드 블록 문법 강조 (MD-11, SYN-1~5): 직접 만든 토크나이저, 16개 언어, 6색, `[appearance] syntax_highlight`. 16절.
 - M4-B 파일 내용 불러오기: FILE-1~5 (파일 넣기 버튼·`Ctrl+O`·끌어다 놓기·붙여넣기, 경로 줄 + 코드 블록, `@/경로`, 크기 한도, 되돌리기). 17절.
-- 업데이트 (M4-C): `lmp update`·`--check`·`--rollback`, 편집 창 하루 한 번 새 버전 알림 (UPD-1~6, D37·D38). "업데이트" 절.
+- 업데이트 (M4-C): `lmp update`·`--check`·`--rollback`, 편집 창 하루 한 번 새 버전 알림 (UPD-1~6, D37·D38). 리뷰 보강 D42. "업데이트" 절.
 
 아직 없는 것: TBL-4(표 정렬 명령, P2), IMG-8(P2),
 강조색 따라가기(CFG-5), 초성 검색(HIST-9 일부, P2).
@@ -85,12 +85,12 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (261개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (266개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (130개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 2개·M4 합치기 1개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (132개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 4개·M4 합치기 1개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -1318,7 +1318,7 @@ tests/gtk_min_version.py 실행 파일이 부르는 GTK·GLib·Pango 함수의 �
 
 ```sh
 cargo build --release
-tests/install.sh                  # 31개 (업데이트 14개 포함, 끝에 "통과 N, 실패 N, 건너뜀 N"). 대화형 질문은 util-linux `script`로 의사 터미널을 만들어 확인
+tests/install.sh                  # 39개 (업데이트 22개 포함, 끝에 "통과 N, 실패 N, 건너뜀 N"). 대화형 질문은 util-linux `script`로 의사 터미널을 만들어 확인
 tests/install.sh fallback_exec    # 일부만, KEEP=1이면 임시 폴더를 남김
 tests/gtk_min_version.py -v       # 버전별 함수 목록
 actionlint .github/workflows/*.yml
@@ -1349,7 +1349,7 @@ GitHub에서 사람이 누른다 (D27: 외부 공개는 할 때마다 사용자 
   지금 고정: checkout v7.0.1, upload-artifact v7.0.2, download-artifact v8.0.2, attest-build-provenance v4.2.2, rust-cache v2.9.3.
 - 받는 사람 확인: `gh attestation verify lmp-x86_64-linux --repo <owner>/<repo>`. sha256 파일은 같은 곳에서 받으므로 전송 중 손상 확인용이다 (README).
 
-## 업데이트 (M4-C: UPD-1~6, D37·D38)
+## 업데이트 (M4-C: UPD-1~6, D37·D38, 리뷰 보강 D42)
 
 사용자용 설명은 README "업데이트". 여기는 구현과 검증 방법.
 
@@ -1371,24 +1371,47 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
   `symlink_metadata`)가 있으면 `Mode::Edit` (`$VISUAL` 계약). `--update`는 어디에 있어도 업데이트 (`--` 뒤 제외).
   순수 부분은 `cli::mode_in(args, exists)`로 단위 테스트. 우선순위: 도움말 > 버전 > 업데이트 > 삭제 > 설치 > 설정.
 - `fallback::decide`는 `Mode::Update`를 Continue (화면 없이 동작). 터미널 출력은 이 모드에서만.
-- 옵션: `--check`, `--rollback`, `-y`/`--yes`. 모르는 옵션은 코드 2 (`--check --rollback`도 2). 종료 코드 0 = 바꿈·이미 최신·확인 성공,
-  1 = 실패(지금 버전 그대로: 공개 릴리스 없음, 확인 실패, 거절, 묻지 않음 포함), 2 = 잘못된 옵션.
+- 옵션: `--check`, `--rollback`, `-y`/`--yes`, `--skip-attestation`. 모르는 옵션은 코드 2 (`--check --rollback`,
+  `--rollback --skip-attestation`도 2). 종료 코드 0 = 바꿈·이미 최신·확인 성공, 1 = 실패(공개 릴리스 없음, 확인 실패, 거절,
+  묻지 않음, 외부 링크 포함), 2 = 잘못된 옵션. 실패 안내는 둘로 나눈다 (`update_cli::Fail`): 아무것도 바꾸지 않았으면
+  "지금 버전을 그대로 둡니다", cargo가 이미 실행 파일을 바꾼 뒤의 실패면 무엇이 바뀌었는지와 `lmp.prev`·`--rollback`을 알린다.
 - 질문은 설치와 같은 `install::Ui::ask`(y/N). 표준 입력이 터미널이 아니고 `--yes`가 없으면 묻지 않고 바꾸지 않는다 (1, `--yes` 안내).
 
 ### 설치 방식 (UPD-2)
 
 - `release.yml`의 release 빌드 단계에만 `LMP_BUILD_SOURCE=release`. 코드는 `option_env!("LMP_BUILD_SOURCE")`
   (`update::build_method`, 없으면 소스 빌드 = `cargo`). 시험(`cargo test`) 단계에는 주지 않는다.
+- `release.yml` 빌드 잡이 빌드 직후 빈 HOME에서 `target/release/lmp --install --refresh`를 돌려 설치 기록의 방식이 `release`인지
+  확인한다 (표시가 빠진 릴리스를 올리지 않게, 리뷰 L6).
 - `lmp --install`(그리고 `--install --refresh`)이 `$XDG_DATA_HOME/lmp/install.toml`(폴더 0700)에 남긴다:
   `method = "release"|"cargo"`, `version`, `path`(= `~/.local/bin/lmp`). 읽을 때 모르는 키·잘못된 값·문법 오류는 무시 (UPD-6).
+  `--install`은 이 실행 파일의 빌드 방식을 적고, `--install --refresh`(업데이트가 부름)는 이미 있는 기록의 방식을 그대로 둔다.
+  업데이트·되돌리기 뒤에는 `lmp update`(옛 실행 파일)도 기록을 다시 읽어 방식이 바뀌었거나 버전이 다르면 원래 방식으로 고쳐 쓴다
+  (`keep_method`, D42 ⑧: 새 실행 파일이 이전 버전이거나 빌드 표시가 빠져도 방식이 cargo로 바뀌지 않게).
   `--uninstall`은 이 파일과 `lmp.prev`를 지우고, 그 둘만 있던 폴더면 폴더도 지운다 (`--purge` 없이도: 기록이 아니라 설치가 만든 것).
-- 기록이 없으면(이 기능 전 설치) 짐작하고 근거를 출력한다: 실행 파일이 `$CARGO_INSTALL_ROOT/bin`·`$CARGO_HOME/bin`·`~/.cargo/bin`에 있음
-  → cargo / `~/.local/bin/lmp`가 `~/.cargo/bin/lmp`와 같은 내용 → cargo / 그 밖에는 이 실행 파일의 빌드 방식.
+- 기록이 없으면(이 기능 전 설치) 짐작하고 근거를 출력한다: 실행 파일이 cargo 설치 폴더(아래)에 있음, 또는
+  `$CARGO_INSTALL_ROOT/bin`·`$CARGO_HOME/bin`·`~/.cargo/bin`에 있음 → cargo / `~/.local/bin/lmp`가 `~/.cargo/bin/lmp`와 같은 내용
+  → cargo / 그 밖에는 이 실행 파일의 빌드 방식.
 - `release`: 최신 공개 릴리스의 `lmp-x86_64-linux`(+ `.sha256`)를 받아 `~/.local/bin/lmp`를 바꾼다. x86_64가 아니면 안내.
-- `cargo`: `cargo install --git https://github.com/kost0806/popup-editor --tag <최신 태그> --locked --force`
+- `cargo`: `cargo install --git https://github.com/kost0806/popup-editor --tag <최신 태그> --locked --force --root <설치 폴더>`
   (기준과 다른 점: `--tag`를 붙여 기본 브랜치 끝이 아니라 비교한 그 릴리스를 빌드한다). `cargo`는 PATH 또는 cargo bin 폴더에서
   찾고, 없으면 rustup·미리 빌드한 실행 파일 안내(1). 만든 실행 파일을 `--version`으로 확인한 뒤 `~/.local/bin/lmp`가 따로 있으면
   아래 교체 절차로 그것도 바꾼다. 태그는 cargo 인자가 되므로 `parse_release`가 모양(영숫자·`.-_+`, `-`로 시작 안 함)을 검사한다.
+- **cargo 설치 폴더 (`--root`, 리뷰 L7 c)**: 늘 `--root`를 줘서 cargo가 설치하는 곳과 `lmp update`가 읽는 곳(`<폴더>/bin/lmp`)을
+  같게 한다. 고르는 차례: ① `~/.local/bin/lmp`(링크면 대상)가 cargo 설치 폴더에 있음 ② 지금 실행 파일이 cargo 설치 폴더에 있음
+  ③ `$CARGO_INSTALL_ROOT` > `$CARGO_HOME` > `~/.cargo`. "cargo 설치 폴더"는 `<폴더>/bin/lmp`이고 `<폴더>/.crates.toml`(또는
+  `.crates2.json`)에 `"lmp ` 항목이 있는 곳 (`cargo_root_of`). 그래서 cargo 설정의 `install.root`(예: `~/.local`)로 설치한 경우도
+  ①로 그 폴더를 찾는다. 설정 파일(`~/.cargo/config.toml`)은 읽지 않는다: `install.root`로 설치한 lmp를 `lmp --install`로 따로
+  복사해 썼다면 ①②로 못 찾고 ③에 새로 설치한다 (설치하는 곳과 읽는 곳은 그래도 같다. 옛 cargo 쪽 파일은 그대로 남음).
+- **cargo 방식의 이전 실행 파일 (D42 ⑦)**: cargo가 덮어쓰기 전에 `~/.local/bin/lmp`를 `lmp.prev`로 남긴다. `~/.local/bin/lmp`가
+  cargo가 덮어쓸 바로 그 파일이어도(①, 또는 cargo 설치를 가리키는 링크) `--rollback`할 수 있다. 따로 복사한 파일이면 교체 절차는
+  `lmp.prev`를 다시 쓰지 않는다 (`replace(…, keep_prev = false)`). cargo install이 실패하면 cargo는 실행 파일을 바꾸지 않는다
+  (빌드에 성공한 뒤에만 바꿈) → "그대로", 그리고 `lmp.prev`도 cargo 전 내용으로 돌린다 (그 전 버전으로 계속 되돌릴 수 있게). 그 뒤 단계(만든 실행 파일 없음·버전 다름·`~/.local/bin/lmp` 교체 실패)는 "이미 바뀜" 안내.
+- **외부 링크 (D42 ⑥, 리뷰 L8)**: `lmp --install`은 링크를 만들지 않는다(실행 파일을 복사한다. cargo 설치도 `~/.cargo/bin/lmp`를
+  `~/.local/bin/lmp`로 복사). 그래서 `~/.local/bin/lmp`가 심볼릭 링크면 stow·home-manager 같은 다른 도구가 만든 것으로 보고
+  release 방식 업데이트와 `--rollback`은 받기 전에 안내와 함께 1로 끝난다 (rename이 링크를 일반 파일로 바꿔 버리므로).
+  cargo 방식은 그 링크가 cargo 설치 폴더의 `bin/lmp`를 가리킬 때만 진행한다 (cargo가 대상을 바꾸고 링크는 그대로). 다른 링크면
+  cargo를 실행하기 전에 1. (D42 ⑥은 release 방식만 말하지만 되돌리기·cargo 방식도 같은 이유로 링크를 바꾸지 않는다.)
 
 ### 확인과 받기 (UPD-3)
 
@@ -1400,9 +1423,22 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
   넷, 포트는 없거나 443, `user@` 거절). 도구가 리다이렉트를 따라가지 않게 하고(curl은 `-L` 없음, wget은 `--max-redirect=0`)
   `Client::get`이 `Location`을 절대 주소로 풀어(`//호스트` 거절) 한 단계마다 `check_url` 뒤 따라간다 (최대 5번).
 - 시험용 `LMP_UPDATE_URL`: 있으면 확인 주소를 바꾸고 `http://127.0.0.1`·`http://localhost`(포트 아무거나)도 허용한다. 그 밖의 http는 거절.
-- 받은 실행 파일: 릴리스의 `size`와 크기 비교 → `.sha256`(`sha256sum` 형식, 이름이 있으면 `lmp-x86_64-linux`)과 `sha256::hex` 비교
-  → lmp 표식(D29의 `StartupWMClass=lmp`) → `gh`가 PATH에 있으면 임시 폴더(0700)에 쓴 파일로 `gh attestation verify <파일> --repo kost0806/popup-editor`
-  (실패면 거절. 출력에 로그인 요구가 있으면 "로그인돼 있지 않아 건너뜀"), 없으면 "gh가 없어 건너뜀" → 교체 절차의 `--version`.
+- **자산 주소 (D42 ④, 리뷰 L5)**: 실행 파일과 `.sha256`의 `browser_download_url`은
+  `https://github.com/kost0806/popup-editor/releases/download/<태그>/<자산 이름>`과 정확히 같아야 한다 (`update::checked_asset_urls`,
+  받기 전에 둘 다). 시험 모드(`LMP_UPDATE_URL`이 loopback)에서는 앞부분 `https://github.com`만 그 시험 주소의 `http://127.0.0.1:<포트>`로
+  바꿔 같은 경로 모양과 비교한다 (`download_origin`). 가짜 서버(`fr_release`)도 그 경로로 준다. 리다이렉트 뒤 주소는 허용 호스트 검사만.
+- **크기 한도 (D42 ①, 리뷰 M1)**: 본문은 도구의 표준 출력(파이프)으로 받으며 세고, 한도를 넘는 순간 도구를 끝낸다 (`run_capture`).
+  curl·wget이 같고, 메모리에는 한도 + 읽기 한 번(64KiB)까지만. 한도: 확인 응답 2MiB, `.sha256` 4KiB, 실행 파일은 API가 알린
+  `size`(256MiB를 넘으면 받기 전에 거절, `size`가 없으면 256MiB). curl에는 `--max-filesize`도 준다 (Content-Length가 크면 받기 전에
+  끝남, 종료 코드 63 → 같은 "응답이 너무 큽니다" 문구). 다 받은 뒤 크기가 알린 것과 다르면(작으면) 거절.
+- 받은 실행 파일: 크기 → `.sha256`(`sha256sum` 형식, 이름이 있으면 `lmp-x86_64-linux`)과 `sha256::hex` 비교 → lmp 표식(D29의
+  `StartupWMClass=lmp`) → 빌드 출처 증명 → 교체 절차의 `--version`.
+- **빌드 출처 증명 (D35, D42 ⑤, 리뷰 L4)**: `gh`가 PATH에 없으면 "gh가 없어 건너뜀". 있으면 먼저 `gh auth status --hostname github.com`의
+  **종료 코드**로 로그인 상태를 본다 (출력 문구는 보지 않는다. 0이 아니면, 토큰 만료 포함, "로그인돼 있지 않아 건너뜀"). 로그인돼 있으면
+  임시 폴더(0700)에 쓴 파일로 `gh attestation verify <파일> --hostname github.com --repo kost0806/popup-editor
+  --signer-workflow kost0806/popup-editor/.github/workflows/release.yml --source-ref refs/tags/<태그>` (이 저장소의 release.yml이 그 태그에서
+  서명한 증명만 통과. 플래그는 gh 2.89의 `gh attestation verify --help`로 확인). 실패하면 멈추고 `lmp update --skip-attestation` 안내.
+  `--skip-attestation`이면 gh를 부르지 않는다 (sha256은 그대로 확인).
 
 ### HTTP 클라이언트 (D38) — 시스템 `curl`/`wget` 실행
 
@@ -1426,11 +1462,27 @@ Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시�
 - **인자 주입**: 셸을 거치지 않고 `Command`에 인자 배열로 넘긴다 (execve). 주소는 실행 전에 `check_url`을 통과해야 하고
   (공백·제어 문자 거절), curl에는 `--url <주소>`(옵션 값), wget에는 `--` 뒤에 넘겨 `-`로 시작해도 옵션이 되지 않는다.
   머리글은 고정 문자열, User-Agent는 컴파일한 버전. 사용자 설정은 읽지 않는다: curl `-q`(맨 앞, `~/.curlrc` 무시), wget `--no-config`.
-  curl `--proto =https`(시험 모드만 `=http,https`), `--max-time`·`--connect-timeout`·`--max-filesize`, 본문·출력은 0700 임시 폴더의 파일로.
-  loopback 주소만 `--noproxy '*'`/`--no-proxy` (시험 서버가 프록시로 가지 않게). 자식 프로세스는 표준 입력 `/dev/null`, 출력은 파일
-  (편집 창의 INT-8: 터미널에 아무것도 가지 않음). 도구 한도 + 1초가 지나면 `wait_with_deadline`이 끝낸다.
-- curl 응답: `-w '%{http_code} %{redirect_url}'`. 종료 코드 28은 "시간 초과". wget 응답: `--server-response` 출력에서 마지막
-  `HTTP/x.y NNN`과 `Location` (`parse_wget_headers`, 프록시 CONNECT 응답이 앞에 올 수 있어 마지막 것).
+  curl `-g`(주소의 `{}`·`[]`를 묶음으로 풀지 않음, 리뷰 L1), `--proto =https`(시험 모드만 `=http,https`),
+  `--max-time`·`--connect-timeout`·`--max-filesize`. 본문은 표준 출력(curl 기본, wget `-O -`), 머리글·오류는 표준 오류로 받는다
+  (둘 다 파이프, 임시 파일 없음). loopback 주소만 `--noproxy '*'`/`--no-proxy` (시험 서버가 프록시로 가지 않게).
+  자식 프로세스는 표준 입력 `/dev/null`, 출력은 파이프 (편집 창의 INT-8: 터미널에 아무것도 가지 않음).
+  `update::run_capture`가 `poll`로 두 파이프를 읽고, 도구 한도 + 1초가 지나면 끝낸다. 자식이 끝났는데 손자가 파이프를 쥐고 있으면
+  100ms 뒤 더 기다리지 않는다.
+- **lmp와 함께 끝남 (D42 ③, 리뷰 M2)**: `update::die_with_parent`가 `pre_exec`에서 `PR_SET_PDEATHSIG(SIGKILL)`을 걸고, 그 사이 부모가
+  이미 끝났는지(`getppid`가 바뀜) 다시 본다. curl·wget·gh·받은 실행 파일의 `--version`·`--install --refresh`에 쓴다 (cargo는 아님:
+  터미널의 Ctrl-C가 같이 간다). 신호는 자식을 만든 스레드가 끝날 때 가므로 자식은 늘 그것을 기다리는 스레드에서 만든다
+  (단위 테스트 `child_dies_with_parent_thread`). 컨테이너의 init이 거두지 않은 좀비는 `kill -0`에 살아 있게 보이므로 시험은 상태(`ps`)를 본다.
+- **남은 임시 파일 (D42 ③, 리뷰 M2·L3)**: 신호로 끝난 lmp는 `$TMPDIR/lmp-update.<pid>.*`(gh 확인용 폴더), `~/.local/bin/.lmp.lmp-tmp.<pid>.*`
+  (교체 중), `$XDG_DATA_HOME/lmp/.lmp.prev.lmp-tmp.*`·`.install.toml.lmp-tmp.*`, `$XDG_STATE_HOME/lmp/.update-check.toml.lmp-tmp.*`를
+  남길 수 있다. `lmp update`·`--rollback`이 시작할 때와 편집 창 확인(하루 한 번, 작업 스레드)이 `update::clean_stale_all`로 지운다:
+  이름의 pid가 없는 프로세스이고(`kill(pid, 0)`이 ESRCH. 다른 사용자 것이라 EPERM이면 있음으로 봄) 지금 사용자 소유인 일반 파일·폴더만,
+  링크는 따라가지도 지우지도 않는다. 지웠으면 한 줄 알린다. 같은 pid가 다른 프로세스로 다시 쓰이면 그동안은 남는다(지우지 않는 쪽).
+  다른 pid 이름공간(샌드박스)에서 같은 `$TMPDIR`을 쓰면 살아 있는 프로세스의 것을 지울 수 있다 (lmp는 그렇게 쓰지 않음).
+- curl 응답: `-w '%{stderr}\nlmp-http: %{http_code} %{redirect_url}\n'` (`%{stderr}`는 curl 7.63부터. GTK 4.14가 있는 배포판은 curl 8).
+  종료 코드 28은 "시간 초과", 63은 "응답이 너무 큽니다". wget 응답: `--server-response` 출력에서 마지막 `HTTP/x.y NNN`과 `Location`
+  (`parse_wget_headers`, 프록시 CONNECT 응답이 앞에 올 수 있어 마지막 것).
+- **wget 종료 코드 (리뷰 L2)**: 2xx인데 0이 아니면 오류 (잘린 응답은 4: "응답을 끝까지 받지 못했습니다"). 3xx(`--max-redirect=0`이라
+  "0 redirections exceeded")·404·5xx는 8(서버 오류 응답)이 보통이라 0·8이면 상태 코드로 판단하고, 그 밖의 코드는 오류.
 - wget2(Fedora 40 이후의 `wget`)의 `--server-response` 출력 형식은 확인하지 못했다 (이 컨테이너는 GNU Wget 1.21). Fedora에는 curl이 있어 보통 그쪽을 쓴다.
 
 ### 안전한 교체 (UPD-4)
@@ -1443,7 +1495,8 @@ Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시�
 6. 새 실행 파일로 `lmp --install --refresh` (숨은 비대화형 모드: `.desktop`·아이콘·설치 기록만, 셸 설정·gsettings·실행 파일 복사 없음).
    그 버전이 `--refresh`를 모르면(이 기능 전 버전으로 되돌린 경우) 지금 실행 파일에 든 `.desktop`·아이콘을 쓴다.
 - `--rollback`: `lmp.prev`가 lmp인지·`--version` 확인 → 묻기 → 같은 교체 절차 (그래서 지금 파일이 `lmp.prev`가 되어 한 번 더 하면 다시 새 버전).
-- 실패하면 어느 단계든 임시 파일을 지우고 지금 파일은 그대로 (시험이 임시 파일 남김을 확인).
+- 실패하면 어느 단계든 임시 파일을 지우고 지금 파일은 그대로 (시험이 임시 파일 남김을 확인). 신호로 끝나 남은 임시 파일은 다음 실행이 지운다 (위).
+- 1단계 전에 외부 링크 검사 (위 "설치 방식"). 설치 폴더에 쓸 수 없으면 2단계에서 "임시 파일을 만들지 못했습니다"로 1 (`lmp.prev`도 안 씀).
 
 ### 편집 창 알림 (UPD-5)
 
@@ -1451,8 +1504,10 @@ Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시�
   (기본 true, `Config::update_check`, 설정 창 일반 탭 "업데이트" 절의 스위치)나 `LMP_UPDATE_CHECK=0`이면 로그만 남기고 끝.
 - `gio::spawn_blocking`(GLib 작업 스레드)에서 `update::background_check`, 결과는 `MainContext::spawn_local`의 await로 받아
   메인 스레드에서 `hint.show_info("새 버전 x.y.z가 있어요", "lmp update")`. 창이 이미 닫혔으면 버린다. 닫을 때 기다리지 않는다
-  (`std::process::exit`가 스레드와 함께 끝냄. 남은 curl은 3초 한도 안에 스스로 끝남).
-- 하루 한 번: `$XDG_STATE_HOME/lmp/update-check.toml`(0600, 폴더 0700, 임시 파일 + rename)에 `last_check`(유닉스 초, 실패해도 적음),
+  (`std::process::exit`가 스레드와 함께 끝내고, 받던 curl·wget은 `PR_SET_PDEATHSIG`로 바로 끝남. 받는 데 임시 파일을 쓰지 않음).
+  작업 스레드로 넘기기 직전에 로그 "업데이트 확인 시작" (시험이 첫 프레임 로그보다 뒤인지 본다).
+- 하루 한 번: `$XDG_STATE_HOME/lmp/update-check.toml`(0600, 폴더 0700, 임시 파일 + rename)에 `last_check`(유닉스 초, **받기 전에**
+  먼저 적는다: 실패·시간 초과·창을 닫아 중간에 끝난 확인도 하루 한 번에 센다, D42 ②),
   `latest`, `notified_version`, `notified_at`. 24시간 안이면 묻지 않고 받아 둔 `latest`로만 판단. 같은 버전 알림은 24시간에 한 번
   (`should_notify`). 시계가 뒤로 가면(기록이 미래) 다시 확인. 시간 한도 3초(curl `--max-time`, 남은 시간을 소수 초로).
   실패(오프라인·시간 초과·404·도구 없음)는 로그 "업데이트 확인 실패: …"만.
@@ -1466,21 +1521,35 @@ Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시�
   업데이트 시험만 가짜 서버(`fr_start`)와 `LMP_UPDATE_URL`. install.sh의 업데이트 시험은 PATH를 가짜 명령 + curl로 좁혀
   러너의 진짜 `gh`(GitHub 접속)·`cargo`가 끼지 않게 한다. CI(`ci.yml`)는 이 스크립트들과 `cargo test`만 돌리므로 GitHub에 접속하지 않는다.
 - 가짜 새 버전은 셸 스크립트(`fr_asset`: lmp 표식 주석, `--version` → `lmp 9.9.9`, 받은 인자를 `$HOME/fake-lmp.log`에).
-- `tests/install.sh` (+14개): `install_record`(기록 내용·폴더 0700·모르는 키·기록 없음 짐작·삭제), `update_latest`(이미 최신, 화면 없음,
+- `tests/install.sh` (+22개): `install_record`(기록 내용·폴더 0700·모르는 키·기록 없음 짐작·삭제), `update_latest`(이미 최신, 화면 없음,
   요청 머리글), `update_replace`(교체·inode·0755·lmp.prev 0700·임시 파일로 --version·--refresh·셸/gsettings 안 건드림),
   `update_sha_mismatch`, `update_version_fail`(--version 실패·버전 다름), `update_no_release`(404), `update_redirect`(허용 밖 호스트 거절,
   loopback 안 리다이렉트는 따라감, 시험 주소 검사), `update_rollback`(이전 없음, 묻지 않음, 되돌림과 맞바꿈, .desktop 다시 씀),
   `update_foreign`(LAMMPS 보호), `update_d37`, `update_cargo`(가짜 cargo, `--tag`), `update_noninteractive`, `update_wget`(curl 없이),
-  `update_attestation`(가짜 gh 실패·성공).
-- `tests/integration.sh` (+2개): `update_notice`(첫 프레임 뒤 확인 → 정보 상태 + [명령 복사] "lmp update", 상태 파일 0600, 같은 날 두 번째 창은
-  요청·알림 없음, 하루 지난 뒤 응답 없는 서버 → 3초 시간 초과 로그만, 확인 중에 닫아도 1.5초 안에 끝남), `update_check_off`(설정·환경 변수).
-- 단위 테스트: semver, 응답 파싱, sha256 파일, 호스트·리다이렉트, wget 머리글, 설치 기록, 상태·일정, 상태 파일 권한, 옵션, D37 모드, cargo 폴더, SHA-256 벡터.
+  `update_attestation`(가짜 gh: 로그인 상태에서 실패 → 멈춤·`--skip-attestation` 안내(문구에 authentication이 있어도), 인자
+  `--signer-workflow`·`--source-ref`, `gh auth status` 실패 → 건너뜀, `--skip-attestation` → gh 안 부름·sha256은 확인, 성공, TMPDIR에 안 남음),
+  `update_cargo_inplace`(~/.local이 cargo 설치 폴더: `--root`, 덮어쓰기 전 lmp.prev와 되돌리기, cargo 뒤 버전 다름은 "이미 바뀜", cargo 실패는 "그대로"·lmp.prev 그대로),
+  `update_asset_url`(다른 저장소·태그·이름·호스트의 실행 파일 주소, 다른 sha256 주소: 받지 않음), `update_size`(curl·wget 각각: 끝없는 확인 응답·
+  알린 크기보다 큰 실행 파일을 받는 도중에 끊음(서버가 보낸 양 < 32MiB, 끝까지 받으면 200MiB), Content-Length가 한도보다 큼, 알린 크기보다 작음),
+  `update_truncated`(curl·wget 각각: 잘려도 올바른 JSON, 잘린 실행 파일), `update_readonly`(설치 폴더 쓰기 불가, root면 nobody로: 그대로·lmp.prev 없음,
+  cargo 방식은 "바뀌었고 … 그대로" 안내), `update_symlink`(stow 링크: release·되돌리기·cargo 모두 건드리지 않음, cargo 설치를 가리키는 링크는 cargo로),
+  `update_keep_method`(새 실행 파일이 방식 cargo를 적어도 release 유지, 되돌린 뒤에도), `update_interrupted`(`--version` 단계에서 신호로 끝냄:
+  자식도 끝남, 남은 `.lmp.lmp-tmp.<pid>.*`·`lmp-update.<pid>.*`를 다음 실행이 지우고 살아 있는 pid의 것은 둠). `update_redirect`의
+  `http://127.0.0.2:1`은 연결 거절이 아니라 주소 검사 문구로 확인.
+- `tests/integration.sh` (+4개): `update_notice`(첫 프레임 로그 뒤에 "업데이트 확인 시작" → 정보 상태 + [명령 복사] "lmp update", 상태 파일 0600,
+  같은 날 두 번째 창은 요청·알림 없음, 하루 지난 뒤 응답 없는 서버 → 3초 시간 초과 로그만, 확인 중에 닫아도 1.5초 안에 끝나고 그때 시도 시각이
+  남았고 받던 curl이 남지 않고 TMPDIR이 비어 있음), `update_check_off`(설정·환경 변수), `update_no_notice`(최신 = 지금, 최신 < 지금: 알림·정보
+  상태 없음, `latest`는 적음), `update_state_corrupt`(깨진 상태 파일 → 처음처럼 확인·알림 후 0600으로 다시 씀, 상태 파일 자리가 폴더 → 알림은 되고
+  쓰기 실패 로그만, 둘 다 편집·종료 그대로).
+- 단위 테스트: semver, 응답 파싱, sha256 파일, 호스트·리다이렉트, 자산 주소, wget 머리글, 설치 기록, 상태·일정, 상태 파일 권한, 옵션, D37 모드,
+  cargo 폴더·설치 폴더 찾기·외부 링크, 남은 임시 파일 정리, `run_capture`(한도·시간·손자), `PR_SET_PDEATHSIG`, SHA-256 벡터(블록 경계 55·56·63·64·65바이트).
 
 ### 실제 릴리스가 공개된 뒤 확인할 것
 
 - `curl -sI` 등으로 자산 다운로드가 `github.com` → `release-assets.githubusercontent.com`(또는 `objects.githubusercontent.com`)으로
   리다이렉트되는지. 다른 호스트로 바뀌면 `update::ALLOWED_HOSTS`에 더한다 (지금은 이 넷만).
-- 진짜 `gh attestation verify`가 받은 파일에서 통과하는지, gh 로그인 없이 어떤 문구로 실패하는지 (건너뜀 판정 문구).
+- 진짜 `gh attestation verify --signer-workflow … --source-ref refs/tags/<태그>`가 받은 파일에서 통과하는지 (이 컨테이너에서는 플래그가
+  받아들여지는 것만 확인: 증명이 없는 파일은 HTTP 404로 1). gh 로그인 없이는 `gh auth status`가 1, `gh attestation verify`가 4.
 - 릴리스 빌드의 `install.toml`에 `method = "release"`가 적히는지 (`LMP_BUILD_SOURCE`).
 - Ubuntu 기본 wget, Fedora curl에서 한 번씩.
 

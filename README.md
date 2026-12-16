@@ -170,15 +170,23 @@ C·C++, Java, SQL, HTML·CSS, diff)에 따라 키워드·문자열·주석·숫�
 lmp update                   # 새 버전이 있으면 받아서 바꾼다 (묻고 바꿈, --yes면 묻지 않음)
 lmp update --check           # 확인만
 lmp update --rollback        # 바로 전 버전으로 되돌린다
+lmp update --skip-attestation  # 빌드 출처 증명이 실패해도 바꾼다 (sha256은 늘 확인)
 ```
 
 - 설치한 방식에 맞게 바꿉니다. 미리 빌드한 실행 파일로 설치했으면 GitHub Releases의 최신 공개 릴리스에서
-  `lmp-x86_64-linux`를 받고, 소스로 설치했으면 `cargo install --git … --tag <최신 태그> --locked --force`를 실행합니다.
+  `lmp-x86_64-linux`를 받고, 소스로 설치했으면 `cargo install --git … --tag <최신 태그> --locked --force --root <폴더>`를
+  실행합니다. `<폴더>`는 lmp를 설치해 둔 cargo 폴더(`.crates.toml`로 찾음)이고, 못 찾으면 `$CARGO_INSTALL_ROOT`·`$CARGO_HOME`·`~/.cargo` 순서입니다.
   `lmp --install`이 `~/.local/share/lmp/install.toml`에 설치 방식을 남겨 둡니다 (없으면 실행 파일 위치로 짐작하고 근거를 알려 줌).
 - `curl`(없으면 `wget`)이 필요합니다. 받는 곳은 `api.github.com`·`github.com`·GitHub 파일 서버뿐이고 HTTPS만 씁니다.
+  실행 파일 주소는 `https://github.com/kost0806/popup-editor/releases/download/<태그>/…`여야 하고, 릴리스가 알린 크기보다
+  많이 오면 받는 도중에 끊습니다.
 - 받은 파일은 같은 릴리스의 sha256(전송 중 손상 확인)과 맞춰 보고, `--version`으로 한 번 실행해 본 뒤에만 바꿉니다.
-  `gh`(GitHub CLI)가 있으면 빌드 출처 증명(`gh attestation verify`)도 확인하고, 없으면 건너뛰었다고 알려 줍니다.
-- 이전 실행 파일은 `~/.local/share/lmp/lmp.prev`에 남깁니다. 이미 떠 있는 창은 닫을 때까지 이전 버전으로 동작합니다.
+  `gh`(GitHub CLI)가 있고 로그인돼 있으면(`gh auth status`) 빌드 출처 증명도 확인합니다: 이 저장소의 `release.yml`이 그 태그에서
+  빌드했는지 (`gh attestation verify --signer-workflow … --source-ref refs/tags/<태그>`). 확인에 실패하면 바꾸지 않고, 그래도
+  바꾸려면 `lmp update --skip-attestation`. gh가 없거나 로그인돼 있지 않으면 건너뛰었다고 알려 줍니다.
+- 이전 실행 파일은 `~/.local/share/lmp/lmp.prev`에 남깁니다 (cargo로 바꿀 때도). 이미 떠 있는 창은 닫을 때까지 이전 버전으로 동작합니다.
+- `~/.local/bin/lmp`가 다른 곳을 가리키는 링크면(stow·home-manager 등) 건드리지 않고 안내만 하고 끝납니다 (`lmp --install`은 링크를 만들지 않음).
+  그 도구로 업데이트하세요. cargo 설치를 가리키는 링크는 cargo로 바꿉니다.
   설정·기록·이미지는 그대로 씁니다. 셸 설정과 GNOME 설정은 건드리지 않습니다.
 - 현재 폴더에 `update`라는 파일이 있으면 `lmp update`는 그 파일을 편집합니다. 이때는 `lmp --update`를 쓰세요.
 - 화면이 없는 곳(SSH)에서도 됩니다.

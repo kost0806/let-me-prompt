@@ -4,11 +4,12 @@
 //! - `lmp update --check`    확인만
 //! - `lmp update --rollback` 바로 전 실행 파일로 되돌린다
 //!
-//! 종료 코드: 0 = 바꿈 또는 이미 최신(확인만이면 확인 성공), 1 = 실패(지금 버전 그대로), 2 = 잘못된 옵션.
-//! 화면이 없어도 된다 (SSH). 받는 흐름: 최신 공개 릴리스 확인 → 실행 파일·`.sha256` 받기 → sha256 확인 →
-//! (`gh`가 있으면) 출처 증명 확인 → `~/.local/bin`에 임시 파일(O_EXCL, 0700)로 쓰고 fsync → 그 파일을 `--version`으로
+//! 종료 코드: 0 = 바꿈 또는 이미 최신(확인만이면 확인 성공), 1 = 실패, 2 = 잘못된 옵션.
+//! 화면이 없어도 된다 (SSH). 받는 흐름: 최신 공개 릴리스 확인 → 자산 주소가 이 저장소·태그의 것인지 →
+//! 실행 파일(API가 알린 크기까지만)·`.sha256` 받기 → sha256 확인 → (`gh`가 있고 로그인돼 있으면) `release.yml`·태그로
+//! 묶은 출처 증명 확인 → `~/.local/bin`에 임시 파일(O_EXCL, 0700)로 쓰고 fsync → 그 파일을 `--version`으로
 //! 실행해 버전 확인 → 지금 파일을 `$XDG_DATA_HOME/lmp/lmp.prev`로 남김 → 0755 + rename → 새 실행 파일로
-//! `--install --refresh`(.desktop·아이콘·설치 기록만).
+//! `--install --refresh`(.desktop·아이콘·설치 기록만) → 설치 기록의 방식은 그대로 (D42).
 
 use std::ffi::OsString;
 use std::fs;
@@ -27,6 +28,8 @@ pub struct Opts {
     pub check: bool,
     pub rollback: bool,
     pub yes: bool,
+    /// 빌드 출처 증명이 실패해도 바꾼다 (D42 ⑤). sha256은 그대로 확인한다.
+    pub skip_attestation: bool,
 }
 
 /// 이 모드에서는 모르는 옵션을 오류로 본다 (설치 모드와 같음).
@@ -40,11 +43,15 @@ pub fn parse_opts(args: &[OsString]) -> Result<Opts, String> {
             "--check" => o.check = true,
             "--rollback" => o.rollback = true,
             "-y" | "--yes" => o.yes = true,
+            "--skip-attestation" => o.skip_attestation = true,
             _ => return Err(format!("알 수 없는 인자: {s} (lmp --help 참고)")),
         }
     }
     if o.check && o.rollback {
         return Err("--check와 --rollback은 같이 쓸 수 없습니다".into());
+    }
+    if o.rollback && o.skip_attestation {
+        return Err("--rollback은 받지 않으므로 --skip-attestation과 같이 쓸 수 없습니다".into());
     }
     Ok(o)
 }
@@ -80,7 +87,7 @@ pub fn main(args: &[OsString]) -> i32 {
     let code = if opts.rollback {
         rollback(&mut ui, &env, &layout)
     } else {
-        update(&mut ui, &env, &layout, opts.check)
+        update(&mut ui, &env, &layout, &opts)
     };
     let _ = ui.out.flush();
     code
@@ -100,6 +107,15 @@ fn method(env: EnvFn, l: &Layout) -> (Method, String) {
     }
     // 기록이 없음 (예전 설치): 실행 파일 위치로 짐작한다.
     let exe = std::env::current_exe().ok();
+    if let Some(root) = exe.as_deref().and_then(cargo_root_of) {
+        return (
+            Method::Cargo,
+            format!(
+                "설치 기록이 없어 짐작: 실행 파일이 cargo 설치 폴더 {}에 있음",
+                disp(env, &root.join("bin"))
+            ),
+        );
+    }
     let cargo_bin = cargo_bin_dir(env);
     if let (Some(exe), Some(cb)) = (&exe, &cargo_bin)
         && exe.parent().is_some_and(|d| install::same_file(d, cb))
@@ -137,13 +153,48 @@ fn method(env: EnvFn, l: &Layout) -> (Method, String) {
     }
 }
 
-/// `cargo install`이 실행 파일을 두는 폴더: `$CARGO_INSTALL_ROOT/bin` > `$CARGO_HOME/bin` > `~/.cargo/bin`.
-fn cargo_bin_dir(env: EnvFn) -> Option<PathBuf> {
+/// cargo 기본 설치 폴더(`--root`): `$CARGO_INSTALL_ROOT` > `$CARGO_HOME` > `~/.cargo`. 실행 파일은 그 아래 `bin`.
+/// (cargo 설정 파일의 `install.root`는 읽지 않는다: `lmp update`는 `--root`를 늘 주므로 상관없다.)
+fn cargo_default_root(env: EnvFn) -> Option<PathBuf> {
     let abs = |k: &str| env(k).map(PathBuf::from).filter(|p| p.is_absolute());
     abs("CARGO_INSTALL_ROOT")
         .or_else(|| abs("CARGO_HOME"))
         .or_else(|| abs("HOME").map(|h| h.join(".cargo")))
-        .map(|d| d.join("bin"))
+}
+
+fn cargo_bin_dir(env: EnvFn) -> Option<PathBuf> {
+    cargo_default_root(env).map(|d| d.join("bin"))
+}
+
+/// `bin`(링크면 가리키는 파일)이 cargo가 설치한 lmp면 그 설치 폴더(`--root`): `<폴더>/bin/lmp`이고
+/// `<폴더>/.crates.toml`(또는 `.crates2.json`)에 lmp 패키지가 적혀 있다.
+fn cargo_root_of(bin: &Path) -> Option<PathBuf> {
+    let real = fs::canonicalize(bin).ok()?;
+    let dir = real.parent()?;
+    if dir.file_name()? != "bin" {
+        return None;
+    }
+    let root = dir.parent()?;
+    let listed = [".crates.toml", ".crates2.json"]
+        .iter()
+        .any(|f| fs::read_to_string(root.join(f)).is_ok_and(|s| s.contains("\"lmp ")));
+    listed.then(|| root.to_path_buf())
+}
+
+/// `cargo install --root`에 줄 폴더와 근거 (리뷰 L7, docs/DEV.md "업데이트"): 설치한 lmp(링크면 대상) → 지금 실행 파일이
+/// cargo 설치 폴더에 있으면 거기, 아니면 기본 폴더. 늘 `--root`를 주므로 cargo가 설치하는 곳과 여기서 읽는 곳이 같다.
+fn cargo_root(env: EnvFn, l: &Layout) -> Option<(PathBuf, &'static str)> {
+    if let Some(r) = cargo_root_of(&l.bin) {
+        return Some((r, "설치한 lmp가 있는 곳"));
+    }
+    if let Some(r) = std::env::current_exe()
+        .ok()
+        .as_deref()
+        .and_then(cargo_root_of)
+    {
+        return Some((r, "지금 실행 파일이 있는 곳"));
+    }
+    cargo_default_root(env).map(|r| (r, "기본: CARGO_INSTALL_ROOT, CARGO_HOME, ~/.cargo 순서"))
 }
 
 fn find_cargo(env: EnvFn) -> Option<PathBuf> {
@@ -154,22 +205,14 @@ fn find_cargo(env: EnvFn) -> Option<PathBuf> {
     })
 }
 
-/// 실행 파일을 `--version`으로 한 번 실행해 본다.
+/// 실행 파일을 `--version`으로 한 번 실행해 본다 (출력은 파이프, 임시 파일 없음).
 fn run_version(bin: &Path) -> Result<Version, String> {
-    let dir = update::TempDir::new().map_err(|e| e.to_string())?;
-    let out_p = dir.0.join("out");
-    let out = fs::File::create(&out_p).map_err(|e| e.to_string())?;
-    let mut child = Command::new(bin)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(out)
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("실행하지 못했습니다: {e}"))?;
-    let st = update::wait_with_deadline(&mut child, RUN_TIMEOUT)?;
-    let text = fs::read_to_string(&out_p).unwrap_or_default();
-    if !st.success() {
-        return Err(format!("--version이 실패했습니다 ({st})"));
+    let mut cmd = Command::new(bin);
+    cmd.arg("--version");
+    let c = update::run_capture(&mut cmd, "실행 파일", RUN_TIMEOUT, 4096)?;
+    let text = String::from_utf8_lossy(&c.out);
+    if !c.status.success() {
+        return Err(format!("--version이 실패했습니다 ({})", c.status));
     }
     update::parse_version_output(&text)
         .ok_or_else(|| format!("--version 출력이 lmp 버전이 아닙니다: {}", text.trim()))
@@ -189,14 +232,39 @@ fn installed_version(l: &Layout) -> Version {
     Version::current()
 }
 
-fn update(ui: &mut Ui, env: EnvFn, l: &Layout, check_only: bool) -> i32 {
+/// 실패 (리뷰 L7): 아무것도 바꾸지 않았는지, 이미 일부가 바뀌었는지.
+enum Fail {
+    /// 지금 버전 그대로.
+    Kept(String),
+    /// 오류와, 이미 바뀐 것 안내.
+    Partial(String, String),
+}
+
+impl From<String> for Fail {
+    fn from(e: String) -> Fail {
+        Fail::Kept(e)
+    }
+}
+
+/// 지난번에 끝나지 못한 lmp가 남긴 임시 파일을 지운다 (D42 ③).
+fn clean_leftovers(ui: &mut Ui, env: EnvFn, l: &Layout) {
+    let n = update::clean_stale_all(env, l.bin.parent());
+    if n > 0 {
+        ui.say(&format!(
+            "  지난번에 끝나지 못한 lmp가 남긴 임시 파일 {n}개를 지웠습니다."
+        ));
+    }
+}
+
+fn update(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
     let (method, why) = method(env, l);
     let current = installed_version(l);
     ui.say(&format!(
         "Let Me Prompt 업데이트{} (지금 {current})",
-        if check_only { " 확인" } else { "" }
+        if o.check { " 확인" } else { "" }
     ));
     ui.say(&format!("  설치 방식: {} ({why})", method.label()));
+    clean_leftovers(ui, env, l);
     let (url, test) = update::latest_url(env);
     if test {
         ui.say(&format!("  확인 주소: {url} ({} 시험용)", update::ENV_URL));
@@ -223,7 +291,7 @@ fn update(ui: &mut Ui, env: EnvFn, l: &Layout, check_only: bool) -> i32 {
         ));
         return 0;
     }
-    if check_only {
+    if o.check {
         ui.say(&format!(
             "  새 버전 {}가 있어요. 바꾸려면: lmp update",
             release.version
@@ -234,12 +302,16 @@ fn update(ui: &mut Ui, env: EnvFn, l: &Layout, check_only: bool) -> i32 {
         ui.say("  바꾸지 않았습니다. 묻지 않고 바꾸려면: lmp update --yes");
         return 1;
     }
+    let origin = update::download_origin(&url, test);
     let res = match method {
-        Method::Release => update_release(ui, env, &client, l, &release),
+        Method::Release => {
+            update_release(ui, env, &client, l, &release, &origin, o).map_err(Fail::from)
+        }
         Method::Cargo => update_cargo(ui, env, l, &release),
     };
     match res {
         Ok(()) => {
+            keep_method(ui, env, l, method, &release.version);
             ui.say("");
             ui.say(&format!(
                 "{current} → {}로 바꿨습니다. 이미 떠 있는 창은 닫을 때까지 이전 버전으로 동작합니다.",
@@ -248,16 +320,42 @@ fn update(ui: &mut Ui, env: EnvFn, l: &Layout, check_only: bool) -> i32 {
             ui.say("되돌리려면: lmp update --rollback");
             0
         }
-        Err(e) => {
+        Err(Fail::Kept(e)) => {
             ui.say(&format!("  오류: {e}"));
             ui.say("지금 버전을 그대로 둡니다.");
+            1
+        }
+        Err(Fail::Partial(e, changed)) => {
+            ui.say(&format!("  오류: {e}"));
+            ui.say(&changed);
             1
         }
     }
 }
 
-/// 바꿀 자리(`~/.local/bin/lmp`)가 있고 lmp인가 (D29).
+/// D42 ⑥ (리뷰 L8): `lmp --install`은 링크를 만들지 않는다(실행 파일을 복사함). 설치 자리가 링크면 다른 도구
+/// (stow·home-manager 등)가 만든 것이라 일반 파일로 바꿔 버리지 않는다.
+fn foreign_link(env: EnvFn, l: &Layout) -> Option<String> {
+    let m = fs::symlink_metadata(&l.bin).ok()?;
+    if !m.file_type().is_symlink() {
+        return None;
+    }
+    let target = fs::read_link(&l.bin)
+        .map(|t| t.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Some(format!(
+        "{}가 다른 곳을 가리키는 링크입니다 (→ {target}). lmp --install은 링크를 만들지 않으므로 \
+         stow·home-manager 같은 도구가 만든 것으로 보고 건드리지 않습니다. 그 도구로 링크가 가리키는 파일을 \
+         바꾸거나, 링크를 지운 뒤 새 실행 파일로 lmp --install 하세요",
+        disp(env, &l.bin)
+    ))
+}
+
+/// 바꿀 자리(`~/.local/bin/lmp`)가 있고, lmp이고(D29), 다른 도구가 만든 링크가 아닌가 (D42 ⑥).
 fn check_target(env: EnvFn, l: &Layout) -> Result<(), String> {
+    if let Some(e) = foreign_link(env, l) {
+        return Err(e);
+    }
     if !l.bin.exists() {
         return Err(format!(
             "{}가 없습니다. 먼저 lmp --install로 설치하세요",
@@ -279,6 +377,8 @@ fn update_release(
     client: &Client,
     l: &Layout,
     r: &Release,
+    origin: &str,
+    o: &Opts,
 ) -> Result<(), String> {
     check_target(env, l)?;
     if std::env::consts::ARCH != "x86_64" {
@@ -287,17 +387,21 @@ fn update_release(
             std::env::consts::ARCH
         ));
     }
-    let asset = r
-        .asset_url
-        .as_deref()
-        .ok_or_else(|| format!("릴리스 {}에 {}이 없습니다", r.tag, update::ASSET))?;
-    let sha_url = r
-        .sha_url
-        .as_deref()
-        .ok_or_else(|| format!("릴리스 {}에 {}이 없습니다", r.tag, update::ASSET_SHA))?;
+    // D42 ④: 자산 주소는 이 저장소·이 태그의 것이어야 한다.
+    let (asset, sha_url) = update::checked_asset_urls(r, origin)?;
+    // D42 ①: 받는 크기 한도는 API가 알린 크기 (없으면 ASSET_MAX). 넘으면 받는 도중에 끊는다.
+    let limit = match r.asset_size {
+        Some(n) if n > ASSET_MAX => {
+            return Err(format!(
+                "릴리스의 실행 파일이 너무 큽니다 ({n}바이트, 한도 {ASSET_MAX}바이트)"
+            ));
+        }
+        Some(n) => n,
+        None => ASSET_MAX,
+    };
     ui.say(&format!("  받는 중: {asset}"));
     let bytes = client
-        .get(asset, "application/octet-stream", ASSET_TIMEOUT, ASSET_MAX)?
+        .get(&asset, "application/octet-stream", ASSET_TIMEOUT, limit)?
         .ok_or("실행 파일이 없습니다 (404)")?;
     if let Some(n) = r.asset_size
         && n != bytes.len() as u64
@@ -308,7 +412,7 @@ fn update_release(
         ));
     }
     let sha_text = client
-        .get(sha_url, "application/octet-stream", CHECK_TIMEOUT, 4096)?
+        .get(&sha_url, "application/octet-stream", CHECK_TIMEOUT, 4096)?
         .ok_or("sha256 파일이 없습니다 (404)")?;
     let want = update::parse_sha256_file(&String::from_utf8_lossy(&sha_text))?;
     let got = crate::sha256::hex(&bytes);
@@ -321,61 +425,95 @@ fn update_release(
     if !install::is_lmp_bytes(&bytes) {
         return Err("받은 파일이 Let Me Prompt 실행 파일이 아닙니다".into());
     }
-    verify_attestation(ui, env, &bytes)?;
-    replace(ui, env, l, &bytes, &r.version)
+    verify_attestation(ui, env, &bytes, &r.tag, o.skip_attestation)?;
+    replace(ui, env, l, &bytes, &r.version, true)
 }
 
-/// `gh`가 있으면 빌드 출처 증명 확인 (D35). 없으면 건너뛰었다고 알린다.
-fn verify_attestation(ui: &mut Ui, env: EnvFn, bytes: &[u8]) -> Result<(), String> {
+const WORKFLOW: &str = ".github/workflows/release.yml";
+const GH_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// 빌드 출처 증명 (D35, D42 ⑤, 리뷰 L4). `gh`가 없거나 `gh auth status`가 실패(종료 코드)하면 건너뛰고 알린다.
+/// 확인은 이 저장소의 `release.yml` 워크플로와 그 태그로 묶는다. 실패하면 멈추고, `--skip-attestation`으로만 넘긴다.
+fn verify_attestation(
+    ui: &mut Ui,
+    env: EnvFn,
+    bytes: &[u8],
+    tag: &str,
+    skip: bool,
+) -> Result<(), String> {
+    if skip {
+        ui.say("  빌드 출처 증명: --skip-attestation이라 확인하지 않음 (sha256은 확인함)");
+        return Ok(());
+    }
     let Some(gh) = update::find_in_path(env, "gh") else {
         ui.say("  빌드 출처 증명: gh가 없어 건너뜀 (확인하려면 GitHub CLI를 설치하세요)");
         return Ok(());
     };
+    let mut auth = Command::new(&gh);
+    auth.args(["auth", "status", "--hostname", "github.com"]);
+    match update::run_capture(&mut auth, "gh", GH_TIMEOUT, 64 << 10) {
+        Ok(c) if c.status.success() => {}
+        Ok(_) => {
+            ui.say("  빌드 출처 증명: gh가 github.com에 로그인돼 있지 않아(gh auth status 실패) 건너뜀 (gh auth login 뒤 확인됩니다)");
+            return Ok(());
+        }
+        Err(e) => {
+            ui.say(&format!(
+                "  빌드 출처 증명: gh auth status를 실행하지 못해 건너뜀 ({e})"
+            ));
+            return Ok(());
+        }
+    }
     let dir = update::TempDir::new().map_err(|e| e.to_string())?;
     let f = dir.0.join(update::ASSET);
     fs::write(&f, bytes).map_err(|e| e.to_string())?;
-    let log = dir.0.join("gh.log");
-    let lf = fs::File::create(&log).map_err(|e| e.to_string())?;
-    let lf2 = lf.try_clone().map_err(|e| e.to_string())?;
-    let mut child = Command::new(&gh)
-        .args(["attestation", "verify"])
+    let workflow = format!("{}/{WORKFLOW}", update::REPO);
+    let source_ref = format!("refs/tags/{tag}");
+    let mut cmd = Command::new(&gh);
+    cmd.args(["attestation", "verify"])
         .arg(&f)
-        .args(["--repo", update::REPO])
-        .stdin(Stdio::null())
-        .stdout(lf)
-        .stderr(lf2)
-        .spawn()
-        .map_err(|e| format!("gh를 실행하지 못했습니다: {e}"))?;
-    let st = update::wait_with_deadline(&mut child, Duration::from_secs(120))?;
-    let text = fs::read_to_string(&log).unwrap_or_default();
-    if st.success() {
+        .args(["--hostname", "github.com", "--repo", update::REPO])
+        .args(["--signer-workflow", &workflow, "--source-ref", &source_ref]);
+    let c = update::run_capture(&mut cmd, "gh", GH_TIMEOUT, 1 << 20)?;
+    if c.status.success() {
         ui.say(&format!(
-            "  빌드 출처 증명: 확인함 (gh attestation verify --repo {})",
-            update::REPO
+            "  빌드 출처 증명: 확인함 ({workflow}, {source_ref})"
         ));
         return Ok(());
     }
-    let lower = text.to_lowercase();
-    if lower.contains("gh auth login") || lower.contains("authenticat") {
-        ui.say("  빌드 출처 증명: gh에 로그인돼 있지 않아 건너뜀 (gh auth login 뒤 확인됩니다)");
-        return Ok(());
-    }
+    let text = String::from_utf8_lossy(&c.err).into_owned() + &String::from_utf8_lossy(&c.out);
     Err(format!(
-        "빌드 출처 증명을 확인하지 못했습니다 (gh attestation verify): {}",
+        "빌드 출처 증명을 확인하지 못했습니다 (gh attestation verify, {workflow}, {source_ref}): {}. \
+         출처 확인 없이 바꾸려면: lmp update --skip-attestation (sha256은 그대로 확인합니다)",
         text.lines()
-            .find(|l| !l.trim().is_empty())
+            .map(str::trim)
+            .find(|l| !l.is_empty())
             .unwrap_or("")
-            .trim()
     ))
 }
 
-/// 같은 폴더 임시 파일(0700) → fsync → `--version` 확인 → 이전 파일을 lmp.prev로 → 0755 → rename → 갱신.
+/// 지금 실행 파일을 `lmp.prev`로 남긴다 (되돌리기용).
+fn save_prev(ui: &mut Ui, env: EnvFn, l: &Layout) -> Result<(), String> {
+    let prev = update::prev_path(env).ok_or("HOME 없음")?;
+    let old = fs::read(&l.bin).map_err(|e| format!("지금 실행 파일을 읽지 못했습니다: {e}"))?;
+    update::write_private(&prev, &old, 0o700).map_err(|e| {
+        format!(
+            "이전 실행 파일을 {}에 남기지 못했습니다: {e}",
+            disp(env, &prev)
+        )
+    })?;
+    ui.say(&format!("  이전 실행 파일: {}", disp(env, &prev)));
+    Ok(())
+}
+
+/// 같은 폴더 임시 파일(0700) → fsync → `--version` 확인 → (`keep_prev`면) 이전 파일을 lmp.prev로 → 0755 → rename → 갱신.
 fn replace(
     ui: &mut Ui,
     env: EnvFn,
     l: &Layout,
     bytes: &[u8],
     want: &Version,
+    keep_prev: bool,
 ) -> Result<(), String> {
     let dir = l.bin.parent().ok_or("설치 폴더 없음")?;
     let (tmp, mut f) = update::create_staged(dir, std::ffi::OsStr::new("lmp"), 0o700)
@@ -401,17 +539,9 @@ fn replace(
             )));
         }
     }
-    // 이전 실행 파일을 남긴다 (되돌리기용).
-    let prev = update::prev_path(env).ok_or_else(|| cleanup("HOME 없음".into()))?;
-    let old =
-        fs::read(&l.bin).map_err(|e| cleanup(format!("지금 실행 파일을 읽지 못했습니다: {e}")))?;
-    update::write_private(&prev, &old, 0o700).map_err(|e| {
-        cleanup(format!(
-            "이전 실행 파일을 {}에 남기지 못했습니다: {e}",
-            disp(env, &prev)
-        ))
-    })?;
-    ui.say(&format!("  이전 실행 파일: {}", disp(env, &prev)));
+    if keep_prev {
+        save_prev(ui, env, l).map_err(cleanup)?;
+    }
     fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))
         .and_then(|_| fs::rename(&tmp, &l.bin))
         .map_err(|e| cleanup(format!("바꾸지 못했습니다: {e}")))?;
@@ -426,14 +556,11 @@ fn replace(
 /// 새 실행 파일로 `.desktop`·아이콘·설치 기록만 갱신 (`--install --refresh`). 그 버전이 모르는 옵션이면
 /// (예: 이 기능 전 버전으로 되돌림) 이 실행 파일에 든 것으로 쓴다.
 fn refresh(ui: &mut Ui, env: EnvFn, l: &Layout) {
-    let out = Command::new(&l.bin)
-        .args(["--install", "--refresh"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-    match out {
-        Ok(o) if o.status.success() => {
-            for line in String::from_utf8_lossy(&o.stdout).lines().skip(1) {
+    let mut cmd = Command::new(&l.bin);
+    cmd.args(["--install", "--refresh"]);
+    match update::run_capture(&mut cmd, "새 실행 파일", RUN_TIMEOUT, 1 << 20) {
+        Ok(c) if c.status.success() => {
+            for line in String::from_utf8_lossy(&c.out).lines().skip(1) {
                 ui.say(&format!("  {}", line.trim_start()));
             }
         }
@@ -446,24 +573,76 @@ fn refresh(ui: &mut Ui, env: EnvFn, l: &Layout) {
     }
 }
 
-fn update_cargo(ui: &mut Ui, env: EnvFn, l: &Layout, r: &Release) -> Result<(), String> {
+/// D42 ⑧ (리뷰 L6): 바꾼 뒤 설치 기록의 방식은 그대로 둔다. 새 실행 파일의 `--install --refresh`가 자기 빌드 표시로
+/// 방식을 바꿨거나(릴리스 빌드에 표시가 빠진 경우 등) 기록을 쓰지 않았으면 여기서 다시 쓴다.
+fn keep_method(ui: &mut Ui, env: EnvFn, l: &Layout, method: Method, v: &Version) {
+    let Some(p) = update::record_path(env) else {
+        return;
+    };
+    let rec = update::read_record(env).unwrap_or_default();
+    let ver = v.to_string();
+    if rec.method == Some(method) && rec.version.as_deref() == Some(ver.as_str()) {
+        return;
+    }
+    let text = update::record_contents(method, &ver, &l.bin);
+    match update::write_private(&p, text.as_bytes(), 0o644) {
+        Ok(()) => ui.say(&format!(
+            "  설치 기록: {} (방식 {} 그대로, 버전 {ver})",
+            disp(env, &p),
+            method.as_str()
+        )),
+        Err(e) => ui.say(&format!(
+            "  참고: 설치 기록을 고치지 못했습니다 ({}): {e}",
+            disp(env, &p)
+        )),
+    }
+}
+
+fn update_cargo(ui: &mut Ui, env: EnvFn, l: &Layout, r: &Release) -> Result<(), Fail> {
     let Some(cargo) = find_cargo(env) else {
-        return Err(format!(
+        return Err(Fail::Kept(format!(
             "cargo를 찾을 수 없습니다. Rust를 설치하거나(https://rustup.rs) 미리 빌드한 실행 파일로 바꾸세요: \
              {} 에서 {}을 받아 chmod +x 뒤 ./{} --install",
             "https://github.com/kost0806/popup-editor/releases/latest",
             update::ASSET,
             update::ASSET
-        ));
+        )));
     };
     if l.bin.exists() && !install::is_lmp_binary(&l.bin) {
-        return Err(format!(
+        return Err(Fail::Kept(format!(
             "{}에 Let Me Prompt가 아닌 다른 프로그램이 있어(LAMMPS의 lmp일 수 있음) 건드리지 않습니다",
             disp(env, &l.bin)
-        ));
+        )));
     }
+    let (root, why) = cargo_root(env, l).ok_or("HOME 없음".to_string())?;
+    let built = root.join("bin/lmp");
+    // 설치 자리가 링크면 cargo가 설치한 그 lmp를 가리킬 때만 (cargo가 대상을 바꾼다). 다른 링크는 건드리지 않는다 (D42 ⑥).
+    if let Some(e) = foreign_link(env, l)
+        && cargo_root_of(&l.bin).as_deref() != Some(root.as_path())
+    {
+        return Err(Fail::Kept(e));
+    }
+    ui.say(&format!("  cargo 설치 폴더: {} ({why})", disp(env, &root)));
+    // D42 ⑦: cargo가 덮어쓰기 전에 지금 실행 파일을 lmp.prev로 (설치 자리가 cargo의 파일이어도 되돌릴 수 있게).
+    let saved = l.bin.is_file();
+    // cargo가 실패하면(실행 파일을 바꾸지 않음) lmp.prev를 원래대로 돌려 그 전 버전으로 되돌릴 수 있게 한다.
+    let prev_before = update::prev_path(env)
+        .filter(|_| saved)
+        .map(|p| (fs::read(&p).ok(), p));
+    let restore_prev = || {
+        if let Some((old, p)) = &prev_before {
+            let _ = match old {
+                Some(b) => update::write_private(p, b, 0o700),
+                None => fs::remove_file(p),
+            };
+        }
+    };
+    if saved {
+        save_prev(ui, env, l)?;
+    }
+    let root_s = root.to_string_lossy().into_owned();
     ui.say(&format!(
-        "  실행: cargo install --git {} --tag {} --locked --force",
+        "  실행: cargo install --git {} --tag {} --locked --force --root {root_s}",
         update::GIT_URL,
         r.tag
     ));
@@ -476,22 +655,52 @@ fn update_cargo(ui: &mut Ui, env: EnvFn, l: &Layout, r: &Release) -> Result<(), 
             &r.tag,
             "--locked",
             "--force",
+            "--root",
+            &root_s,
         ])
         .stdin(Stdio::null())
         .status()
-        .map_err(|e| format!("cargo를 실행하지 못했습니다: {e}"))?;
+        .map_err(|e| {
+            restore_prev();
+            format!("cargo를 실행하지 못했습니다: {e}")
+        })?;
     if !st.success() {
-        return Err(format!("cargo install이 실패했습니다 ({st})"));
+        // cargo는 빌드에 성공한 뒤에만 실행 파일을 바꾼다.
+        restore_prev();
+        return Err(Fail::Kept(format!("cargo install이 실패했습니다 ({st})")));
     }
-    let built = cargo_bin_dir(env)
-        .map(|d| d.join("lmp"))
-        .filter(|p| p.is_file())
-        .ok_or("cargo install이 만든 실행 파일을 찾지 못했습니다")?;
-    let v = run_version(&built)?;
+    // 여기부터는 cargo가 이미 실행 파일을 바꿨다: "지금 버전 그대로"라고 하지 않는다.
+    let prev_note = if saved {
+        format!(
+            " 바꾸기 전 실행 파일은 {}에 있습니다 (lmp update --rollback).",
+            update::prev_path(env)
+                .map(|p| disp(env, &p))
+                .unwrap_or_default()
+        )
+    } else {
+        String::new()
+    };
+    let changed = format!(
+        "cargo install은 끝났습니다: {}가 이미 바뀌었을 수 있습니다.{prev_note}",
+        disp(env, &built)
+    );
+    if !built.is_file() {
+        return Err(Fail::Partial(
+            format!(
+                "cargo install이 만든 실행 파일을 찾지 못했습니다 ({})",
+                disp(env, &built)
+            ),
+            changed,
+        ));
+    }
+    let v = run_version(&built).map_err(|e| Fail::Partial(e, changed.clone()))?;
     if v != r.version {
-        return Err(format!(
-            "cargo가 만든 실행 파일의 버전이 {v}입니다 (릴리스 {})",
-            r.version
+        return Err(Fail::Partial(
+            format!(
+                "cargo가 만든 실행 파일의 버전이 {v}입니다 (릴리스 {})",
+                r.version
+            ),
+            changed,
         ));
     }
     ui.say(&format!("  새 실행 파일: {} (lmp {v})", disp(env, &built)));
@@ -506,14 +715,26 @@ fn update_cargo(ui: &mut Ui, env: EnvFn, l: &Layout, r: &Release) -> Result<(), 
         refresh(ui, env, l);
         return Ok(());
     }
-    let bytes = fs::read(&built).map_err(|e| e.to_string())?;
-    replace(ui, env, l, &bytes, &r.version)
+    let bytes = fs::read(&built).map_err(|e| Fail::Partial(e.to_string(), changed.clone()))?;
+    replace(ui, env, l, &bytes, &r.version, false).map_err(|e| {
+        Fail::Partial(
+            e,
+            format!(
+                "{}는 새 버전 {v}로 바뀌었고 {}는 그대로입니다. 다시 lmp update를 실행하세요.{prev_note}",
+                disp(env, &built),
+                disp(env, &l.bin)
+            ),
+        )
+    })
 }
 
 fn rollback(ui: &mut Ui, env: EnvFn, l: &Layout) -> i32 {
     ui.say("Let Me Prompt 되돌리기");
+    clean_leftovers(ui, env, l);
+    let (method, _) = method(env, l);
     match rollback_inner(ui, env, l) {
         Ok(Some((from, to))) => {
+            keep_method(ui, env, l, method, &to);
             ui.say("");
             ui.say(&format!(
                 "{from} → {to}로 되돌렸습니다. 다시 바꾸려면: lmp update"
@@ -557,7 +778,7 @@ fn rollback_inner(
     }
     let bytes = fs::read(&prev).map_err(|e| e.to_string())?;
     // replace가 지금 파일을 lmp.prev로 남기므로 한 번 더 되돌리면 다시 새 버전이 된다.
-    replace(ui, env, l, &bytes, &to)?;
+    replace(ui, env, l, &bytes, &to, true)?;
     Ok(Some((from, to)))
 }
 
@@ -581,6 +802,68 @@ mod tests {
         assert!(parse_opts(&a(&["update", "--bogus"])).is_err());
         assert!(parse_opts(&a(&["update", "update"])).is_err());
         assert!(parse_opts(&a(&["update", "f.md"])).is_err());
+        let o = parse_opts(&a(&["update", "--skip-attestation", "--yes"])).unwrap();
+        assert!(o.skip_attestation && o.yes && !o.check);
+        assert!(
+            parse_opts(&a(&["update", "--check", "--skip-attestation"]))
+                .unwrap()
+                .skip_attestation
+        );
+        assert!(parse_opts(&a(&["update", "--rollback", "--skip-attestation"])).is_err());
+    }
+
+    #[test]
+    fn cargo_root_detect() {
+        use std::os::unix::fs::symlink;
+        let d = std::env::temp_dir().join(format!("lmp-upd-cargo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("root/bin")).unwrap();
+        fs::write(d.join("root/bin/lmp"), b"x").unwrap();
+        // .crates.toml에 lmp가 없으면 cargo 설치 폴더로 보지 않는다.
+        assert_eq!(cargo_root_of(&d.join("root/bin/lmp")), None);
+        fs::write(
+            d.join("root/.crates.toml"),
+            "[v1]\n\"other 1.0.0 (registry+x)\" = [\"other\"]\n",
+        )
+        .unwrap();
+        assert_eq!(cargo_root_of(&d.join("root/bin/lmp")), None);
+        fs::write(
+            d.join("root/.crates.toml"),
+            "[v1]\n\"lmp 0.1.0 (git+https://github.com/kost0806/popup-editor?tag=v0.1.0#ab)\" = [\"lmp\"]\n",
+        )
+        .unwrap();
+        let root = fs::canonicalize(d.join("root")).unwrap();
+        assert_eq!(cargo_root_of(&d.join("root/bin/lmp")), Some(root.clone()));
+        // 링크면 가리키는 파일로 본다.
+        fs::create_dir_all(d.join("home/.local/bin")).unwrap();
+        symlink(d.join("root/bin/lmp"), d.join("home/.local/bin/lmp")).unwrap();
+        assert_eq!(cargo_root_of(&d.join("home/.local/bin/lmp")), Some(root));
+        // bin 폴더가 아니면 아니다.
+        fs::create_dir_all(d.join("root/other")).unwrap();
+        fs::write(d.join("root/other/lmp"), b"x").unwrap();
+        assert_eq!(cargo_root_of(&d.join("root/other/lmp")), None);
+        assert_eq!(cargo_root_of(&d.join("없음/bin/lmp")), None);
+        // 기본 폴더 + 외부 링크 판별.
+        let home = d.join("home");
+        let env = |k: &str| match k {
+            "HOME" => Some(home.clone().into_os_string()),
+            _ => None,
+        };
+        let l = Layout::from_env(&env).unwrap();
+        assert!(foreign_link(&env, &l).unwrap().contains("링크"));
+        assert_eq!(
+            cargo_root(&env, &l).map(|(r, _)| r),
+            Some(fs::canonicalize(d.join("root")).unwrap())
+        );
+        fs::remove_file(&l.bin).unwrap();
+        fs::write(&l.bin, b"x").unwrap();
+        assert!(foreign_link(&env, &l).is_none());
+        // 설치한 lmp가 cargo 것이 아니면 (그리고 시험 실행 파일도 아님) 기본 폴더.
+        assert_eq!(
+            cargo_root(&env, &l).map(|(r, _)| r),
+            Some(home.join(".cargo"))
+        );
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

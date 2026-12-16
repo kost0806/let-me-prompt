@@ -558,7 +558,7 @@ fn run_install(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
     // 앱 목록 항목과 아이콘 (WIN-8).
     failed |= !write_desktop_icon(ui, env, l);
     // UPD-2: 설치 방식·버전·경로 (lmp update가 읽는다). 못 써도 설치는 된 것이라 알리기만.
-    write_record(ui, env, l);
+    write_record(ui, env, l, false);
 
     // PATH 안내 (VISUAL은 절대 경로라 PATH와 상관없다).
     let bin_dir = l.bin.parent().unwrap_or(Path::new("/"));
@@ -709,13 +709,17 @@ pub(crate) fn write_desktop_icon(ui: &mut Ui, env: EnvFn, l: &Layout) -> bool {
     ok
 }
 
-/// UPD-2: `$XDG_DATA_HOME/lmp/install.toml`에 이 실행 파일의 빌드 방식·버전·설치 경로.
-fn write_record(ui: &mut Ui, env: EnvFn, l: &Layout) {
+/// UPD-2: `$XDG_DATA_HOME/lmp/install.toml`에 설치 방식·버전·설치 경로. 방식은 이 실행 파일의 빌드 방식,
+/// `keep_method`(갱신 모드)면 이미 있는 기록의 방식을 그대로 둔다 (D42 ⑧: 업데이트가 방식을 바꾸지 않음).
+fn write_record(ui: &mut Ui, env: EnvFn, l: &Layout, keep_method: bool) {
     use crate::update;
     let Some(p) = update::record_path(env) else {
         return;
     };
-    let method = update::build_method();
+    let method = keep_method
+        .then(|| update::read_record(env).and_then(|r| r.method))
+        .flatten()
+        .unwrap_or_else(update::build_method);
     let text = update::record_contents(method, env!("CARGO_PKG_VERSION"), &l.bin);
     match update::write_private(&p, text.as_bytes(), 0o644) {
         Ok(()) => ui.say(&format!(
@@ -731,14 +735,14 @@ fn write_record(ui: &mut Ui, env: EnvFn, l: &Layout) {
 }
 
 /// `lmp --install --refresh` (숨은 비대화형 모드, UPD-4): `lmp update`가 교체한 새 실행 파일로 부른다.
-/// `.desktop`·아이콘·설치 기록만 다시 쓴다. 실행 파일 복사·셸 설정·gsettings는 건드리지 않는다.
+/// `.desktop`·아이콘·설치 기록만 다시 쓴다 (기록의 방식은 그대로). 실행 파일 복사·셸 설정·gsettings는 건드리지 않는다.
 fn run_refresh(ui: &mut Ui, env: EnvFn, l: &Layout) -> i32 {
     ui.say(&format!(
         "Let Me Prompt {} 앱 목록 항목·아이콘 갱신",
         env!("CARGO_PKG_VERSION")
     ));
     let ok = write_desktop_icon(ui, env, l);
-    write_record(ui, env, l);
+    write_record(ui, env, l, true);
     if ok { 0 } else { 1 }
 }
 

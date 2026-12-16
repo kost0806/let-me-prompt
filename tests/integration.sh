@@ -850,9 +850,11 @@ t_update_notice() {   # UPD-5: 첫 화면 뒤 백그라운드 확인 → 정보 
   local i; for i in $(seq 40); do grep -q '업데이트 알림' "$T/log" && break; sleep 0.1; done
   grep -q '업데이트 알림: 새 버전 9.9.9가 있어요' "$T/log" || { echo "  알림 없음"; grep 업데이트 "$T/log"; return 1; }
   grep -q '안내 줄 상태: info' "$T/log" || { echo "  정보 상태가 아님"; return 1; }
-  # 첫 프레임 뒤에 확인을 시작한다 (NFR-2).
-  [[ "$(grep -n '첫 프레임' "$T/log" | head -1 | cut -d: -f1)" -lt "$(grep -n '업데이트 확인: 최신' "$T/log" | head -1 | cut -d: -f1)" ]] \
-    || { echo "  첫 프레임보다 먼저 확인"; return 1; }
+  # 첫 프레임 뒤에 확인을 시작한다 (NFR-2): 시작 로그(작업 스레드로 넘기기 직전)가 첫 프레임 로그보다 뒤.
+  local f1 s1
+  f1=$(grep -n '첫 프레임' "$T/log" | head -1 | cut -d: -f1)
+  s1=$(grep -n '업데이트 확인 시작' "$T/log" | head -1 | cut -d: -f1)
+  [[ -n "$f1" && -n "$s1" && "$f1" -lt "$s1" ]] || { echo "  첫 프레임($f1)보다 먼저 확인 시작($s1)"; return 1; }
   [[ "$(fr_requests /latest)" == 1 ]] || { echo "  요청 수 $(fr_requests /latest)"; return 1; }
   [[ "$(stat -c %a "$st")" == 600 ]] || { echo "  상태 파일 권한 $(stat -c %a "$st" 2>&1)"; return 1; }
   grep -q '^last_check = [0-9]' "$st" && grep -qx 'notified_version = "9.9.9"' "$st" || { echo "  상태 파일: $(cat "$st")"; return 1; }
@@ -884,15 +886,85 @@ t_update_notice() {   # UPD-5: 첫 화면 뒤 백그라운드 확인 → 정보 
   ! grep -q '안내 줄 상태: info' <(sed -n '/업데이트 확인 실패/,$p' "$T/log") || { echo "  실패인데 정보 상태"; return 1; }
   key ctrl+Return; wait_exit; expect_rc 0 || return 1
   expect_quiet || return 1
-  # 확인하는 도중에 닫아도 기다리지 않는다.
+  # 확인하는 도중에 닫아도 기다리지 않는다 (D42 ②③): 시도 시각은 받기 전에 남았고, 받던 curl은 lmp와 함께 끝나고,
+  # 임시 파일(TMPDIR)이 남지 않는다.
   sed -i 's/^last_check = .*/last_check = 1/' "$st"
-  local n; n=$(fr_requests /latest)
-  EXTRA_ENV="LMP_UPDATE_CHECK=1 LMP_UPDATE_URL=$FR_URL/latest" start "$T/p.md" || return 1
+  mkdir -p "$T/tmp"
+  local n before; n=$(fr_requests /latest); before=$(date +%s)
+  EXTRA_ENV="LMP_UPDATE_CHECK=1 LMP_UPDATE_URL=$FR_URL/latest TMPDIR=$T/tmp" start "$T/p.md" || return 1
   for i in $(seq 40); do [[ "$(fr_requests /latest)" -gt "$n" ]] && break; sleep 0.05; done
   [[ "$(fr_requests /latest)" -gt "$n" ]] || { echo "  확인 요청이 오지 않음"; return 1; }
+  pgrep -f -- "--url $FR_URL/latest" >/dev/null || { echo "  받는 curl이 없음 (시험 전제)"; return 1; }
   t0=$(date +%s%N)
   key ctrl+Return; wait_exit 2; expect_rc 0 || return 1
   (( ($(date +%s%N) - t0) / 1000000 < 1500 )) || { echo "  닫기가 확인을 기다림"; return 1; }
+  expect_quiet || return 1
+  for i in $(seq 20); do running_curl "$FR_URL/latest" || break; sleep 0.05; done
+  ! running_curl "$FR_URL/latest" || { echo "  lmp가 끝났는데 curl이 남음: $(pgrep -af -- "--url $FR_URL/latest")"; return 1; }
+  local lc; lc=$(sed -n 's/^last_check = //p' "$st")
+  [[ -n "$lc" ]] && (( lc >= before )) || { echo "  확인 도중 닫았는데 시도 시각이 남지 않음: $(cat "$st")"; return 1; }
+  [[ -z "$(ls -A "$T/tmp")" ]] || { echo "  임시 파일이 남음: $(ls -A "$T/tmp")"; return 1; }
+}
+
+# running_curl <주소>: 그 주소를 받는 curl이 (좀비가 아니게) 돌고 있나.
+running_curl() {
+  local p s
+  for p in $(pgrep -f -- "--url $1"); do
+    s=$(ps -o stat= -p "$p" 2>/dev/null)
+    [[ -n "$s" && "$s" != Z* ]] && return 0
+  done
+  return 1
+}
+
+t_update_no_notice() {   # UPD-5: 최신 버전이 지금 버전과 같거나 낮으면 알리지 않는다 (확인은 하고 기록은 남김)
+  new_case update_no_notice
+  fr_start "$T/srv" || return 1
+  local cur; cur="$("$BIN" --version | sed 's/^lmp //')"
+  local st="$T/home/.local/state/lmp/update-check.toml" v i
+  printf 'x' >"$T/p.md"
+  for v in "$cur" 0.0.1; do
+    fr_asset "$T/new" "$v"; fr_release "$v" "$T/new"
+    [[ -f "$st" ]] && sed -i 's/^last_check = .*/last_check = 1/' "$st"
+    EXTRA_ENV="LMP_UPDATE_CHECK=1 LMP_UPDATE_URL=$FR_URL/latest" start "$T/p.md" || return 1
+    for i in $(seq 40); do grep -q "업데이트 확인: 최신 $v " "$T/log" && break; sleep 0.1; done
+    grep -q "업데이트 확인: 최신 $v (지금 $cur" "$T/log" || { echo "  확인 로그 없음 ($v)"; grep 업데이트 "$T/log"; return 1; }
+    sleep 0.3
+    ! grep -q '업데이트 알림' "$T/log" || { echo "  최신($v)이 지금($cur) 이하인데 알림"; return 1; }
+    ! grep -q '안내 줄 상태: info' "$T/log" || { echo "  정보 상태 ($v)"; return 1; }
+    grep -qx "latest = \"$v\"" "$st" || { echo "  상태 파일: $(cat "$st")"; return 1; }
+    ! grep -q '^notified_version' "$st" || { echo "  알렸다고 기록함: $(cat "$st")"; return 1; }
+    key ctrl+Return; wait_exit; expect_rc 0 || return 1
+    expect_quiet || return 1
+  done
+  [[ "$(fr_requests /latest)" == 2 ]] || { echo "  요청 수 $(fr_requests /latest)"; return 1; }
+}
+
+t_update_state_corrupt() {   # UPD-5·6: 상태 파일이 깨졌거나 읽을 수 없어도 편집 창은 그대로, 확인은 처음처럼
+  new_case update_state_corrupt
+  fr_start "$T/srv" || return 1
+  fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
+  local dir="$T/home/.local/state/lmp" st i
+  st="$dir/update-check.toml"
+  mkdir -p "$dir"
+  printf 'last_check = "어제"\n\377\376 [[[ = \nnotified_at = -\n' >"$st"
+  printf 'x' >"$T/p.md"
+  EXTRA_ENV="LMP_UPDATE_CHECK=1 LMP_UPDATE_URL=$FR_URL/latest" start "$T/p.md" || return 1
+  for i in $(seq 40); do grep -q '업데이트 알림' "$T/log" && break; sleep 0.1; done
+  grep -q '업데이트 알림: 새 버전 9.9.9가 있어요' "$T/log" || { echo "  깨진 상태 파일에서 알림 없음"; grep 업데이트 "$T/log"; return 1; }
+  [[ "$(fr_requests /latest)" == 1 ]] || { echo "  요청 수 $(fr_requests /latest)"; return 1; }
+  grep -q '^last_check = [0-9]\+$' "$st" && grep -qx 'notified_version = "9.9.9"' "$st" || { echo "  상태 파일을 다시 쓰지 않음: $(cat -v "$st")"; return 1; }
+  [[ "$(stat -c %a "$st")" == 600 ]] || { echo "  상태 파일 권한 $(stat -c %a "$st")"; return 1; }
+  xdotool windowfocus --sync "$WID"; typ 'y'; key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'xy' || return 1
+  expect_quiet || return 1
+  # 상태 파일 자리가 폴더라 읽지도 쓰지도 못함: 확인·알림은 되고 로그만 남는다.
+  mv "$st" "$T/state.bak"; mkdir "$st"
+  EXTRA_ENV="LMP_UPDATE_CHECK=1 LMP_UPDATE_URL=$FR_URL/latest" start "$T/p.md" || return 1
+  for i in $(seq 40); do [[ "$(grep -c '업데이트 알림' "$T/log")" -ge 2 ]] && break; sleep 0.1; done
+  [[ "$(grep -c '업데이트 알림' "$T/log")" == 2 ]] || { echo "  읽을 수 없는 상태 파일에서 알림 없음"; grep 업데이트 "$T/log" | tail -3; return 1; }
+  grep -q '업데이트 확인 기록을 쓰지 못함' "$T/log" || { echo "  쓰기 실패 로그 없음"; return 1; }
+  typ 'z'; key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'xyz' || return 1
   expect_quiet
 }
 
@@ -3151,7 +3223,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   file_button_dialog file_shortcut file_drop file_paste_uri file_too_big file_reject file_crlf file_undo
   file_panel_defer file_close_wait file_settings syntax_inserted_file
 
-  update_notice update_check_off)
+  update_notice update_check_off update_no_notice update_state_corrupt)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")

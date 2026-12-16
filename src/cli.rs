@@ -122,8 +122,12 @@ Let Me Prompt (lmp) {ver} — 터미널 에이전트용 마크다운 프롬프�
   --check         확인만 한다
   --rollback      바로 전 실행 파일로 되돌린다 ($XDG_DATA_HOME/lmp/lmp.prev)
   -y, --yes       묻지 않고 바꾼다
+  --skip-attestation  빌드 출처 증명(gh attestation verify)이 실패해도 바꾼다 (sha256은 늘 확인)
   설치 방식(GitHub Releases 실행 파일 또는 cargo 소스 설치)에 맞게 바꾼다. curl 또는 wget이 필요하다.
-  받은 파일은 sha256과 --version 실행으로 확인하고, gh가 있으면 빌드 출처 증명도 확인한다.
+  받은 파일은 sha256과 --version 실행으로 확인하고, gh가 로그인돼 있으면 빌드 출처 증명
+  (이 저장소의 release.yml이 그 태그로 빌드했는지)도 확인한다. 실패하면 바꾸지 않는다.
+  ~/.local/bin/lmp가 다른 도구(stow 등)가 만든 링크면 바꾸지도 되돌리지도 않는다
+  (cargo가 설치한 lmp를 가리키는 링크는 cargo로 바꾼다).
   현재 폴더에 update라는 파일이 있으면 `lmp update`는 그 파일을 편집한다 (lmp --update는 늘 업데이트).
   편집 창은 하루 한 번 새 버전을 확인해 안내 줄에 알린다. 끄기: 설정 창 또는 config.toml [update] check = false
 
@@ -223,6 +227,7 @@ mod tests {
             "update",
             "--check",
             "--rollback",
+            "--skip-attestation",
             "LMP_UPDATE_CHECK",
         ] {
             assert!(h.contains(o), "{o}");
