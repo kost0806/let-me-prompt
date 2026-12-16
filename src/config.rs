@@ -27,6 +27,7 @@
 //! save_and_close = "Ctrl+Enter"
 //! discard_and_close = "Shift+Esc"
 //! open_history = "Ctrl+R"
+//! insert_file = "Ctrl+O"
 //!
 //! [history]
 //! enabled = true
@@ -34,6 +35,11 @@
 //!
 //! [images]
 //! keep_days = 7
+//!
+//! [files]
+//! insert = "content"      # content | path  (FILE-3)
+//! max_bytes = 262144      # 넣을 파일 크기 한도 (FILE-4)
+//! max_lines = 5000
 //! ```
 
 use std::fs::{self, OpenOptions};
@@ -43,6 +49,7 @@ use std::path::{Path, PathBuf};
 
 use toml_edit::{DocumentMut, Item, Table, Value};
 
+use crate::files::InsertMode;
 use crate::shortcut::{Action, Shortcut, Shortcuts};
 use crate::theme::ThemeChoice;
 
@@ -123,6 +130,11 @@ pub struct Config {
     pub history_limit: usize,
     /// 이미지 보관 기간 (일, IMG-7). 이미지 기능은 다음 단계에서 쓴다.
     pub image_keep_days: u32,
+    /// 파일 넣기 방식 (FILE-3).
+    pub file_insert: InsertMode,
+    /// 파일 넣기 크기 한도 (FILE-4).
+    pub file_max_bytes: u64,
+    pub file_max_lines: usize,
 }
 
 impl Default for Config {
@@ -141,6 +153,9 @@ impl Default for Config {
             history_enabled: true,
             history_limit: crate::history::DEFAULT_LIMIT,
             image_keep_days: 7,
+            file_insert: InsertMode::Content,
+            file_max_bytes: crate::files::DEFAULT_MAX_BYTES,
+            file_max_lines: crate::files::DEFAULT_MAX_LINES,
         }
     }
 }
@@ -161,6 +176,9 @@ pub enum Field {
     HistoryEnabled,
     HistoryLimit,
     ImageKeepDays,
+    FileInsert,
+    FileMaxBytes,
+    FileMaxLines,
 }
 
 impl Field {
@@ -179,6 +197,9 @@ impl Field {
             Field::HistoryEnabled => ("history", "enabled"),
             Field::HistoryLimit => ("history", "limit"),
             Field::ImageKeepDays => ("images", "keep_days"),
+            Field::FileInsert => ("files", "insert"),
+            Field::FileMaxBytes => ("files", "max_bytes"),
+            Field::FileMaxLines => ("files", "max_lines"),
         }
     }
 }
@@ -334,6 +355,46 @@ pub fn parse(src: &str) -> Loaded {
             &format!("{KEEP_DAYS_MIN}~{KEEP_DAYS_MAX} 사이 정수"),
             |v| int_in(v, KEEP_DAYS_MIN as i64, KEEP_DAYS_MAX as i64).map(|i| i as u32),
         ),
+        file_insert: r.get(
+            Field::FileInsert,
+            d.file_insert,
+            "content, path 중 하나",
+            |v| v.as_str().and_then(InsertMode::parse),
+        ),
+        file_max_bytes: r.get(
+            Field::FileMaxBytes,
+            d.file_max_bytes,
+            &format!(
+                "{}~{} 사이 정수(바이트)",
+                crate::files::MAX_BYTES_MIN,
+                crate::files::MAX_BYTES_MAX
+            ),
+            |v| {
+                int_in(
+                    v,
+                    crate::files::MAX_BYTES_MIN as i64,
+                    crate::files::MAX_BYTES_MAX as i64,
+                )
+                .map(|i| i as u64)
+            },
+        ),
+        file_max_lines: r.get(
+            Field::FileMaxLines,
+            d.file_max_lines,
+            &format!(
+                "{}~{} 사이 정수",
+                crate::files::MAX_LINES_MIN,
+                crate::files::MAX_LINES_MAX
+            ),
+            |v| {
+                int_in(
+                    v,
+                    crate::files::MAX_LINES_MIN as i64,
+                    crate::files::MAX_LINES_MAX as i64,
+                )
+                .map(|i| i as usize)
+            },
+        ),
     };
     for a in Action::ALL {
         let field = Field::Shortcut(a);
@@ -442,6 +503,9 @@ impl Config {
             Field::HistoryEnabled => Value::from(self.history_enabled),
             Field::HistoryLimit => Value::from(self.history_limit as i64),
             Field::ImageKeepDays => Value::from(self.image_keep_days as i64),
+            Field::FileInsert => Value::from(self.file_insert.as_str()),
+            Field::FileMaxBytes => Value::from(self.file_max_bytes as i64),
+            Field::FileMaxLines => Value::from(self.file_max_lines as i64),
         }
     }
 }
@@ -595,6 +659,10 @@ enabled = false
 limit = 50
 [images]
 keep_days = 30
+[files]
+insert = "path"
+max_bytes = 4096
+max_lines = 100
 "#;
         let l = parse(src);
         assert!(l.warnings.is_empty(), "{:?}", l.warnings);
@@ -609,6 +677,31 @@ keep_days = 30
         assert_eq!(c.shortcuts.discard_close.to_string(), "Ctrl+Shift+Q");
         assert_eq!(c.shortcuts.open_history.to_string(), "Alt+H");
         assert_eq!((c.history_limit, c.image_keep_days), (50, 30));
+        assert_eq!(c.file_insert, InsertMode::Path);
+        assert_eq!((c.file_max_bytes, c.file_max_lines), (4096, 100));
+    }
+
+    #[test]
+    fn file_values_checked() {
+        let l = parse(
+            "[files]\ninsert = \"all\"\nmax_bytes = 10\nmax_lines = \"5\"\n[shortcuts]\ninsert_file = \"Ctrl+R\"\n",
+        );
+        let d = Config::default();
+        assert_eq!(l.config.file_insert, d.file_insert);
+        assert_eq!(l.config.file_max_bytes, d.file_max_bytes);
+        assert_eq!(l.config.file_max_lines, d.file_max_lines);
+        // 파일 넣기 단축키가 기록 열기와 겹치면 단축키 모두 기본값 (D22).
+        assert_eq!(l.config.shortcuts, Shortcuts::default());
+        let keys: Vec<&str> = l.warnings.iter().map(|w| w.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "files.insert",
+                "files.max_bytes",
+                "files.max_lines",
+                "shortcuts"
+            ]
+        );
     }
 
     #[test]
@@ -736,8 +829,12 @@ open_history = "Ctrl+Banana"
             font_size: 20,
             indent: Indent::Spaces4,
             history_limit: 300,
+            file_insert: InsertMode::Path,
+            file_max_bytes: 65536,
+            file_max_lines: 1000,
             ..Config::default()
         };
+        c.shortcuts.insert_file = Shortcut::parse("Alt+O").unwrap();
         c.shortcuts.open_history = Shortcut::parse("Ctrl+H").unwrap();
         let fields = [
             Field::Theme,
@@ -755,6 +852,10 @@ open_history = "Ctrl+Banana"
             Field::HistoryEnabled,
             Field::HistoryLimit,
             Field::ImageKeepDays,
+            Field::Shortcut(Action::InsertFile),
+            Field::FileInsert,
+            Field::FileMaxBytes,
+            Field::FileMaxLines,
         ];
         let mut s = String::new();
         for f in fields {

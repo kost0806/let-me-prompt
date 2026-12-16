@@ -756,6 +756,17 @@ button.lmp-info-btn {{
 .lmp-hintbar.lmp-notice .lmp-kbd {{
   border-color: {info_btn_border};
 }}
+button.lmp-flash-btn {{
+  font-size: 11px;
+  font-weight: 500;
+  min-height: 0;
+  padding: 1px 8px;
+  border-radius: 4px;
+  border: 1px solid {warn_kbd_border};
+  background: {kbd_bg};
+  box-shadow: none;
+  color: {warn_fg};
+}}
 tooltip {{
   font-size: 12px;
 }}

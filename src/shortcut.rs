@@ -16,22 +16,30 @@ pub struct Shortcut {
     pub key: String,
 }
 
-/// 단축키를 거는 동작 (설정 창 편집 페이지의 세 줄).
+/// 단축키를 거는 동작 (설정 창 편집 페이지의 단축키 줄).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     SaveClose,
     DiscardClose,
     OpenHistory,
+    /// 파일 넣기 (FILE-1).
+    InsertFile,
 }
 
 impl Action {
-    pub const ALL: [Action; 3] = [Action::SaveClose, Action::DiscardClose, Action::OpenHistory];
+    pub const ALL: [Action; 4] = [
+        Action::SaveClose,
+        Action::DiscardClose,
+        Action::OpenHistory,
+        Action::InsertFile,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Action::SaveClose => "저장하고 닫기",
             Action::DiscardClose => "버리고 닫기",
             Action::OpenHistory => "기록 열기",
+            Action::InsertFile => "파일 넣기",
         }
     }
 
@@ -41,6 +49,7 @@ impl Action {
             Action::SaveClose => "save_and_close",
             Action::DiscardClose => "discard_and_close",
             Action::OpenHistory => "open_history",
+            Action::InsertFile => "insert_file",
         }
     }
 
@@ -49,6 +58,7 @@ impl Action {
             Action::SaveClose => "Ctrl+Enter",
             Action::DiscardClose => "Shift+Esc",
             Action::OpenHistory => "Ctrl+R",
+            Action::InsertFile => "Ctrl+O",
         };
         Shortcut::parse(s).expect("기본 단축키")
     }
@@ -312,12 +322,13 @@ impl fmt::Display for Shortcut {
     }
 }
 
-/// 세 동작의 단축키.
+/// 동작마다의 단축키.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shortcuts {
     pub save_close: Shortcut,
     pub discard_close: Shortcut,
     pub open_history: Shortcut,
+    pub insert_file: Shortcut,
 }
 
 impl Default for Shortcuts {
@@ -326,6 +337,7 @@ impl Default for Shortcuts {
             save_close: Action::SaveClose.default_shortcut(),
             discard_close: Action::DiscardClose.default_shortcut(),
             open_history: Action::OpenHistory.default_shortcut(),
+            insert_file: Action::InsertFile.default_shortcut(),
         }
     }
 }
@@ -336,6 +348,7 @@ impl Shortcuts {
             Action::SaveClose => &self.save_close,
             Action::DiscardClose => &self.discard_close,
             Action::OpenHistory => &self.open_history,
+            Action::InsertFile => &self.insert_file,
         }
     }
 
@@ -344,6 +357,7 @@ impl Shortcuts {
             Action::SaveClose => self.save_close = s,
             Action::DiscardClose => self.discard_close = s,
             Action::OpenHistory => self.open_history = s,
+            Action::InsertFile => self.insert_file = s,
         }
     }
 
@@ -370,9 +384,22 @@ impl Shortcuts {
 
     /// 서로 겹치는 동작이 있는가 (설정 파일 검사용).
     pub fn has_duplicates(&self) -> bool {
-        self.save_close == self.discard_close
-            || self.save_close == self.open_history
-            || self.discard_close == self.open_history
+        Action::ALL.iter().enumerate().any(|(i, a)| {
+            Action::ALL[i + 1..]
+                .iter()
+                .any(|b| self.get(*a) == self.get(*b))
+        })
+    }
+
+    /// 파일 넣기 단축키에 `Shift`를 더 눌렀는가 (FILE-3: 반대 방식으로 넣기).
+    /// 파일 넣기 단축키에 이미 `Shift`가 있거나, 그 조합이 다른 동작의 단축키면 아니다.
+    pub fn is_insert_file_shifted(&self, pressed: &Shortcut) -> bool {
+        if !pressed.shift || self.insert_file.shift || self.action_for(pressed).is_some() {
+            return false;
+        }
+        let mut p = pressed.clone();
+        p.shift = false;
+        p == self.insert_file
     }
 }
 
@@ -480,8 +507,21 @@ mod tests {
         assert_eq!(s.action_for(&sc("Ctrl+Enter")), Some(Action::SaveClose));
         assert_eq!(s.action_for(&sc("Shift+Esc")), Some(Action::DiscardClose));
         assert_eq!(s.action_for(&sc("Ctrl+R")), Some(Action::OpenHistory));
+        assert_eq!(s.action_for(&sc("Ctrl+O")), Some(Action::InsertFile));
         assert_eq!(s.action_for(&sc("Ctrl+S")), None);
         assert!(!s.has_duplicates());
+        // 파일 넣기 + Shift = 반대 방식 (FILE-3).
+        assert!(s.is_insert_file_shifted(&sc("Ctrl+Shift+O")));
+        assert!(!s.is_insert_file_shifted(&sc("Ctrl+O")));
+        let mut t = s.clone();
+        t.discard_close = sc("Ctrl+Shift+O");
+        assert!(!t.is_insert_file_shifted(&sc("Ctrl+Shift+O")));
+        // 겹침 검사에 파일 넣기도 들어간다 (D22).
+        let mut d = s.clone();
+        d.insert_file = sc("Ctrl+R");
+        assert!(d.has_duplicates());
+        let e = s.check(Action::InsertFile, &sc("Ctrl+R")).unwrap_err();
+        assert!(e.contains("기록 열기"), "{e}");
     }
 
     #[test]

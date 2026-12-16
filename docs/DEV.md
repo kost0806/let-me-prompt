@@ -31,8 +31,9 @@ M1 MVP 중 1a(창·종료·저장·기록)와 1b(라이브 프리뷰, 이미지 
   기록 검색 조합 중 Enter, 이미지 링크 추출 하나로, 패널이 열린 동안 Ctrl+V, 이미지 시안 색, CI 글꼴에서 표 클릭 밀림. 각 절에 "F2"로 적었다.
 - 최종 리뷰 수정 G2 (D33·D36): 닫을 때 진행 중인 이미지 저장 기다리기, 기록 패널·문서 통째 바꾸기와 이미지 작업(세대 번호),
   정리가 복구 초안 이미지 보호, 안내 줄 우선순위(잠깐 알림 > 오류), 조합 확정 판정을 입력기 확정 횟수로, 클립보드 파일 FIFO·비ASCII 이름. 5·12·15절.
+- M4-B 파일 내용 불러오기: FILE-1~5 (파일 넣기 버튼·`Ctrl+O`·끌어다 놓기·붙여넣기, 경로 줄 + 코드 블록, `@/경로`, 크기 한도, 되돌리기). 16절.
 
-아직 없는 것: TBL-4(표 정렬 명령, P2), 코드 문법 강조(MD-11), IMG-8(P2),
+아직 없는 것: TBL-4(표 정렬 명령, P2), 코드 문법 강조(MD-11, `src/lang.rs`는 파일 넣기용 최소 표만), IMG-8(P2),
 강조색 따라가기(CFG-5), 초성 검색(HIST-9 일부, P2).
 
 ## 빌드
@@ -82,12 +83,12 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (207개, 성능 참고 1개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (217개, 성능 참고 1개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (112개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (123개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-B 파일 넣기 11개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -130,7 +131,8 @@ cargo test --release -- --ignored --nocapture bench   # 분석 모듈만 (순수
   굵게+취소선 테스트는 `import -window`로 찍어 첫 줄 가운데 띠의 가장 긴 가로 어두운 선 길이를 비교한다 (python3 + PIL 필요).
 - **4a단계 테스트 좌표** (`tests/integration.sh`의 `HIST_BTN` 등, 창 기준): 기록 버튼 (504, 21), [☆ 고정] (286, 255),
   [전체 바꾸기] (419, 255), [커서 위치에 넣기] (517, 255), 기록 꺼짐 빈 상태의 [설정 열기] (315, 214), ✕ (576, 21).
-  상단 바 버튼은 `BAR_Y`·`*_BTN_X` 상수(F2에서 바를 34px로 맞추며 다시 잼: 이미지 468, 기록 504, 설정 540, ✕ 576, y 21).
+  상단 바 버튼은 `BAR_Y`·`*_BTN_X` 상수(F2에서 바를 34px로 맞추며 다시 잼: 이미지 468, 기록 504, 설정 540, ✕ 576, y 21.
+  M4-B의 파일 넣기 버튼은 이미지 버튼 **왼쪽**에 넣어 `FILE_BTN_X` 432, 나머지 좌표는 그대로).
   아래쪽에 붙은 것(안내 줄, 기록 미리 보기 버튼)은 바 높이와 상관없다.
   기록 항목은 `seed_entry`로 직접 만든다 (6절 형식). 패널 상태는 로그 "기록 패널 열기: N개", "기록 고름: id \"제목\"",
   "기록 검색 \"검색어\": 맞음/전체개", "기록 패널 닫기", "기록 넣기 AtCursor|ReplaceAll"로 확인한다.
@@ -157,6 +159,8 @@ src/
   markdown.rs    pulldown-cmark 분석: 이미지 경로, 펜스 코드 판별, 줄 수, 파일 모드(INT-11)
   preview.rs     라이브 프리뷰 분석: 원문 → 줄별 스타일 구간 목록 (MD-*, MD-R2·R4)
   images.rs      이미지 순수 로직: 파일 이름·링크·넣을 글·경로 풀기·저장·정리 (IMG-1~7, 15절)
+  files.rs       파일 넣기 순수 로직: 읽기·제한·UTF-8 판정, 경로 줄·펜스·`@/경로`, 줄 끝, 조각 잇기 (FILE-1~5, 16절)
+  lang.rs        코드 블록 언어 표 (확장자·펜스 이름. 지금은 파일 넣기용 최소판, SYN-* 때 바뀜)
   table.rs       표 모델(셀 글자·원문 위치·정렬), 열 너비 맞추기, 격자 기하·클릭 판정, 원문 칸 맞춤 계산 (TBL-1~3)
   single.rs      설정 창 하나만: 잠금 파일 + unix 소켓 (SET-1)
   editing.rs     리스트 이어쓰기·내어쓰기 규칙 (EDIT-6/7)
@@ -179,7 +183,7 @@ src/
   ui/textview.rs   GtkTextView 하위 클래스 (snapshot_layer로 장식을 그림)
   ui/appearance.rs CSS 적용, 포털 color-scheme 조회·구독
   ui/icons.rs      시안 SVG를 cairo로 옮긴 아이콘
-  ui/image_input.rs  이미지 붙여넣기·끌어다 놓기·파일 선택 (IMG-1·3·4·6)
+  ui/image_input.rs  첨부 넣기: 이미지·파일 붙여넣기·끌어다 놓기·파일 선택 (IMG-1·3·4·6, FILE-1~5)
   ui/image_thumbs.rs 썸네일 상태·디코딩 대기열·ImageBlock (IMG-5)
   ui/image_decode.rs 이미지 디코딩 (작업 스레드)
 examples/fake_portal.rs  테스트용 가짜 xdg-desktop-portal (제품 코드 아님)
@@ -303,12 +307,13 @@ data/lmp.desktop, data/lmp.svg   WIN-8
   기다림 타이머(10ms 간격)가 다음 차례에 기다림을 끝내고 **신호 종료**로 처리한다 (저장 실패면 창을 남기지 않고 코드 2). 통합 테스트 `preedit_signal_during_wait`.
 - **진행 중인 이미지 저장 (D33, G2)**: `request_close`는 `ImageInput::pending()`(요청 ~ 링크 넣기 전, 클립보드 읽기 포함)이 0이 될 때까지
   최대 2초(`IMAGE_SAVE_WAIT`) 기다린다 (조합 확정 대기와 같은 10ms 타이머, `busy`). 그사이 끝나면 링크를 넣고 닫는다.
-  2초를 넘으면 저장 닫기(`Ctrl+Enter`·창 닫기·✕·[다시 시도])는 **닫지 않고** 잠깐 알림 "이미지를 저장하는 중이에요. 잠시 뒤 다시 닫아 주세요."
-  (`IMAGE_SAVING_NOTICE`), 신호 종료는 그대로 저장하고 로그 "신호 종료: 이미지 N개 저장이 2초 안에 끝나지 않아 그 링크 없이 저장".
+  2초를 넘으면 저장 닫기(`Ctrl+Enter`·창 닫기·✕·[다시 시도])는 **닫지 않고** 잠깐 알림 "이미지·파일을 넣는 중이에요. 잠시 뒤 다시 닫아 주세요."
+  (`IMAGE_SAVING_NOTICE`, 파일 넣기도 같은 장치라 M4-B에서 문구를 넓힘), 신호 종료는 그대로 저장하고 로그 "신호 종료: 이미지 N개 저장이 2초 안에 끝나지 않아 그 링크 없이 저장".
   버리고 닫기는 기다리지 않는다 (기다리는 중에 눌러도 바로 끝냄. 만들던 파일은 링크가 없으므로 IMG-7 정리 규칙에 맡긴다).
   기록 패널이 열린 채 닫으면 패널 때문에 쌓아 둔 링크(`ImageInput::flush`)를 넣고 저장한다. 패닉 비상 저장은 기다리지 않는다.
   통합 테스트 `image_close_wait`(약 10MB 1920×1080 그림을 붙이고 바로 `Ctrl+Enter`/SIGTERM → 링크·파일·기록 메타데이터, `Shift+Esc`는 원본 그대로).
-  2초를 넘는 경우(머무름)는 통합 테스트로 만들지 못했다 (느린 저장을 흉내 낼 장치가 없음).
+  2초를 넘는 경우(머무름)는 M4-B에서 시험용 장치 `LMP_TEST_ATTACH_DELAY_MS`(작업 스레드를 그만큼 늦춤, 없으면 아무 일 없음)로
+  `file_close_wait`가 확인한다.
 - 패닉(NFR-8): 패닉 훅이 버퍼 문자열로 `Session::close(Panic)`을 시도하고(원본 저장 + 기록), 끝나면 훅 안에서 바로
   `process::exit`한다. 패닉은 대개 GTK 콜백(C 경계) 안에서 나서 풀려 나가지 못하고 abort(134)되기 때문이다.
   종료 코드는 신호 종료와 같은 규칙(INT-3 ②): 원본 저장 성공 0, 실패 2(내용은 기록에), 파일을 못 읽은 상태 1.
@@ -654,15 +659,20 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   save_and_close = "Ctrl+Enter"
   discard_and_close = "Shift+Esc"
   open_history = "Ctrl+R"
+  insert_file = "Ctrl+O"    # FILE-1
   [history]
   enabled = true            # 꺼도 저장 실패·신호 종료는 남긴다 (D11)
   limit = 200               # 10~10000
   [images]
   keep_days = 7             # 1~365. 이미지 정리 (IMG-7, 15절)
+  [files]
+  insert = "content"        # content | path (FILE-3, 16절)
+  max_bytes = 262144        # 1024~16777216
+  max_lines = 5000          # 10~1000000
   ```
 
 - 읽기는 `config::load` (실측 약 0.1ms, `toml_edit` 파서). 잘못된 값은 그 키만 기본값으로 두고 `Warning`을 모은다. 문법 오류면 전부 기본값 +
-  "N번째 줄 문법 오류". 단축키 세 개 중 겹치는 것이 있으면 셋 다 기본값. 편집 창은 이것을 **안내 줄 경고 상태**로 보여 준다 (요구사항에 방법이 없어 정함).
+  "N번째 줄 문법 오류". 단축키(저장 닫기·버리고 닫기·기록 열기·파일 넣기) 중 겹치는 것이 있으면 모두 기본값 (D22). 편집 창은 이것을 **안내 줄 경고 상태**로 보여 준다 (요구사항에 방법이 없어 정함).
 - 쓰기는 `config::write_field` 하나뿐이다: 매번 파일을 **다시 읽어** `toml_edit::DocumentMut`에서 그 키만 바꾼다 (값 뒤 주석·키 순서·다른 주석 보존).
   임시 파일 + `rename`으로 원자적으로 쓰고, 심볼릭 링크면 링크 대상에 쓰고, 권한 비트를 유지한다. 문법 오류인 파일은 덮어쓰지 않는다 (설정 창에 오류 표시).
 - 단축키 규칙은 `shortcut.rs`: 표기 `Ctrl+Alt+Shift+Super+키`. `Shortcuts::check`가 다른 동작과 겹침, `reserved_reason`이 Esc 단독(한글 입력기),
@@ -710,6 +720,7 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   예전에는 오류가 맨 위라 저장 실패가 한 번 뜨면 그 뒤 모든 알림이 가려졌다 (G2, L4). 저장 실패 오류는 패널보다 위(패널 위에서도 [다시 시도]가 보이게).
   오류는 닫기 저장(다시 시도 포함)이 성공하면 `HintBar::clear_error`로 내린다 (D36).
   기록 패널이 열린 동안은 잠깐 알림의 `Ctrl+Z 되돌리기` 칩을 숨긴다 (그때 `Ctrl+Z`는 검색 칸으로 간다).
+  잠깐 알림에 동작 버튼을 하나 둘 수 있다 (`HintBar::flash_with_action` + `flash_action` 버튼, M4-B "너무 커요 · [경로만 넣기]", 경고 색 `lmp-flash-btn`).
   경고는 쌓이고 먼저 온 것을 보인다. `remove_warning`으로 내릴 수 있다 (복구 안내, 6a절).
 - 첫 프레임의 `after-paint` 뒤 낮은 우선순위 idle에서 `run_checks` (실측 1ms 미만, 첫 프레임을 늦추지 않는다):
   1. 한글 글꼴: 본문 글꼴 fontset에서 '가'를 가진 글꼴이 있는지 (`ui/checks.rs`). 없으면 경고.
@@ -954,10 +965,122 @@ examples/drag_source.rs  테스트용: 파일을 끌어 오는 창 (파일 관�
 #### 기록 패널(4a)과 합친 부분
 
 - 상단 바 순서는 그대로 이미지 · 기록 · 설정 · ✕ (`TopbarButtons { history, image }`). 좌표도 그대로다.
+  (M4-B에서 그 왼쪽에 파일 넣기 버튼이 더해졌다: 파일 · 이미지 · 기록 · 설정 · ✕.)
 - `Preview::attach_with`의 `ViewOpts`에 `doc_dir`(이미지 상대 경로 기준)를 더했다. 편집 창은 파일 폴더, 기록 미리 보기는 `None`.
 - 안내 줄 우선순위는 12절 (잠깐 알림이 오류·기록 패널 안내보다 위, D36).
 - GTK에 줄 안 바이트 위치를 넘기는 새 코드는 이미지 쪽에 없다: 링크 넣기는 텍스트 마크와 글자 오프셋(`iter_at_offset`, 범위를 넘으면 끝으로 잘림),
   놓은 자리는 `iter_at_location`, 안내·썸네일 자리는 줄 시작 iter만 쓴다.
+
+### 16. 파일 넣기 (M4-B: FILE-1~5)
+
+#### 파일과 모듈
+
+```
+src/files.rs            순수: InsertMode·Limits, read_text/read_open(일반 파일만·UTF-8·한도), fence_for, code_span, at_ref,
+                        normalize_eol, content_block(경로 줄 + 코드 블록), Piece·compose(여러 조각 잇기), display_name
+src/lang.rs             확장자 → 언어, 펜스 이름 (Lang, from_fence_info, from_path, Lang::fence_name). 문법 강조(SYN-*)와 합칠 때
+                        같은 API의 전체판으로 바뀐다 (지금 것은 표만)
+src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이미지 넣기와 공통화")
+```
+
+기존 파일에서 고친 곳: `shortcut.rs`(`Action::InsertFile`, `Shortcuts.insert_file`, 겹침 검사를 모든 동작으로, `is_insert_file_shifted`),
+`config.rs`(`[files]` 세 키, `Field::FileInsert/FileMaxBytes/FileMaxLines`, `insert_file` 단축키), `images.rs`(`open_regular`·`sniff_open` 공개,
+`copy_in`을 `copy_open`으로 나눔), `ui/mod.rs`(파일 버튼·`insert_file`·`Ctrl+Shift+O`/`Ctrl+Shift+V`, [경로만 넣기], 넣은 버튼 강조),
+`ui/hintbar.rs`(`flash_with_action`), `ui/icons.rs`(`Icon::File`), `ui/settings.rs`(편집 페이지 "파일 넣기" 절, 단축키 줄은 `Action::ALL`로 저절로),
+`theme.rs`(`lmp-flash-btn`), `lib.rs`.
+
+#### 넣는 방법 (FILE-1)
+
+- 상단 바 [파일 넣기] 버튼(이미지 버튼 왼쪽, 같은 `bar_button`·28px, 접힌 귀퉁이 문서 아이콘 `Icon::File`, 툴팁 "파일 넣기 (Ctrl+O, Shift: 경로만 넣기) · 끌어다 놓기·붙여넣기도 됩니다").
+  단축키 `Ctrl+O`(설정 `[shortcuts] insert_file`, 설정 창 편집 페이지 단축키 넷째 줄, 겹침·금지 규칙 D22·SET-5 그대로).
+  둘 다 `GtkFileDialog::open_multiple`(필터 없음, 제목 "파일 넣기", 확인 단추 "넣기"). 포털 여부는 이미지 버튼과 같다 (15절).
+  기록 패널이 열려 있으면 열지 않고 안내 "기록 패널에서는 파일을 넣을 수 없어요…".
+- 끌어다 놓기·`text/uri-list` 붙여넣기: 예전에는 이미지가 아닌 파일을 거절했다. 이제 파일마다 아래 순서로 가른다 (이미지와 텍스트를 섞으면 놓은 차례대로).
+  로컬 경로가 하나도 없는 파일 목록(원격 URI 등)이면 예전처럼 글자를 붙여 넣는다.
+- **가르는 순서** (작업 스레드, `images::open_regular`로 연 핸들 하나로): 일반 파일이 아님(폴더·FIFO·장치·없음) → 거절 "일반 파일만 넣을 수 있어요" →
+  머리 바이트가 PNG·JPEG·GIF·WebP → 이미지(§4.9 그대로: 복사 + 링크, 넣는 방식과 상관없음) → 경로만 넣기 → `@/경로` →
+  아니면 텍스트로 읽기(한도, NUL·잘못된 UTF-8은 거절 "UTF-8 텍스트나 이미지(PNG·JPEG·GIF·WebP) 파일만 넣을 수 있어요 · 이름").
+  이미지 버튼으로 고른 것이 이미지가 아니면 예전 문구 "이미지 파일만 넣을 수 있어요 (PNG·JPEG·GIF·WebP)"(`images_only`).
+  경로만 넣기는 내용을 읽지 않으므로 바이너리(PDF 등)도 경로로 넣는다 (일반 파일이기만 하면).
+
+#### 넣는 모양 (FILE-2)
+
+- `files::content_block`: `` `/절대/경로/main.rs` `` + 줄 끝 + 펜스 + 언어 + 줄 끝 + 내용 (+ 줄 끝, 내용이 줄바꿈으로 끝나지 않으면) + 펜스.
+  언어는 `lang::from_path(&path).map(Lang::fence_name)` (모르면 언어 없이 ` ``` `).
+- 펜스 = 내용 속 가장 긴 백틱 줄기가 3 이상이면 그보다 하나 긴 백틱, 아니면 ` ``` ` (`fence_for`). pulldown-cmark로 되읽어 블록 하나인지 단위 테스트.
+- 경로 줄은 CommonMark 코드 스팬: 경로 속 가장 긴 백틱 줄기 + 1개 백틱, 백틱으로 시작·끝나면 공백을 덧댐 (`code_span`, 되읽기 테스트).
+  경로에 줄바꿈이 있으면 그 글자만 `U+FFFD`로 바꿔 보인다 (경로 줄은 보이기용, 한 줄을 지키려고. 결정).
+- 줄 끝 (D19): 시작 때 문서가 CRLF 전용(`document::detect_line_ending(initial_text) == Crlf`)이면 넣는 글 전체(경로 줄·펜스·조각 사이)를 `\r\n`,
+  아니면 `\n`. 파일 내용의 `\r\n`·`\n`도 그 줄 끝으로 바꾼다(`normalize_eol`). 단독 `\r`, 탭, 후행 공백, 그 밖의 바이트는 그대로.
+  UTF-8 BOM은 떼고 넣는다. 섞인 문서(Mixed)는 새 줄이 `\n`이라는 D19대로 `\n`.
+- 자리 (`files::compose`): 요청한 때의 커서(놓기는 놓은 자리). 커서 앞(같은 줄)에 글자가 있으면 새 줄에서 시작하고, 조각 사이 줄바꿈,
+  **블록(파일 내용)이 마지막이면 늘 줄바꿈으로 끝내고** 커서를 그다음 줄 처음에 둔다 (닫는 펜스 뒤에 이어 치면 펜스가 깨지므로. 결정).
+  이미지 링크·`@/경로` 한 줄은 예전 이미지 규칙 그대로(뒤에 글자가 있을 때만 줄바꿈, 커서는 그 줄 끝 — 조각이 이미지뿐이면 `images::insertion`과 같은 결과, 단위 테스트).
+
+#### 경로만 넣기 (FILE-3)
+
+- 설정 `[files] insert = "content" | "path"`(기본 content, 설정 창 편집 페이지 "넣는 방식"). `path`면 `@/절대/경로` 한 줄 (`files::at_ref`).
+- **형식 근거**: 설치된 Claude Code(`@anthropic-ai/claude-code/cli.js`)의 프롬프트 파일 참조 추출이 `(^|\s)@"([^"]+)"`와 `(^|\s)@([^\s]+)\b` 두 정규식이다.
+  그래서 감싸지 않은 형식은 공백에서 끊기고, 끝의 `\b`(JS, ASCII 단어 경계) 때문에 마지막 글자가 ASCII 글자·숫자·`_`가 아니면(`)`·`~`·한글로 끝나는 이름)
+  앞쪽 단어 경계까지 잘린다. 공백이 있거나 끝 글자가 그런 경우만 `@"/경로"`로 감싸고, 나머지는 `@/경로`.
+  Codex CLI는 `@`가 입력창의 파일 찾기 팝업일 뿐 보낸 글의 `@경로`를 따로 풀지 않는다(코드 검색으로 본 범위: `codex-rs/tui/src/bottom_pane`의
+  파일 검색·멘션 팝업). 에디터에서 돌아온 글의 `@/절대/경로`는 모델이 그대로 읽고 셸로 연다 (절대 경로라 작업 폴더와 상관없음). 실기기 확인은 남음.
+  경로에 `"`와 공백이 함께 있으면 어느 형식도 정확하지 않다 (감싼 형식을 그대로 씀, 드묾).
+- `Shift`를 누르고 넣으면 반대 방식: 버튼 클릭·끌어다 놓기는 그때 키보드 장치의 수식키 상태(`image_input::shift_held`, `gdk::Device::modifier_state`),
+  단축키는 `Ctrl+Shift+O`(파일 넣기 단축키 + Shift, 그 조합이 다른 동작에 없을 때 `Shortcuts::is_insert_file_shifted`),
+  붙여넣기는 `Ctrl+Shift+V`(`ImageInput::paste_flipped`: 클립보드에 파일이 없으면 보통 붙여넣기). `Shift+Insert`는 늘 Shift가 눌려 있는 붙여넣기 키라
+  반대 방식으로 보지 않는다 (결정). 이미지는 Shift와 상관없이 §4.9.
+- X11(Xvfb)에서 Shift를 누른 채 놓아도 GTK 끌어다 놓기가 COPY로 들어오는 것을 통합 테스트로 확인했다 (`file_drop`). Wayland·Nautilus에서 Shift가
+  이동(MOVE)을 고르게 해 놓기를 거절하는지는 실기기에서 볼 것.
+
+#### 제한 (FILE-4)
+
+- `files::read_open`: `fstat` 크기가 한도보다 크면 읽지 않고 `TooBig`. 아니면 한도 + 1바이트까지만 읽고(읽는 사이 커져도 막힘), NUL → `Binary`,
+  UTF-8 아님 → `NotUtf8`, 줄 수(`\n`·`\r\n`·단독 `\r`, 끝 줄바꿈 없는 마지막 줄 포함) > 한도 → `TooBig`. 한도와 같으면 넣는다.
+  설정 `[files] max_bytes`(1KB~16MB, 기본 256KB), `max_lines`(10~1,000,000, 기본 5,000), 설정 창은 고르기 목록(64KB~4MB, 1,000~50,000줄, 설정 값이 목록에 없으면 끼워 넣음).
+- 넘으면 넣지 않고 안내 줄 경고 색 "너무 커요 · 이름 · 300KB (한도 256KB)"(줄이면 "6,000줄 (한도 5,000줄)", 여럿이면 개수) + [경로만 넣기] 버튼, 8초.
+  다른 파일은 넣었으면 그 요약을 뒤에 붙이고 `Ctrl+Z` 칩도 보인다. 버튼을 누르면 그 파일들을 지금 커서 자리에 `@/경로`로 넣는다(`ImageInput::insert_paths`, 같은 작업 경로).
+- 읽기는 작업 스레드(`gio::spawn_blocking`), FIFO·장치는 `open_regular`가 열기 전에 거절 (`O_NONBLOCK` + 같은 inode 확인, 15절).
+
+#### 이미지 넣기와 공통화 (D33 장치)
+
+- `ImageInput`(이름은 그대로 둠)이 이미지와 파일을 함께 다룬다: 작업 하나 = 자리표(`Ticket`: 마크·세대·진행 중 셈·넣는 방식·`images_only`) +
+  작업 스레드 결과(`JobResult { items: 차례대로 Image/Text/PathRef, rejected, too_big }`) → `apply`가 한 번에 `compose`해서 넣는다.
+  그래서 파일 넣기도 진행 중 셈(`pending`, 닫기 2초 대기 D33), 세대 번호(문서 통째 바꾸기 뒤 넣지 않고 "문서가 바뀌어서…"), 패널 hold(패널을 닫을 때 넣음),
+  패널이 열린 채 저장 닫기의 `flush`를 그대로 쓴다. 이미지 순번(`이미지 N`)은 넣을 때 정한다.
+- `ImageInput::attach`에 `FileOptions { mode, limits, crlf }`를 넘긴다. `choose_files(parent, Chooser::Images|Files, flip)`.
+- 로그: 이미지가 있으면 예전대로 "이미지 링크 넣음: …", 파일이 있으면 "파일 넣음 (내용 N, 경로 M): K 글자", 결과 "넣기 결과: …", 작업 "첨부 작업 …ms".
+  닫기 대기 로그 "닫기 …: 이미지 N개 저장을 기다림"은 기존 테스트가 읽어 문구를 그대로 두었다 (파일 작업도 센다).
+
+#### 안내·되돌리기 (FILE-5)
+
+- 넣으면 파란 잠깐 알림 4초: "파일 내용을 넣었어요 · main.rs · 120줄 · 3KB", 여럿이면 "파일 3개의 내용을 넣었어요 · 450줄 · 12KB",
+  경로만이면 "파일 경로를 넣었어요 · 이름", 이미지와 섞이면 "이미지 1개·파일 내용 1개를 넣었어요" + `Ctrl+Z 되돌리기` 칩 (IMG-6과 같은 `HintBar::flash`).
+  넣을 수 없는 파일이 섞여 있으면 " · 넣을 수 없는 파일 N개는 뺐어요" (예전 "이미지가 아닌 파일 N개는 뺐어요"를 바꿈).
+- 알림이 보이는 동안 이미지가 들어 있으면 이미지 버튼, 파일만이면 파일 버튼에 `lmp-active` (같은 `set_done_watch`).
+- 넣기는 사용자 동작 하나(이미지와 같은 "넣기 + 공백 지우기" 묶음) → `Ctrl+Z` 한 번에 넣은 것 전체(여러 파일 포함), 뒤에 친 글자와 합치지 않는다.
+  원본 파일은 읽기 전용으로만 연다.
+
+#### 테스트
+
+- 단위: `files::tests`(펜스 길이·되읽기, 줄 끝 LF/CRLF·탭·후행 공백·단독 `\r`·빈 파일, 경로 감싸기·되읽기·`@` 참조, UTF-8/NUL/BOM, 줄 수,
+  한도·정확히 한도·FIFO·폴더·`/dev/null`, 조각 잇기와 `images::insertion` 같음, 방식 뒤집기), `lang::tests`, `config::tests::file_values_checked`·`all_keys`·
+  `value_roundtrip_all_fields`, `shortcut::tests::action_lookup`(Ctrl+Shift+O, 겹침), `ui::image_input::tests::messages`.
+- 통합 (11개): `file_button_dialog`(버튼 → GTK 자체 파일 선택 창 → 바이트·탭·후행 공백 그대로, 안내 문구, 파일 버튼 강조 픽셀, 원본 그대로),
+  `file_shortcut`(Ctrl+O, 줄 가운데 새 줄, Ctrl+Shift+O = `@"공백 경로"`, 설정 `insert = "path"`·단축키 바꾸기), `file_drop`(두 파일 차례대로, Shift + 놓기 = 경로),
+  `file_paste_uri`(백틱 경로·내용 속 펜스 → 긴 펜스, Ctrl+Shift+V = 경로, 글자 클립보드의 Ctrl+Shift+V는 보통 붙여넣기),
+  `file_too_big`(줄·바이트 한도, [경로만 넣기] 클릭 `FLASH_BTN` (548, 302)), `file_reject`(NUL·Latin-1·FIFO·폴더, 멈추지 않음),
+  `file_crlf`(CRLF 문서·LF 문서), `file_undo`, `file_panel_defer`(시험용 지연 600ms, 패널에서 Ctrl+O 막음), `file_close_wait`(저장 닫기·SIGTERM 기다림,
+  3초 지연이면 머물고 알림, Shift+Esc는 원본 그대로), `file_settings`(설정 창 단축키 줄 캡처·겹침 거부·주석 보존 → 편집 창 반영).
+  기존 `image_paste_uri_list`·`image_drop`은 텍스트 파일이 이제 들어가므로 거절 예를 NUL 파일로 바꾸고, 이미지 + 텍스트 차례대로를 더했다.
+  설정 창 좌표: 파일 넣기 [변경] (533, 423) (단축키 줄 간격 51px), "파일 넣기" 절은 편집 페이지 맨 아래(스크롤).
+
+#### 알려진 한계·확인할 것
+
+- 포털 파일 선택 창(GNOME)에서의 여러 개 고르기, Nautilus에서 복사·끌어다 놓기한 텍스트 파일, Shift + 놓기(MOVE)는 실기기에서 볼 것.
+- 큰 파일(수만 줄)을 넣으면 라이브 프리뷰가 그 블록을 한 번에 칠한다 (5,000줄 기본 한도 안에서 4,000줄 넣기는 통합 테스트에서 수백 ms. NFR-3은 입력 지연 기준이라 넣는 순간은 예외로 둠).
+- 비UTF-8 경로 바이트는 `to_string_lossy`로 보인다 (경로 줄·`@` 참조가 실제 경로와 다를 수 있음, 이미지 링크와 같은 한계).
+- `src/lang.rs`는 최소판이다. 문법 강조 브랜치와 합칠 때 상대 버전으로 바꾸고 `lang::tests::path_and_fence`가 기대하는 매핑(`sh`→`bash` 등)이 같은지 볼 것.
 
 ## 설치·배포 (5단계: INS-1~6, D27)
 

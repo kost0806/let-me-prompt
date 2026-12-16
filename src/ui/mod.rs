@@ -51,7 +51,7 @@ const PREEDIT_COMMIT_WAIT: Duration = Duration::from_millis(150);
 /// 닫을 때 진행 중인 이미지 저장을 기다리는 최대 시간 (D33).
 const IMAGE_SAVE_WAIT: Duration = Duration::from_secs(2);
 /// 저장하고 닫으려는데 이미지 저장이 2초 안에 끝나지 않았을 때 (D33). 창은 닫지 않는다.
-const IMAGE_SAVING_NOTICE: &str = "이미지를 저장하는 중이에요. 잠시 뒤 다시 닫아 주세요.";
+const IMAGE_SAVING_NOTICE: &str = "이미지·파일을 넣는 중이에요. 잠시 뒤 다시 닫아 주세요.";
 /// 편집 뒤 이만큼 입력이 없으면 복구 초안을 갱신한다 (D30).
 const DRAFT_IDLE: Duration = Duration::from_secs(2);
 /// CFG-4 경고 문장. 이 경고가 뜨는 상황에서는 한글이 네모(□)로 보이므로 읽을 수 있는 영어를 앞에 둔다.
@@ -63,6 +63,10 @@ const THEME_WAIT: Duration = Duration::from_millis(50);
 const IMAGE_NOTICE_TIME: Duration = Duration::from_secs(4);
 /// 기록 패널이 열린 동안 이미지를 넣으려 할 때 (Ctrl+V 그림, 이미지 버튼).
 const PANEL_IMAGE_NOTICE: &str = "기록 패널에서는 이미지를 넣을 수 없어요. 패널을 닫고 넣으세요.";
+/// 기록 패널이 열린 동안 파일을 넣으려 할 때 (파일 넣기 버튼·단축키, [경로만 넣기]).
+const PANEL_FILE_NOTICE: &str = "기록 패널에서는 파일을 넣을 수 없어요. 패널을 닫고 넣으세요.";
+/// 파일이 너무 커서 넣지 않았다는 안내(FILE-4)를 보이는 시간. [경로만 넣기]를 누를 수 있게 조금 길게.
+const TOO_BIG_NOTICE_TIME: Duration = Duration::from_secs(8);
 
 pub fn run(
     args: Args,
@@ -157,8 +161,10 @@ struct Editor {
     finished: Cell<bool>,
     appearance: Rc<appearance::Appearance>,
     preview: Option<Rc<preview::Preview>>,
-    /// 이미지 붙여넣기·끌어다 놓기·파일 선택 (IMG-1·3·4).
+    /// 이미지·파일 붙여넣기·끌어다 놓기·파일 선택 (IMG-1·3·4, FILE-1~5).
     image_input: Rc<image_input::ImageInput>,
+    /// 너무 커서 넣지 않은 파일 (FILE-4). 안내 줄 [경로만 넣기]가 쓴다.
+    too_big: RefCell<Vec<std::path::PathBuf>>,
     /// 성능 측정 (로그를 켰을 때만): 마지막 키 입력 시각. 다음 프레임을 그린 뒤 지연을 로그에 남긴다 (NFR-3).
     key_at: Cell<Option<Instant>>,
     config: Config,
@@ -244,6 +250,11 @@ impl Editor {
         let (topbar, buttons) = build_topbar(
             &session.borrow().display_name(),
             &history_tip(false, &sc.open_history.to_string()),
+            &format!(
+                "파일 넣기 ({}, Shift: {}) · 끌어다 놓기·붙여넣기도 됩니다",
+                sc.insert_file,
+                cfg.file_insert.flipped(true).label()
+            ),
         );
         window.set_titlebar(Some(&topbar));
 
@@ -306,8 +317,23 @@ impl Editor {
             preview::Preview::attach(&lmp_view, &state, mode, appearance.palette(), doc_dir)
         });
         behavior::attach(&view, &state);
-        let image_input =
-            image_input::ImageInput::attach(&view, paths::image_dir(&paths::real_env), &state);
+        // FILE-2: 넣는 글의 줄 끝은 문서 규칙(D19)을 따른다. CRLF 전용 문서면 CRLF.
+        let crlf = crate::document::detect_line_ending(session.borrow().initial_text())
+            == crate::document::LineEnding::Crlf;
+        let file_opts = image_input::FileOptions {
+            mode: cfg.file_insert,
+            limits: crate::files::Limits {
+                max_bytes: cfg.file_max_bytes,
+                max_lines: cfg.file_max_lines,
+            },
+            crlf,
+        };
+        let image_input = image_input::ImageInput::attach(
+            &view,
+            paths::image_dir(&paths::real_env),
+            &state,
+            file_opts,
+        );
 
         let ed = Rc::new(Editor {
             app: app.clone(),
@@ -322,6 +348,7 @@ impl Editor {
             appearance: appearance.clone(),
             preview,
             image_input,
+            too_big: RefCell::new(Vec::new()),
             key_at: Cell::new(None),
             config: cfg,
             opened_size: size,
@@ -396,7 +423,7 @@ impl Editor {
             });
         }
         // IMG-4: 이미지 버튼 = 파일 선택. 붙여넣기·끌어다 놓기는 ImageInput이 스스로 붙인다.
-        ed.attach_images(&buttons.image);
+        ed.attach_images(&buttons.image, &buttons.file);
 
         // [명령 복사] (WIN-11).
         buttons_copy(&ed);
@@ -507,6 +534,24 @@ impl Editor {
                 }
                 Some(Action::OpenHistory) => {
                     ed.toggle_history();
+                    glib::Propagation::Stop
+                }
+                Some(Action::InsertFile) => {
+                    ed.insert_file(false);
+                    glib::Propagation::Stop
+                }
+                None if ed.config.shortcuts.is_insert_file_shifted(&pressed) => {
+                    // FILE-3: 파일 넣기 단축키 + Shift = 반대 방식.
+                    ed.insert_file(true);
+                    glib::Propagation::Stop
+                }
+                None if !ed.panel_open.get()
+                    && ed.view.has_focus()
+                    && pressed
+                        == crate::shortcut::Shortcut::parse("Ctrl+Shift+V").expect("단축키") =>
+                {
+                    // FILE-3: Ctrl+Shift+V = 클립보드 파일을 반대 방식으로 (글자만 있으면 보통 붙여넣기).
+                    ed.image_input.paste_flipped();
                     glib::Propagation::Stop
                 }
                 None => ed.panel_or_nav_key(keyval, mods),
@@ -858,8 +903,22 @@ impl Editor {
         });
     }
 
-    /// 이미지 (IMG-4 버튼, IMG-6 안내 줄). 붙여넣기·끌어다 놓기는 ImageInput이 스스로 붙인다.
-    fn attach_images(self: &Rc<Self>, button: &gtk::Button) {
+    /// 파일 넣기 (FILE-1): 파일 선택 창. `flip` = 반대 방식 (Shift).
+    fn insert_file(self: &Rc<Self>, flip: bool) {
+        if self.finished.get() || self.busy.get() {
+            return;
+        }
+        if self.panel_open.get() {
+            // 패널 뒤에 숨은 문서에 몰래 넣지 않는다.
+            self.flash_warning(PANEL_FILE_NOTICE);
+            return;
+        }
+        self.image_input
+            .choose_files(self.window.upcast_ref(), image_input::Chooser::Files, flip);
+    }
+
+    /// 이미지·파일 (IMG-4 버튼, FILE-1 버튼, IMG-6·FILE-5 안내 줄). 붙여넣기·끌어다 놓기는 ImageInput이 스스로 붙인다.
+    fn attach_images(self: &Rc<Self>, button: &gtk::Button, file_button: &gtk::Button) {
         let w = Rc::downgrade(self);
         button.connect_clicked(move |_| {
             if let Some(ed) = w.upgrade() {
@@ -868,35 +927,84 @@ impl Editor {
                     ed.flash_warning(PANEL_IMAGE_NOTICE);
                     return;
                 }
-                ed.image_input.choose_files(ed.window.upcast_ref());
+                ed.image_input.choose_files(
+                    ed.window.upcast_ref(),
+                    image_input::Chooser::Images,
+                    false,
+                );
             }
         });
-        // 저장 알림이 보이는 동안 이미지 버튼을 강조한다 (시안 ImagePaste: `#e3edfb` 바탕 + `#1a5fb4` 아이콘, 기록 버튼의 `lmp-active`와 같은 색).
-        let b = button.downgrade();
+        let w = Rc::downgrade(self);
+        file_button.connect_clicked(move |b| {
+            if let Some(ed) = w.upgrade() {
+                ed.insert_file(image_input::shift_held(b));
+            }
+        });
+        // 넣은 알림이 보이는 동안 그 버튼을 강조한다 (시안 ImagePaste: `#e3edfb` 바탕 + `#1a5fb4` 아이콘, 기록 버튼의 `lmp-active`와 같은 색).
+        // 이미지가 들어 있으면 이미지 버튼, 파일만이면 파일 버튼.
+        let file_active = Rc::new(Cell::new(false));
+        let (b, fb, fa) = (
+            button.downgrade(),
+            file_button.downgrade(),
+            file_active.clone(),
+        );
         self.hint.set_done_watch(Box::new(move |done| {
-            if let Some(b) = b.upgrade() {
-                if done {
-                    b.add_css_class("lmp-active");
-                } else {
-                    b.remove_css_class("lmp-active");
+            for (btn, on) in [
+                (b.upgrade(), done && !fa.get()),
+                (fb.upgrade(), done && fa.get()),
+            ] {
+                if let Some(btn) = btn {
+                    if on {
+                        btn.add_css_class("lmp-active");
+                    } else {
+                        btn.remove_css_class("lmp-active");
+                    }
                 }
             }
         }));
         let w = Rc::downgrade(self);
         self.image_input.set_notify(Box::new(move |n| {
             let Some(ed) = w.upgrade() else { return };
-            let (kind, undo) = match n {
-                image_input::Notice::Inserted { .. } => (hintbar::FlashKind::Done, true),
-                _ => (hintbar::FlashKind::Warn, false),
+            let (kind, undo, action, time) = match &n {
+                image_input::Notice::Inserted { summary, .. } => {
+                    file_active.set(summary.images == 0);
+                    (hintbar::FlashKind::Done, true, None, IMAGE_NOTICE_TIME)
+                }
+                image_input::Notice::TooBig {
+                    files, inserted, ..
+                } => {
+                    *ed.too_big.borrow_mut() = files.iter().map(|f| f.path.clone()).collect();
+                    (
+                        hintbar::FlashKind::Warn,
+                        inserted.is_some(),
+                        Some("경로만 넣기"),
+                        TOO_BIG_NOTICE_TIME,
+                    )
+                }
+                _ => (hintbar::FlashKind::Warn, false, None, IMAGE_NOTICE_TIME),
             };
-            let g = ed.hint.flash(kind, &n.message(), undo);
+            let g = ed.hint.flash_with_action(kind, &n.message(), undo, action);
             let w = Rc::downgrade(&ed);
-            glib::timeout_add_local_once(IMAGE_NOTICE_TIME, move || {
+            glib::timeout_add_local_once(time, move || {
                 if let Some(ed) = w.upgrade() {
                     ed.hint.end_flash(Some(g));
                 }
             });
         }));
+        // FILE-4: [경로만 넣기] = 너무 커서 넣지 않은 파일을 경로 참조로.
+        let w = Rc::downgrade(self);
+        self.hint.flash_action.connect_clicked(move |_| {
+            let Some(ed) = w.upgrade() else { return };
+            if ed.panel_open.get() {
+                ed.flash_warning(PANEL_FILE_NOTICE);
+                return;
+            }
+            let files = std::mem::take(&mut *ed.too_big.borrow_mut());
+            crate::logging::log(&format!("경로만 넣기: 파일 {}개", files.len()));
+            ed.hint.end_flash(None);
+            ed.image_input.insert_paths(files);
+            ed.view.grab_focus();
+        });
         // 되돌리면(Ctrl+Z) "되돌리기" 알림을 거둔다.
         let w = Rc::downgrade(self);
         self.view.buffer().connect_undo(move |_| {
@@ -1225,6 +1333,7 @@ struct TopbarButtons {
     settings: gtk::Button,
     history: gtk::Button,
     image: gtk::Button,
+    file: gtk::Button,
 }
 
 /// 기록 버튼 툴팁 (WIN-7): 열려 있으면 "기록 닫기".
@@ -1267,9 +1376,14 @@ fn bar_button(icon: Icon, tooltip: &str) -> gtk::Button {
     b
 }
 
-/// 상단 바 (WIN-7): 앱 아이콘 · "Let Me Prompt" · 파일 이름 · 이미지/기록/설정 · ✕.
+/// 상단 바 (WIN-7): 앱 아이콘 · "Let Me Prompt" · 파일 이름 · 파일/이미지/기록/설정 · ✕.
+/// 파일 넣기 버튼(FILE-1)은 이미지 버튼 왼쪽에 둔다 (오른쪽 버튼들의 자리가 그대로).
 /// `GtkWindowHandle`로 감싸 드래그 이동을 GTK에 맡긴다 (WIN-6).
-fn build_topbar(file_name: &str, history_tip: &str) -> (gtk::WindowHandle, TopbarButtons) {
+fn build_topbar(
+    file_name: &str,
+    history_tip: &str,
+    file_tip: &str,
+) -> (gtk::WindowHandle, TopbarButtons) {
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     bar.add_css_class("lmp-topbar");
 
@@ -1285,6 +1399,8 @@ fn build_topbar(file_name: &str, history_tip: &str) -> (gtk::WindowHandle, Topba
     file.set_tooltip_text(Some(file_name));
     bar.append(&file);
 
+    let file = bar_button(Icon::File, file_tip);
+    bar.append(&file);
     let image = bar_button(Icon::Image, "이미지 넣기 (붙여넣기·끌어다 놓기도 됩니다)");
     bar.append(&image);
     let history = bar_button(Icon::History, history_tip);
@@ -1307,6 +1423,7 @@ fn build_topbar(file_name: &str, history_tip: &str) -> (gtk::WindowHandle, Topba
             settings,
             history,
             image,
+            file,
         },
     )
 }

@@ -2070,14 +2070,15 @@ t_image_paste_text_first() {   # IMG-1: 글자와 그림이 같이 있으면 글
   expect_rc 0 && expect_bytes "$T/p.md" 'x표 글자'
 }
 
-t_image_paste_uri_list() {   # IMG-3: 파일 관리자에서 복사한 이미지 파일 → 이미지 폴더로 복사 + 링크, 이미지가 아니면 거절
+t_image_paste_uri_list() {   # IMG-3, FILE-1: 복사한 이미지 파일 → 이미지 폴더로 복사 + 링크, 텍스트 파일은 내용(차례대로), 둘 다 아니면 거절
   new_case image_uri
   printf '' >"$T/p.md"
   mkdir -p "$T/src dir"
   convert -size 64x48 xc:red "$T/src dir/사진 1.jpg" || return 1
   printf 'hello' >"$T/src dir/notes.txt"
+  printf 'bin\0ary' >"$T/src dir/data.bin"
   start "$T/p.md" || return 1
-  # 이미지 + 이미지가 아닌 파일.
+  # 이미지 + 텍스트 파일: 놓은 차례대로 (FILE-2).
   clip_xclip -t text/uri-list -i <(printf 'file://%s\r\nfile://%s\r\n' "$(python3 -c 'import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1]))' "$T/src dir/사진 1.jpg")" "$T/src%20dir/notes.txt")
   key ctrl+v
   wait_log '이미지 링크 넣음' || { clip_stop; return 1; }
@@ -2086,16 +2087,16 @@ t_image_paste_uri_list() {   # IMG-3: 파일 관리자에서 복사한 이미지
   [[ $(echo "$f" | wc -l) = 1 && "$f" == *.jpg ]] || { echo "  복사한 파일: $f"; return 1; }
   cmp -s "$(img_dir)/$f" "$T/src dir/사진 1.jpg" || { echo "  복사한 내용이 다름"; return 1; }
   [[ "$(stat -c %a "$(img_dir)/$f")" = 600 ]] || { echo "  권한 $(stat -c %a "$(img_dir)/$f")"; return 1; }
-  grep -aq '64×48 · .* · 이미지가 아닌 파일 1개는 뺐어요' "$T/log" || { echo "  안내:"; grep -a '알림' "$T/log"; return 1; }
+  grep -aq '안내 줄 알림: 이미지 1개·파일 내용 1개를 넣었어요' "$T/log" || { echo "  안내:"; grep -a '알림' "$T/log"; return 1; }
   # 원본을 지워도 링크는 이미지 폴더를 가리킨다.
   rm "$T/src dir/사진 1.jpg"
-  # 이미지가 아닌 파일만: 거절 안내 (경고 색), 아무것도 넣지 않음.
-  clip_xclip -t text/uri-list -i <(printf 'file://%s\r\n' "$T/src%20dir/notes.txt")
+  # 이미지도 텍스트도 아닌 파일만: 거절 안내 (경고 색), 아무것도 넣지 않음.
+  clip_xclip -t text/uri-list -i <(printf 'file://%s\r\n' "$T/src%20dir/data.bin")
   key ctrl+v
-  wait_log '안내 줄 알림: 이미지 파일만 넣을 수 있어요' || { clip_stop; return 1; }
+  wait_log '안내 줄 알림: UTF-8 텍스트나 이미지(PNG·JPEG·GIF·WebP) 파일만 넣을 수 있어요 · data.bin' || { clip_stop; return 1; }
   clip_stop
   key ctrl+Return; wait_exit
-  expect_rc 0 && expect_bytes "$T/p.md" "![이미지 1]($(img_dir)/$f)"
+  expect_rc 0 && expect_bytes "$T/p.md" "![이미지 1]($(img_dir)/$f)\n\`$T/src dir/notes.txt\`\n\`\`\`\nhello\n\`\`\`\n"
 }
 
 t_image_undo() {   # IMG-6: Ctrl+Z 한 번 = 링크만 지움 (앞서 친 글자·파일은 그대로, 뒤에 친 글자와 합치지 않음)
@@ -2259,33 +2260,41 @@ t_image_button_dialog() {   # IMG-4: 이미지 버튼 → 파일 선택 창 → 
   expect_rc 0 && expect_bytes "$T/p.md" "![이미지 1]($(img_dir)/$f)"
 }
 
-t_image_drop() {   # IMG-3: 파일을 끌어다 놓으면 이미지 폴더로 복사 + 놓은 자리에 링크, 이미지가 아니면 거절
+# drag_file [--shift] 파일...: 화면 왼쪽 위 drag_source 창에서 끌어 lmp 창 (DROP_X, DROP_Y)(기본 300, 65 = 첫 줄 끝 근처)에 놓는다.
+# --shift: Shift를 누른 채 놓는다 (FILE-3 반대 방식).
+drag_file() {
+  local DS="${DRAG_SOURCE:-$ROOT/target/release/examples/drag_source}" shift_key=""
+  [[ "${1:-}" = --shift ]] && { shift_key=1; shift; }
+  local g; g=$(win_geom "$WID"); local wx wy; read -r wx wy _ _ <<<"$g"
+  local tx=$(( wx + ${DROP_X:-300} )) ty=$(( wy + ${DROP_Y:-65} ))
+  "$DS" "$@" >"$T/ds.out" 2>/dev/null & local sp=$!
+  for _ in $(seq 60); do grep -q ready "$T/ds.out" 2>/dev/null && break; sleep 0.1; done
+  local sw; sw=$(xdotool search --onlyvisible --pid "$sp" | head -1)
+  xdotool windowmove "$sw" 0 0; sleep 0.3
+  xdotool mousemove 100 60 mousedown 1; sleep 0.2
+  local i; for i in 1 2 3 4 5 6 7 8; do xdotool mousemove $(( 100 + (tx - 100) * i / 8 )) $(( 60 + (ty - 60) * i / 8 )); sleep 0.08; done
+  sleep 0.3; xdotool mousemove "$tx" "$ty"; sleep 0.3
+  [[ -n "$shift_key" ]] && { xdotool keydown shift; sleep 0.3; }
+  xdotool mouseup 1; sleep 0.8
+  [[ -n "$shift_key" ]] && xdotool keyup shift
+  kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
+}
+
+t_image_drop() {   # IMG-3: 파일을 끌어다 놓으면 이미지 폴더로 복사 + 놓은 자리에 링크, 이미지도 텍스트도 아니면 거절
   new_case image_drop
   local DS="${DRAG_SOURCE:-$ROOT/target/release/examples/drag_source}"
   [[ -x "$DS" ]] || { echo "  drag_source가 없음 (cargo build --release --example drag_source)"; return 1; }
   printf '앞 줄\n뒤 줄' >"$T/p.md"
   make_png "$T/d.png" 64 48 || return 1
-  printf 'hello' >"$T/n.txt"
+  printf 'bin\0ary' >"$T/n.bin"
   start "$T/p.md" || return 1
-  local g; g=$(win_geom "$WID"); local wx wy; read -r wx wy _ _ <<<"$g"
-  drag_file() {   # drag_file 파일...: 화면 왼쪽 위 창에서 끌어 lmp 첫 줄 끝 근처에 놓는다
-    "$DS" "$@" >"$T/ds.out" 2>/dev/null & local sp=$!
-    for _ in $(seq 60); do grep -q ready "$T/ds.out" 2>/dev/null && break; sleep 0.1; done
-    local sw; sw=$(xdotool search --onlyvisible --pid "$sp" | head -1)
-    xdotool windowmove "$sw" 0 0; sleep 0.3
-    xdotool mousemove 100 60 mousedown 1; sleep 0.2
-    local i; for i in 1 2 3 4 5 6 7 8; do xdotool mousemove $(( 100 + (wx + 300 - 100) * i / 8 )) $(( 60 + (wy + 65 - 60) * i / 8 )); sleep 0.08; done
-    sleep 0.3; xdotool mousemove $(( wx + 300 )) $(( wy + 65 )); sleep 0.3
-    xdotool mouseup 1; sleep 0.8
-    kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
-  }
   drag_file "$T/d.png"
   wait_log '이미지 링크 넣음' || return 1
   grep -aq '끌어다 놓기: 파일 1개' "$T/log" || return 1
   local f; f=$(img_files)
   [[ "$f" == *.png ]] && cmp -s "$(img_dir)/$f" "$T/d.png" || { echo "  복사한 파일: $f"; return 1; }
-  drag_file "$T/n.txt"
-  wait_log '안내 줄 알림: 이미지 파일만 넣을 수 있어요' || return 1
+  drag_file "$T/n.bin"
+  wait_log '안내 줄 알림: UTF-8 텍스트나 이미지' || return 1
   [[ $(img_files | wc -l) = 1 ]] || { echo "  이미지가 아닌 파일을 복사함"; return 1; }
   xdotool windowfocus --sync "$WID"; sleep 0.2
   key ctrl+Return; wait_exit
@@ -2576,6 +2585,314 @@ t_image_cleanup_drafts() {   # D33 (L1): 이미지 정리는 복구 초안·방�
   key ctrl+Return; wait_exit; expect_rc 0
 }
 
+# --- M4-B: 파일 내용 불러오기 (FILE-1~5) -----------------------------------------
+
+FILE_BTN_X=432   # 상단 바 파일 넣기 버튼 (이미지 버튼 왼쪽, 버튼 28px + 간격 8px)
+# 클립보드 파일 목록 (text/uri-list) 한 줄씩
+clip_uris() { local p u=""; for p in "$@"; do u+="file://$(python3 -c 'import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1]))' "$p")"$'\r\n'; done; clip_xclip -t text/uri-list -i <(printf '%s' "$u"); }
+# dialog_pick <경로> <기다릴 로그>: 떠 있는 파일 선택 창(GTK 자체)에 경로를 붙여 넣고 고른다.
+dialog_pick() {
+  local dw=""; for _ in $(seq 60); do dw=$(xdotool search --onlyvisible --pid "$PID" 2>/dev/null | grep -v "^$WID$" | head -1); [[ -n "$dw" ]] && break; sleep 0.1; done
+  [[ -n "$dw" ]] || { echo "  파일 선택 창이 뜨지 않음"; return 1; }
+  sleep 0.8
+  local try n0; n0=$(grep -ac -- "$2" "$T/log")
+  for try in 1 2 3; do
+    xdotool windowfocus --sync "$dw" 2>/dev/null; sleep 0.2
+    clip_stop; clip_xclip -i <(printf '%s' "$1")
+    key ctrl+l ctrl+a ctrl+v; sleep 0.6
+    key End
+    [[ -n "${DIALOG_SHOT:-}" ]] && shot "$DIALOG_SHOT"
+    key Return
+    for _ in $(seq 40); do [[ "$(grep -ac -- "$2" "$T/log")" -gt "$n0" ]] && break 2; sleep 0.05; done
+  done
+  clip_stop
+  for _ in $(seq 40); do [[ "$(grep -ac -- "$2" "$T/log")" -gt "$n0" ]] && break; sleep 0.05; done
+  [[ "$(grep -ac -- "$2" "$T/log")" -gt "$n0" ]] || { echo "  로그에 '$2' 없음"; return 1; }
+  sleep 0.2
+  xdotool windowfocus --sync "$WID" 2>/dev/null; sleep 0.2
+}
+
+t_file_button_dialog() {   # FILE-1·2·5: [파일 넣기] 버튼 → 파일 선택 창 → 커서 자리에 경로 줄 + 코드 블록, 안내 줄, 버튼 강조
+  new_case file_button
+  printf '이 코드를 봐 줘:\n' >"$T/p.md"
+  printf 'fn main() {\n\tprintln!("hi");  \n}\n' >"$T/main.rs"
+  cp "$T/main.rs" "$T/orig.rs"
+  start "$T/p.md" || return 1
+  shot file_topbar
+  xdotool mousemove --window "$WID" "$FILE_BTN_X" "$BAR_Y" click 1
+  wait_log '파일 선택 창 열기 (Files, Content)' || return 1
+  DIALOG_SHOT=file_dialog dialog_pick "$T/main.rs" '파일 넣음' || return 1
+  grep -aq '안내 줄 알림: 파일 내용을 넣었어요 · main.rs · 3줄 · 33B' "$T/log" || { echo "  안내:"; grep -a '알림' "$T/log"; return 1; }
+  shot file_inserted
+  # 알림이 보이는 동안 파일 버튼 강조 (이미지 버튼은 그대로).
+  local c; c=$(win_px $((FILE_BTN_X - 12)) "$BAR_Y")
+  [[ "$c" = e3edfb ]] || { echo "  파일 버튼 강조 없음 ($c)"; return 1; }
+  c=$(win_px $((IMG_BTN_X - 12)) "$BAR_Y")
+  [[ "$c" = f6f6f8 ]] || { echo "  이미지 버튼까지 강조 ($c)"; return 1; }
+  typ 'ok'
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  expect_bytes "$T/p.md" "이 코드를 봐 줘:\n\`$T/main.rs\`\n\`\`\`rust\nfn main() {\n\tprintln!(\"hi\");  \n}\n\`\`\`\nok" || return 1
+  cmp -s "$T/main.rs" "$T/orig.rs" || { echo "  원본 파일이 바뀜"; return 1; }
+}
+
+t_file_shortcut() {   # FILE-1·3: Ctrl+O = 파일 선택 창, Ctrl+Shift+O = 반대 방식(경로만), 줄 가운데면 새 줄, 설정 단축키
+  new_case file_shortcut
+  printf 'AB' >"$T/p.md"
+  printf 'x = 1\n' >"$T/conf.toml"
+  mkdir -p "$T/my dir"; printf 'log\n' >"$T/my dir/run.log"
+  start "$T/p.md" || return 1
+  key Left
+  key ctrl+o
+  wait_log '파일 선택 창 열기 (Files, Content)' || return 1
+  dialog_pick "$T/conf.toml" '파일 넣음' || return 1
+  key ctrl+End
+  key ctrl+shift+o
+  wait_log '파일 선택 창 열기 (Files, Path)' || return 1
+  dialog_pick "$T/my dir/run.log" '파일 넣음 (내용 0, 경로 1)' || return 1
+  grep -aq '안내 줄 알림: 파일 경로를 넣었어요 · run.log' "$T/log" || { echo "  안내:"; grep -a '알림' "$T/log"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 || return 1
+  expect_bytes "$T/p.md" "A\n\`$T/conf.toml\`\n\`\`\`toml\nx = 1\n\`\`\`\nB\n@\"$T/my dir/run.log\"" || return 1
+  # 설정: 경로만이 기본이면 Ctrl+O가 경로, 단축키를 바꾸면 그 키.
+  write_config <<'EOF2'
+[shortcuts]
+insert_file = "Alt+I"
+[files]
+insert = "path"
+EOF2
+  printf '' >"$T/q.md"
+  start "$T/q.md" || return 1
+  key ctrl+o
+  sleep 0.4
+  [[ $(grep -ac '파일 선택 창 열기' "$T/log") = 2 ]] || { echo "  바꾼 뒤에도 Ctrl+O가 열림"; return 1; }
+  key alt+i
+  wait_log '파일 선택 창 열기 (Files, Path)' || return 1
+  dialog_pick "$T/conf.toml" '파일 넣음 (내용 0, 경로 1)' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/q.md" "@$T/conf.toml"
+}
+
+t_file_drop() {   # FILE-1·3: 텍스트 파일을 끌어다 놓으면 놓은 자리에 내용, Shift를 누르고 놓으면 경로만
+  new_case file_drop
+  local DS="${DRAG_SOURCE:-$ROOT/target/release/examples/drag_source}"
+  [[ -x "$DS" ]] || { echo "  drag_source가 없음"; return 1; }
+  printf '앞 줄\n뒤 줄' >"$T/p.md"
+  printf 'print("a")\n' >"$T/a.py"
+  printf '{"k": 1}' >"$T/b.json"
+  start "$T/p.md" || return 1
+  drag_file "$T/a.py" "$T/b.json"
+  wait_log '파일 넣음 (내용 2, 경로 0)' || return 1
+  grep -aq '안내 줄 알림: 파일 2개의 내용을 넣었어요 · 2줄 · ' "$T/log" || { echo "  안내:"; grep -a '알림' "$T/log"; return 1; }
+  drag_file --shift "$T/a.py"
+  wait_log '파일 넣음 (내용 0, 경로 1)' || { grep -a '끌어다 놓기' "$T/log"; return 1; }
+  grep -aq '끌어다 놓기: 파일 1개 (Shift)' "$T/log" || return 1
+  xdotool windowfocus --sync "$WID"; sleep 0.2
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" "앞 줄\n@$T/a.py\n\`$T/a.py\`\n\`\`\`python\nprint(\"a\")\n\`\`\`\n\`$T/b.json\`\n\`\`\`json\n{\"k\": 1}\n\`\`\`\n\n뒤 줄"
+}
+
+t_file_paste_uri() {   # FILE-1·3: 복사한 텍스트 파일(text/uri-list) 붙여넣기 = 내용, Ctrl+Shift+V = 경로만, 펜스 길이, 경로 백틱
+  new_case file_paste
+  printf '' >"$T/p.md"
+  mkdir -p "$T/a\`b"
+  printf 'see:\n```sh\nls\n```\n' >"$T/a\`b/README.md"
+  start "$T/p.md" || return 1
+  clip_uris "$T/a\`b/README.md"
+  key ctrl+v
+  wait_log '파일 넣음 (내용 1, 경로 0)' || { clip_stop; return 1; }
+  key ctrl+shift+v
+  wait_log '파일 넣음 (내용 0, 경로 1)' || { clip_stop; return 1; }
+  clip_stop
+  # 글자만 있는 클립보드에서 Ctrl+Shift+V는 보통 붙여넣기.
+  clip_xclip -i <(printf 'plain')
+  key ctrl+shift+v
+  sleep 0.4
+  clip_stop
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" "\`\`$T/a\`b/README.md\`\`\n\`\`\`\`\nsee:\n\`\`\`sh\nls\n\`\`\`\n\`\`\`\`\n@$T/a\`b/README.mdplain"
+}
+
+# 안내 줄 동작 버튼 (FILE-4 [경로만 넣기]): 창 오른쪽 아래. 600×320 창에서 잰 값.
+FLASH_BTN=(548 302)
+t_file_too_big() {   # FILE-4: 크기·줄 수 한도를 넘으면 넣지 않고 "너무 커요" + [경로만 넣기] → 누르면 경로
+  new_case file_too_big
+  write_config <<'EOF2'
+[files]
+max_lines = 10
+max_bytes = 2048
+EOF2
+  printf '' >"$T/p.md"
+  seq 1 20 >"$T/lines.txt"
+  head -c 3000 /dev/zero | tr '\0' 'a' >"$T/bytes.txt"
+  start "$T/p.md" || return 1
+  clip_uris "$T/lines.txt"
+  key ctrl+v
+  wait_log '안내 줄 알림: 너무 커요 · lines.txt · 20줄 (한도 10줄)' || { clip_stop; return 1; }
+  clip_stop
+  sleep 0.3
+  shot file_too_big
+  grep -aq '파일 넣음' "$T/log" && { echo "  너무 큰 파일을 넣음"; return 1; }
+  click_at "${FLASH_BTN[@]}"
+  wait_log '경로만 넣기: 파일 1개' || return 1
+  wait_log '파일 넣음 (내용 0, 경로 1)' || return 1
+  clip_uris "$T/bytes.txt"
+  key Return ctrl+v
+  wait_log '안내 줄 알림: 너무 커요 · bytes.txt · 3KB (한도 2KB)' || { clip_stop; return 1; }
+  clip_stop
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" "@$T/lines.txt\n"
+}
+
+t_file_reject() {   # FILE-4: NUL·잘못된 UTF-8은 거부 + 안내, FIFO·폴더는 열지 않음 (멈추지 않음)
+  new_case file_reject
+  printf 'orig\n' >"$T/p.md"
+  printf 'a\0b' >"$T/nul.txt"
+  printf 'caf\xe9\n' >"$T/latin1.txt"
+  mkfifo "$T/pipe"
+  start "$T/p.md" || return 1
+  local f msg
+  for f in nul.txt latin1.txt; do
+    clip_uris "$T/$f"
+    key ctrl+v
+    wait_log "안내 줄 알림: UTF-8 텍스트나 이미지(PNG·JPEG·GIF·WebP) 파일만 넣을 수 있어요 · $f" || { clip_stop; return 1; }
+    clip_stop
+  done
+  clip_uris "$T/pipe" "$T"
+  key ctrl+v
+  wait_log '안내 줄 알림: 일반 파일만 넣을 수 있어요. 파일 2개를 넣지 않았어요' || { clip_stop; return 1; }
+  clip_stop
+  key ctrl+Return; wait_exit 3
+  expect_rc 0 && expect_bytes "$T/p.md" 'orig\n'
+}
+
+t_file_crlf() {   # FILE-2, D19: CRLF 문서에 넣으면 경로 줄·펜스·내용 줄 끝 모두 CRLF, LF 문서에는 CRLF 내용도 LF (탭·후행 공백 그대로)
+  new_case file_crlf
+  printf 'one\r\ntwo\r\n' >"$T/p.md"
+  printf 'a\tb \nc' >"$T/lf.txt"
+  printf 'x\r\ny\r\n' >"$T/crlf.txt"
+  start "$T/p.md" || return 1
+  key ctrl+Home End
+  clip_uris "$T/lf.txt"
+  key ctrl+v
+  wait_log '파일 넣음' || { clip_stop; return 1; }
+  clip_stop
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" "one\r\n\`$T/lf.txt\`\r\n\`\`\`\r\na\tb \r\nc\r\n\`\`\`\r\n\r\ntwo\r\n" || return 1
+  printf 'one\n' >"$T/q.md"
+  start "$T/q.md" || return 1
+  clip_uris "$T/crlf.txt"
+  key ctrl+v
+  wait_log '파일 넣음' || { clip_stop; return 1; }
+  clip_stop
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/q.md" "one\n\`$T/crlf.txt\`\n\`\`\`\nx\ny\n\`\`\`\n"
+}
+
+t_file_undo() {   # FILE-5: Ctrl+Z 한 번에 넣은 것 전체(파일 여럿)를 되돌림, 뒤에 친 글자와 합치지 않음, 알림 거둠
+  new_case file_undo
+  printf '앞\n' >"$T/p.md"
+  printf '1\n2\n' >"$T/a.txt"; printf '3\n' >"$T/b.txt"
+  start "$T/p.md" || return 1
+  typ 'abc'
+  clip_uris "$T/a.txt" "$T/b.txt"
+  key ctrl+v
+  wait_log '파일 넣음 (내용 2' || { clip_stop; return 1; }
+  key ctrl+z
+  sleep 0.3
+  grep -a '안내 줄 상태' "$T/log" | tail -1 | grep -q 'default' || { echo "  되돌린 뒤에도 알림이 남음"; return 1; }
+  key ctrl+v
+  for _ in $(seq 60); do [[ $(grep -ac '파일 넣음' "$T/log") = 2 ]] && break; sleep 0.05; done
+  clip_stop
+  typ 'x'
+  key ctrl+z
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" "앞\nabc\n\`$T/a.txt\`\n\`\`\`\n1\n2\n\`\`\`\n\`$T/b.txt\`\n\`\`\`\n3\n\`\`\`\n"
+}
+
+t_file_panel_defer() {   # FILE-4, D33: 기록 패널이 열린 동안 끝난 파일 읽기는 패널을 닫을 때 넣고, 패널에서는 파일 넣기를 막는다
+  new_case file_panel
+  printf '본문\n' >"$T/p.md"
+  printf 'data\n' >"$T/d.txt"
+  # 읽기가 패널을 연 뒤에 끝나게 시험용 지연 (텍스트 파일 읽기는 1ms도 안 걸림).
+  EXTRA_ENV="LMP_TEST_ATTACH_DELAY_MS=600" start "$T/p.md" || return 1
+  clip_uris "$T/d.txt"
+  xdotool key ctrl+v ctrl+r
+  wait_log '패널을 닫을 때 넣음' 160 || { clip_stop; return 1; }
+  clip_stop
+  sleep 0.3
+  grep -aq '파일 넣음' "$T/log" && { echo "  패널이 열린 동안 숨은 문서에 넣음"; return 1; }
+  # 패널에서 Ctrl+O·파일 버튼은 안내만.
+  key ctrl+o
+  wait_log '안내 줄 알림: 기록 패널에서는 파일을 넣을 수 없어요' || return 1
+  grep -aq '파일 선택 창 열기' "$T/log" && { echo "  패널에서 파일 선택 창을 엶"; return 1; }
+  key ctrl+r
+  wait_log '파일 넣음' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" "본문\n\`$T/d.txt\`\n\`\`\`\ndata\n\`\`\`\n"
+}
+
+t_file_close_wait() {   # FILE-4, D33: 붙이고 바로 Ctrl+Enter/신호 → 읽기를 기다려 내용까지 저장, 2초를 넘으면 머묾, Shift+Esc는 기다리지 않음
+  new_case file_close_wait
+  local how
+  seq 1 4000 >"$T/n.txt"
+  for how in save term; do
+    printf '로그:\n' >"$T/p.md"
+    EXTRA_ENV="LMP_TEST_ATTACH_DELAY_MS=500" start "$T/p.md" || return 1
+    clip_uris "$T/n.txt"
+    if [[ $how = save ]]; then xdotool key ctrl+v ctrl+Return; else xdotool key ctrl+v; kill -TERM "$PID"; fi
+    wait_exit 8
+    clip_stop
+    expect_rc 0 || return 1
+    grep -aq '이미지 1개 저장을 기다림' "$T/log" || { echo "  ($how) 기다리지 않음"; return 1; }
+    expect_bytes "$T/p.md" "로그:\n\`$T/n.txt\`\n\`\`\`\n$(seq -s '\n' 1 4000)\n\`\`\`\n" || return 1
+  done
+  # 2초 안에 끝나지 않으면 저장 닫기는 닫지 않고 머물며 알린다 (D33). 끝난 뒤 다시 닫으면 내용까지.
+  printf '로그:\n' >"$T/p.md"; rm -f "$T/log"
+  EXTRA_ENV="LMP_TEST_ATTACH_DELAY_MS=3000" start "$T/p.md" || return 1
+  clip_uris "$T/n.txt"
+  xdotool key ctrl+v ctrl+Return
+  wait_log '안내 줄 알림: 이미지·파일을 넣는 중이에요' 80 || { clip_stop; return 1; }
+  alive || { echo "  2초를 넘겼는데 닫힘"; clip_stop; return 1; }
+  wait_log '파일 넣음' 60 || { clip_stop; return 1; }
+  clip_stop
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" "로그:\n\`$T/n.txt\`\n\`\`\`\n$(seq -s '\n' 1 4000)\n\`\`\`\n" || return 1
+  printf 'orig\n' >"$T/p.md"
+  EXTRA_ENV="LMP_TEST_ATTACH_DELAY_MS=500" start "$T/p.md" || return 1
+  clip_uris "$T/n.txt"
+  xdotool key ctrl+v shift+Escape
+  wait_exit 8
+  clip_stop
+  expect_rc 0 && expect_bytes "$T/p.md" 'orig\n'
+}
+
+t_file_settings() {   # FILE-3·4, SET-5: 설정 창 편집 페이지의 파일 넣기 단축키 줄과 넣는 방식·한도
+  new_case file_settings
+  write_config <<'EOF2'
+# 내 설정
+[files]
+max_bytes = 262144
+EOF2
+  EXTRA_ENV="LMP_SETTINGS_PAGE=edit" start_settings || return 1
+  shot file_settings_edit
+  sclick 533 423                       # 파일 넣기 [변경]
+  grep -q '단축키 캡처 시작: InsertFile' "$T/slog" || { echo "  캡처 상태가 아님"; return 1; }
+  key ctrl+r
+  grep -qF "단축키 거부: Ctrl+R은(는) 이미 '기록 열기'" "$T/slog" || { echo "  겹치는 조합을 거부하지 않음"; return 1; }
+  key ctrl+shift+i
+  cfg_has 'insert_file = "Ctrl+Shift+I"' || return 1
+  cfg_has 'max_bytes = 262144' || return 1
+  [[ "$(head -1 "$(config_file)")" = "# 내 설정" ]] || { echo "  첫 줄 주석이 사라짐"; return 1; }
+  kill "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null
+  # 바꾼 단축키와 툴팁이 편집 창에 반영된다 (Ctrl+Shift+I = 파일 선택 창).
+  printf '' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+shift+i
+  wait_log '파일 선택 창 열기 (Files, Content)' || return 1
+  kill_case; return 0
+}
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
@@ -2597,7 +2914,9 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   image_cleanup image_button_dialog image_drop
   table_indent_first_line table_twin_prefix table_quoted lone_cr_paste
   hist_search_preedit_enter hist_paste_in_panel
-  image_close_wait image_panel_defer image_doc_replaced image_cleanup_drafts)
+  image_close_wait image_panel_defer image_doc_replaced image_cleanup_drafts
+  file_button_dialog file_shortcut file_drop file_paste_uri file_too_big file_reject file_crlf file_undo
+  file_panel_defer file_close_wait file_settings)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")
