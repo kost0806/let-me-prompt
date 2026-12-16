@@ -588,8 +588,17 @@ window.lmp.solid-csd {{
 window.lmp.maximized, window.lmp.tiled, window.lmp.fullscreen {{
   border-radius: 0;
 }}
+window.lmp > .titlebar.lmp-titlebar, window.lmp > windowhandle.lmp-titlebar {{
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: none;
+}}
 .lmp-topbar {{
-  min-height: 34px;
+  min-height: 33px; /* + 아래 테두리 1px = 34px (§4.7, 시안 Main) */
   padding: 0 4px 0 12px;
   background-color: {bar_bg};
   border-bottom: 1px solid {divider};

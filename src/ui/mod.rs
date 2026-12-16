@@ -1071,6 +1071,9 @@ fn build_topbar(file_name: &str, history_tip: &str) -> (gtk::WindowHandle, Topba
     bar.append(&close);
 
     let handle = gtk::WindowHandle::new();
+    // GTK 기본 테마는 `.titlebar`(set_titlebar가 붙임)에 머리 막대 규칙(min-height 46px, 테두리·그림자)을 준다.
+    // 이 클래스로 그것을 지워 바 높이를 시안대로 34px로 둔다 (theme.rs `.lmp-titlebar`).
+    handle.add_css_class("lmp-titlebar");
     handle.set_child(Some(&bar));
     (
         handle,
