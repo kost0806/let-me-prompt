@@ -27,11 +27,12 @@ GEN="$ROOT/target/release/examples/bench_doc"
 [[ -x "$BIN" && -x "$GEN" ]] || { echo "cargo build --release && cargo build --release --example bench_doc 먼저" >&2; exit 2; }
 
 WORK="$(mktemp -d /tmp/lmp-perf.XXXXXX)"
-DISP=":$(( 500 + RANDOM % 400 ))"
-Xvfb "$DISP" -screen 0 1024x768x24 -ac -nolisten tcp >/dev/null 2>&1 &
-XVFB_PID=$!
-trap 'kill $PID 2>/dev/null; wait $PID 2>/dev/null; kill $XVFB_PID 2>/dev/null; rm -rf "$WORK"' EXIT
-for _ in $(seq 50); do DISPLAY=$DISP xdotool getdisplaygeometry >/dev/null 2>&1 && break; sleep 0.1; done
+# shellcheck source=tests/xvfb.sh
+. "$ROOT/tests/xvfb.sh"
+PID="" XVFB_PID=""
+trap '[[ -n "$PID" ]] && { kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; }; [[ -n "$XVFB_PID" ]] && kill "$XVFB_PID" 2>/dev/null; rm -rf "$WORK"' EXIT
+# 빈 디스플레이 번호에 우리 Xvfb를 띄운다 (DISP·XVFB_PID). 못 띄우면 "[환경 오류]"로 종료 코드 3.
+xvfb_start "$WORK" 1024x768x24
 export LC_ALL=C.UTF-8 DISPLAY="$DISP" GDK_BACKEND=x11 GSK_RENDERER="${GSK_RENDERER:-cairo}" NO_AT_BRIDGE=1
 unset DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY
 
