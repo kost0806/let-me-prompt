@@ -13,6 +13,7 @@
 //! font = ""               # 본문 글꼴 (비우면 시스템 기본 한글 글꼴)
 //! mono_font = ""          # 고정폭 글꼴 (비우면 monospace)
 //! font_size = 14          # 본문 px (제목·코드는 비율대로)
+//! syntax_highlight = true # 코드 블록 문법 강조 (SYN-3)
 //!
 //! [window]
 //! width = 600
@@ -27,6 +28,7 @@
 //! save_and_close = "Ctrl+Enter"
 //! discard_and_close = "Shift+Esc"
 //! open_history = "Ctrl+R"
+//! insert_file = "Ctrl+O"
 //!
 //! [history]
 //! enabled = true
@@ -34,6 +36,13 @@
 //!
 //! [images]
 //! keep_days = 7
+//!
+//! [files]
+//! insert = "content"      # content | path  (FILE-3)
+//! max_bytes = 262144      # 넣을 파일 크기 한도 (FILE-4)
+//! max_lines = 5000
+//! [update]
+//! check = true          # 편집 창이 하루 한 번 새 버전 확인 (UPD-5)
 //! ```
 
 use std::fs::{self, OpenOptions};
@@ -43,6 +52,7 @@ use std::path::{Path, PathBuf};
 
 use toml_edit::{DocumentMut, Item, Table, Value};
 
+use crate::files::InsertMode;
 use crate::shortcut::{Action, Shortcut, Shortcuts};
 use crate::theme::ThemeChoice;
 
@@ -113,6 +123,8 @@ pub struct Config {
     pub mono_font: Option<String>,
     /// 본문 글자 크기 (px).
     pub font_size: u32,
+    /// 코드 블록 문법 강조 (SYN-3, `[appearance] syntax_highlight`).
+    pub syntax_highlight: bool,
     pub width: i32,
     pub height: i32,
     pub remember_size: bool,
@@ -123,6 +135,13 @@ pub struct Config {
     pub history_limit: usize,
     /// 이미지 보관 기간 (일, IMG-7). 이미지 기능은 다음 단계에서 쓴다.
     pub image_keep_days: u32,
+    /// 파일 넣기 방식 (FILE-3).
+    pub file_insert: InsertMode,
+    /// 파일 넣기 크기 한도 (FILE-4).
+    pub file_max_bytes: u64,
+    pub file_max_lines: usize,
+    /// 편집 창의 하루 한 번 업데이트 확인 (UPD-5, D38). 기본 켬.
+    pub update_check: bool,
 }
 
 impl Default for Config {
@@ -132,6 +151,7 @@ impl Default for Config {
             font: None,
             mono_font: None,
             font_size: 14,
+            syntax_highlight: true,
             width: 600,
             height: 320,
             remember_size: true,
@@ -141,6 +161,10 @@ impl Default for Config {
             history_enabled: true,
             history_limit: crate::history::DEFAULT_LIMIT,
             image_keep_days: 7,
+            file_insert: InsertMode::Content,
+            file_max_bytes: crate::files::DEFAULT_MAX_BYTES,
+            file_max_lines: crate::files::DEFAULT_MAX_LINES,
+            update_check: true,
         }
     }
 }
@@ -152,6 +176,7 @@ pub enum Field {
     Font,
     MonoFont,
     FontSize,
+    SyntaxHighlight,
     Width,
     Height,
     RememberSize,
@@ -161,6 +186,10 @@ pub enum Field {
     HistoryEnabled,
     HistoryLimit,
     ImageKeepDays,
+    FileInsert,
+    FileMaxBytes,
+    FileMaxLines,
+    UpdateCheck,
 }
 
 impl Field {
@@ -170,6 +199,7 @@ impl Field {
             Field::Font => ("appearance", "font"),
             Field::MonoFont => ("appearance", "mono_font"),
             Field::FontSize => ("appearance", "font_size"),
+            Field::SyntaxHighlight => ("appearance", "syntax_highlight"),
             Field::Width => ("window", "width"),
             Field::Height => ("window", "height"),
             Field::RememberSize => ("window", "remember_size"),
@@ -179,6 +209,10 @@ impl Field {
             Field::HistoryEnabled => ("history", "enabled"),
             Field::HistoryLimit => ("history", "limit"),
             Field::ImageKeepDays => ("images", "keep_days"),
+            Field::FileInsert => ("files", "insert"),
+            Field::FileMaxBytes => ("files", "max_bytes"),
+            Field::FileMaxLines => ("files", "max_lines"),
+            Field::UpdateCheck => ("update", "check"),
         }
     }
 }
@@ -285,6 +319,12 @@ pub fn parse(src: &str) -> Loaded {
             &format!("{FONT_SIZE_MIN}~{FONT_SIZE_MAX} 사이 정수"),
             |v| int_in(v, FONT_SIZE_MIN as i64, FONT_SIZE_MAX as i64).map(|i| i as u32),
         ),
+        syntax_highlight: r.get(
+            Field::SyntaxHighlight,
+            d.syntax_highlight,
+            "true 또는 false",
+            |v| v.as_bool(),
+        ),
         width: r.get(
             Field::Width,
             d.width,
@@ -333,6 +373,52 @@ pub fn parse(src: &str) -> Loaded {
             d.image_keep_days,
             &format!("{KEEP_DAYS_MIN}~{KEEP_DAYS_MAX} 사이 정수"),
             |v| int_in(v, KEEP_DAYS_MIN as i64, KEEP_DAYS_MAX as i64).map(|i| i as u32),
+        ),
+        file_insert: r.get(
+            Field::FileInsert,
+            d.file_insert,
+            "content, path 중 하나",
+            |v| v.as_str().and_then(InsertMode::parse),
+        ),
+        file_max_bytes: r.get(
+            Field::FileMaxBytes,
+            d.file_max_bytes,
+            &format!(
+                "{}~{} 사이 정수(바이트)",
+                crate::files::MAX_BYTES_MIN,
+                crate::files::MAX_BYTES_MAX
+            ),
+            |v| {
+                int_in(
+                    v,
+                    crate::files::MAX_BYTES_MIN as i64,
+                    crate::files::MAX_BYTES_MAX as i64,
+                )
+                .map(|i| i as u64)
+            },
+        ),
+        file_max_lines: r.get(
+            Field::FileMaxLines,
+            d.file_max_lines,
+            &format!(
+                "{}~{} 사이 정수",
+                crate::files::MAX_LINES_MIN,
+                crate::files::MAX_LINES_MAX
+            ),
+            |v| {
+                int_in(
+                    v,
+                    crate::files::MAX_LINES_MIN as i64,
+                    crate::files::MAX_LINES_MAX as i64,
+                )
+                .map(|i| i as usize)
+            },
+        ),
+        update_check: r.get(
+            Field::UpdateCheck,
+            d.update_check,
+            "true 또는 false",
+            |v| v.as_bool(),
         ),
     };
     for a in Action::ALL {
@@ -433,6 +519,7 @@ impl Config {
             Field::Font => Value::from(self.font.clone().unwrap_or_default()),
             Field::MonoFont => Value::from(self.mono_font.clone().unwrap_or_default()),
             Field::FontSize => Value::from(self.font_size as i64),
+            Field::SyntaxHighlight => Value::from(self.syntax_highlight),
             Field::Width => Value::from(self.width as i64),
             Field::Height => Value::from(self.height as i64),
             Field::RememberSize => Value::from(self.remember_size),
@@ -442,6 +529,10 @@ impl Config {
             Field::HistoryEnabled => Value::from(self.history_enabled),
             Field::HistoryLimit => Value::from(self.history_limit as i64),
             Field::ImageKeepDays => Value::from(self.image_keep_days as i64),
+            Field::FileInsert => Value::from(self.file_insert.as_str()),
+            Field::FileMaxBytes => Value::from(self.file_max_bytes as i64),
+            Field::FileMaxLines => Value::from(self.file_max_lines as i64),
+            Field::UpdateCheck => Value::from(self.update_check),
         }
     }
 }
@@ -579,6 +670,7 @@ theme = "dark"
 font = "NanumGothic"
 mono_font = " JetBrains Mono "
 font_size = 16
+syntax_highlight = false
 [window]
 width = 800
 height = 400
@@ -595,6 +687,12 @@ enabled = false
 limit = 50
 [images]
 keep_days = 30
+[files]
+insert = "path"
+max_bytes = 4096
+max_lines = 100
+[update]
+check = false
 "#;
         let l = parse(src);
         assert!(l.warnings.is_empty(), "{:?}", l.warnings);
@@ -604,11 +702,38 @@ keep_days = 30
         assert_eq!(c.mono_font.as_deref(), Some("JetBrains Mono"));
         assert_eq!((c.font_size, c.width, c.height), (16, 800, 400));
         assert!(!c.remember_size && !c.list_continuation && !c.history_enabled);
+        assert!(!c.syntax_highlight);
         assert_eq!(c.indent, Indent::Tab);
         assert_eq!(c.shortcuts.save_close.to_string(), "Ctrl+S");
         assert_eq!(c.shortcuts.discard_close.to_string(), "Ctrl+Shift+Q");
         assert_eq!(c.shortcuts.open_history.to_string(), "Alt+H");
         assert_eq!((c.history_limit, c.image_keep_days), (50, 30));
+        assert_eq!(c.file_insert, InsertMode::Path);
+        assert_eq!((c.file_max_bytes, c.file_max_lines), (4096, 100));
+        assert!(!c.update_check);
+    }
+
+    #[test]
+    fn file_values_checked() {
+        let l = parse(
+            "[files]\ninsert = \"all\"\nmax_bytes = 10\nmax_lines = \"5\"\n[shortcuts]\ninsert_file = \"Ctrl+R\"\n",
+        );
+        let d = Config::default();
+        assert_eq!(l.config.file_insert, d.file_insert);
+        assert_eq!(l.config.file_max_bytes, d.file_max_bytes);
+        assert_eq!(l.config.file_max_lines, d.file_max_lines);
+        // 파일 넣기 단축키가 기록 열기와 겹치면 단축키 모두 기본값 (D22).
+        assert_eq!(l.config.shortcuts, Shortcuts::default());
+        let keys: Vec<&str> = l.warnings.iter().map(|w| w.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "files.insert",
+                "files.max_bytes",
+                "files.max_lines",
+                "shortcuts"
+            ]
+        );
     }
 
     #[test]
@@ -617,6 +742,7 @@ keep_days = 30
 [appearance]
 theme = "purple"
 font_size = 300
+syntax_highlight = "yes"
 [window]
 width = "wide"
 [editing]
@@ -638,15 +764,17 @@ open_history = "Ctrl+Banana"
             [
                 "appearance.theme",
                 "appearance.font_size",
+                "appearance.syntax_highlight",
                 "window.width",
                 "editing.indent",
                 "shortcuts.save_and_close",
                 "shortcuts.open_history"
             ]
         );
-        assert!(l.warnings[4].reason.contains("입력기"));
+        assert!(l.config.syntax_highlight);
+        assert!(l.warnings[5].reason.contains("입력기"));
         let n = l.notice().unwrap();
-        assert!(n.contains("6개"), "{n}");
+        assert!(n.contains("7개"), "{n}");
     }
 
     #[test]
@@ -736,14 +864,21 @@ open_history = "Ctrl+Banana"
             font_size: 20,
             indent: Indent::Spaces4,
             history_limit: 300,
+            syntax_highlight: false,
+            file_insert: InsertMode::Path,
+            file_max_bytes: 65536,
+            file_max_lines: 1000,
+            update_check: false,
             ..Config::default()
         };
+        c.shortcuts.insert_file = Shortcut::parse("Alt+O").unwrap();
         c.shortcuts.open_history = Shortcut::parse("Ctrl+H").unwrap();
         let fields = [
             Field::Theme,
             Field::Font,
             Field::MonoFont,
             Field::FontSize,
+            Field::SyntaxHighlight,
             Field::Width,
             Field::Height,
             Field::RememberSize,
@@ -755,6 +890,11 @@ open_history = "Ctrl+Banana"
             Field::HistoryEnabled,
             Field::HistoryLimit,
             Field::ImageKeepDays,
+            Field::Shortcut(Action::InsertFile),
+            Field::FileInsert,
+            Field::FileMaxBytes,
+            Field::FileMaxLines,
+            Field::UpdateCheck,
         ];
         let mut s = String::new();
         for f in fields {

@@ -23,6 +23,7 @@ use crate::preview::{
     Analysis, Deco, LineRender, Style, UnitKind, analyze, analyze_with_lines, fit_offset,
     lines_from_lengths, split_lines,
 };
+use crate::syntax::Tok;
 use crate::theme::Palette;
 
 use super::behavior::EditState;
@@ -125,6 +126,8 @@ struct Inner {
     /// 지금 원문으로 보이는 줄.
     raw: Range<usize>,
     text_dirty: bool,
+    /// 분석한 원문 (코드 블록 강조가 블록 글자를 읽는다, SYN-1).
+    text: String,
 }
 
 pub struct Preview {
@@ -177,6 +180,13 @@ pub struct Preview {
     h_scale: [f64; 6],
     /// 기록 미리 보기: 빈 줄을 낮게 접는 태그.
     blank_tag: Option<gtk::TextTag>,
+    /// 코드 블록 문법 강조 (SYN-1~4): 켜짐(설정), 블록 토큰 캐시.
+    syntax_on: bool,
+    syntax: RefCell<crate::syntax::Cache>,
+    /// 창이 뜨기 전 첫 칠하기에서 강조할 줄 (나머지는 창이 뜬 뒤, SYN-4). `None` = 모든 줄.
+    syntax_only: Cell<Option<Range<usize>>>,
+    /// 첫 칠하기에서 강조를 미룬 줄이 있다: 창이 뜨면 다시 훑는다.
+    syntax_deferred: Cell<bool>,
     me: Weak<Self>,
 }
 
@@ -262,6 +272,7 @@ impl Preview {
                 bases: Vec::new(),
                 raw: 0..0,
                 text_dirty: true,
+                text: String::new(),
             }),
             colors: RefCell::new(Colors::new(palette)),
             scheduled: Cell::new(false),
@@ -287,6 +298,10 @@ impl Preview {
             font_scale: opts.font_scale,
             h_scale,
             blank_tag,
+            syntax_on: crate::syntax::enabled(),
+            syntax: RefCell::new(crate::syntax::Cache::default()),
+            syntax_only: Cell::new(None),
+            syntax_deferred: Cell::new(false),
             me: me.clone(),
         });
         this.set_palette(palette);
@@ -326,6 +341,17 @@ impl Preview {
         }
         this.attach_click();
         this.attach_anchor();
+        {
+            // 첫 칠하기에서 미룬 문법 강조를 창이 뜬 뒤 유휴 시간에 (SYN-4).
+            let w = Rc::downgrade(&this);
+            view.connect_map(move |_| {
+                if let Some(p) = w.upgrade()
+                    && p.syntax_deferred.replace(false)
+                {
+                    p.resweep();
+                }
+            });
+        }
         this.render();
         this
     }
@@ -591,6 +617,7 @@ impl Preview {
         if text_changed {
             let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
             inner.analysis = analyze_with_lines(&text, self.mode, buffer_lines(&buffer, &text));
+            inner.text = text.into();
             inner.text_dirty = false;
         }
         let t_parse = t0.elapsed();
@@ -632,30 +659,57 @@ impl Preview {
         let mut painted = 0;
         if text_changed {
             // 구조가 크게 바뀌어도(펜스 열기) 보이는 근처만 지금 칠하고 나머지는 유휴 시간에 (NFR-3).
-            let near = if self.view.is_mapped() && !reset {
+            let mapped = self.view.is_mapped();
+            let near = if mapped && !reset {
                 self.near_lines(n)
             } else {
                 0..n
             };
+            // 창이 뜨기 전 전체 칠하기 (SYN-4): 문법 강조는 커서 근처만 지금, 나머지는 창이 뜬 뒤 유휴 시간에
+            // (`connect_map` → resweep). 긴 코드 블록 문서에서 첫 프레임을 늦추지 않게.
+            if !mapped && self.syntax_on {
+                let c = l0.min(l1);
+                self.syntax_only
+                    .set(Some(c.saturating_sub(NEAR_LINES)..c + 2 * NEAR_LINES));
+            }
             for line in near.clone() {
                 painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
             }
-            for line in raw.clone().chain(old_raw.start.min(n)..old_raw.end.min(n)) {
-                if !near.contains(&line) {
-                    painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
+            self.syntax_only.set(None);
+            // 보이는 곳 밖의 원문 줄 (SYN-4): 원문 줄 범위가 그대로면(커서가 같은 블록 안에서 입력) 모두,
+            // 바뀌었으면 보이는 곳 아래 줄은 유휴 시간에 칠한다 (위 줄은 화면 위치에 영향이 있어 지금).
+            // 긴 코드 블록 안 입력·펜스 치기마다 블록 전체의 강조 태그를 다시 붙이지 않게.
+            if raw != old_raw {
+                for line in raw.clone().chain(old_raw.start.min(n)..old_raw.end.min(n)) {
+                    if line < near.start {
+                        painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
+                    }
                 }
             }
             if near != (0..n) {
                 self.sweep.set(Some(0));
             } else {
                 self.sweep.set(None);
+                self.syntax.borrow_mut().prune();
             }
         } else {
-            for line in old_raw.start.min(n)..old_raw.end.min(n) {
-                painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
+            // 커서만 움직임: 보이는 곳 아래의 원문 줄은 유휴 시간에 (위와 같은 이유, 긴 코드 블록에 드나들 때).
+            let below = if self.view.is_mapped() {
+                self.near_lines(n).end
+            } else {
+                n
+            };
+            let mut later = false;
+            for line in (old_raw.start.min(n)..old_raw.end.min(n)).chain(raw.clone()) {
+                if line < below {
+                    painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
+                } else {
+                    later = true;
+                }
             }
-            for line in raw.clone() {
-                painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
+            if later {
+                let from = self.sweep.get().map_or(below, |p| p.min(below));
+                self.sweep.set(Some(from));
             }
         }
         inner.raw = raw;
@@ -737,6 +791,7 @@ impl Preview {
         self.sweep.set(if done { None } else { Some(pos) });
         if done {
             self.blocks.borrow_mut().prune();
+            self.syntax.borrow_mut().prune();
         }
         if painted > 0 {
             self.view.queue_draw();
@@ -772,6 +827,18 @@ impl Preview {
         let p = self.compute(inner, line, raw.contains(&line));
         if inner.applied[line].as_ref() == Some(&p) {
             return false;
+        }
+        // 원문/렌더링 표시(`raw`)만 바뀌었으면 태그는 그대로 둔다: 원문 줄 배경은 장식으로 그린다 (paint).
+        // 커서가 긴 코드 블록에 드나들 때 블록 전체(강조 태그 포함)를 다시 붙이지 않게 (SYN-4).
+        if let Some(old) = inner.applied[line].as_mut()
+            && old.r.spans == p.r.spans
+            && old.r.decos == p.r.decos
+            && old.block_h == p.block_h
+            && old.pads == p.pads
+            && old.note == p.note
+        {
+            old.r.raw = p.r.raw;
+            return true;
         }
         let prev = if line > 0 {
             inner.bases[line - 1]
@@ -813,6 +880,34 @@ impl Preview {
         } else {
             Vec::new()
         };
+        // 코드 블록 문법 강조 (SYN-1): 커서가 블록 안(원문)이어도 그대로 칠한다.
+        let only = self.syntax_only.take();
+        let now = only.as_ref().is_none_or(|r| r.contains(&line));
+        self.syntax_only.set(only);
+        if let Some((cb, idx, _)) = inner.analysis.code_line(line).filter(|_| self.syntax_on)
+            && (now || {
+                self.syntax_deferred.set(true);
+                false
+            })
+        {
+            let toks = self.syntax.borrow_mut().get(cb.key, || {
+                let t0 = Instant::now();
+                let v = crate::syntax::highlight_lines(
+                    cb.lang,
+                    inner.analysis.code_texts(cb, &inner.text),
+                );
+                crate::logging::log(&format!(
+                    "문법 강조: {:?} {}줄 {:.2}ms",
+                    cb.lang,
+                    v.len(),
+                    t0.elapsed().as_secs_f64() * 1000.0
+                ));
+                v
+            });
+            if let Some(lt) = toks.get(idx) {
+                r.spans.extend(inner.analysis.syntax_spans(line, lt));
+            }
+        }
         Painted {
             r,
             block_h,
@@ -1134,6 +1229,16 @@ impl Preview {
         }
         if let Some(t) = self.tags.get(&Style::Code) {
             t.set_background_rgba(Some(&rgba(p.code_bg)));
+        }
+        for (tok, c) in [
+            (Tok::Keyword, p.syn_keyword),
+            (Tok::Str, p.syn_string),
+            (Tok::Comment, p.syn_comment),
+            (Tok::Num, p.syn_number),
+            (Tok::Type, p.syn_type),
+            (Tok::Func, p.syn_func),
+        ] {
+            fg(Style::Syn(tok), c);
         }
         self.view.queue_draw();
     }
@@ -1570,12 +1675,31 @@ impl LineText {
 /// (단독 `\r` 뒤에 `\n`을 넣으면 `\r\n`이어도 두 줄). 맞지 않으면(있어서는 안 됨) 문자열 규칙으로.
 fn buffer_lines(buffer: &gtk::TextBuffer, text: &str) -> Vec<crate::preview::Line> {
     let n = buffer.line_count().max(1) as usize;
-    let mut lens = Vec::with_capacity(n);
+    // 줄 시작의 글자 위치(char offset)를 모아 원문에서 바이트로 바꾼다. `bytes_in_line`은 그 줄의 태그 경계
+    // 조각을 모두 훑어서, 코드 블록 강조 태그가 많은 문서(2,000줄)에서 줄마다 부르면 입력마다 2ms 넘게 들었다 (SYN-4).
+    // 줄 시작 글자 위치는 GTK B-트리가 줄 단위로 세어 두므로 조각을 훑지 않는다.
+    let mut starts = Vec::with_capacity(n);
     let mut it = buffer.start_iter();
     for _ in 0..n {
-        lens.push(it.bytes_in_line().max(0) as usize);
+        starts.push(it.offset().max(0) as usize);
         it.forward_line();
     }
+    let mut lens = Vec::with_capacity(n);
+    let mut chars = text
+        .char_indices()
+        .map(|(b, _)| b)
+        .chain(std::iter::once(text.len()));
+    let (mut ci, mut cb) = (0usize, chars.next().unwrap_or(0));
+    let mut prev = 0usize;
+    for &c in starts.iter().skip(1) {
+        while ci < c {
+            ci += 1;
+            cb = chars.next().unwrap_or(text.len());
+        }
+        lens.push(cb - prev);
+        prev = cb;
+    }
+    lens.push(text.len().saturating_sub(prev));
     lines_from_lengths(text, &lens).unwrap_or_else(|| {
         crate::logging::log(&format!(
             "버퍼 줄 길이가 원문과 맞지 않음 (줄 {n}, 합 {} / {}): 문자열로 나눔",
@@ -1777,6 +1901,10 @@ fn create_tags(
         t.set_family(Some(&crate::theme::fonts().mono_pango()));
         t.set_scale(CODE_SCALE);
     });
+    // 코드 블록 문법 강조 (SYN-1): 색만 (set_palette). 인용 글자색(Quote)보다 나중이라 우선한다.
+    for tok in Tok::ALL {
+        add(Style::Syn(tok), &|_| {});
+    }
     add(Style::Syntax, &|_| {});
     add(Style::LinkPath, &|_| {});
     add(Style::Conceal, &|t| {

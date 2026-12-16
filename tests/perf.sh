@@ -8,11 +8,16 @@
 #   PERF_BIGTABLE=1 tests/perf.sh       # 아주 큰 표(300행×6열, D32)를 붙여 넣고 그 뒤 입력도 잰다 (PERF_BIGTABLE=150x30처럼 크기 지정)
 #   PERF_IMAGES=30 tests/perf.sh        # 이미지 줄 30개 (1280×720 PNG 썸네일, IMG-5) + 이미지 드나들기
 #   PERF_IMAGES=30 PERF_LINES=300 tests/perf.sh   # 이미지가 빽빽한 짧은 문서 (화면마다 썸네일 여러 개)
+#   PERF_CODE=1 tests/perf.sh           # 코드 블록 문서 (SYN-4): 2,000줄짜리 rust 코드 블록 하나, 블록 안에서 입력
+#   PERF_CODE=40 tests/perf.sh          # 같은 2,000줄을 언어가 다른 코드 블록 40개로 (rust·python·ts·sh)
+#   PERF_CODE=1 PERF_SYNTAX=off tests/perf.sh   # 비교: 문법 강조 끔 ([appearance] syntax_highlight = false)
 #
 # lmp는 LMP_LOG가 켜져 있으면 키를 받은 때부터 그 뒤 첫 프레임을 다 그린 때(frame clock after-paint)까지를
 # "키→프레임"으로, 라이브 프리뷰 다시 칠하기 시간을 "프리뷰:"로 로그에 남긴다. 이 스크립트는 Xvfb에서
 # 문서 가운데에 커서를 두고 글자 입력·줄 이동·구조가 바뀌는 입력을 보낸 뒤 그 값을 모아 요약한다.
 set -u
+# 편집 창의 업데이트 자동 확인(UPD-5)을 끈다: GitHub에 접속하지 않고, 측정을 흔들지 않게.
+export LMP_UPDATE_CHECK=0
 # 바깥 XDG 설정(GitHub 러너는 XDG_CONFIG_HOME 등을 미리 정해 둠)이 테스트의 HOME 대신 쓰이지 않게 비운다.
 # 테스트마다 HOME·XDG_DATA_HOME·XDG_RUNTIME_DIR를 따로 준다.
 unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CONFIG_DIRS 2>/dev/null || true
@@ -56,14 +61,18 @@ for i in range(n):
         f.write(json.dumps(meta, ensure_ascii=False).encode() + b"\n" + body.encode())
 PY
 fi
-"$GEN" "${PERF_LINES:-2000}" "${PERF_TABLES:-0}" "${PERF_IMAGES:-0}" "$WORK/img" >"$WORK/doc.md"
-echo "문서: $(wc -l <"$WORK/doc.md")줄, $(wc -c <"$WORK/doc.md")바이트, 표 ${PERF_TABLES:-0}개, 이미지 ${PERF_IMAGES:-0}개, 렌더러 $GSK_RENDERER"
+"$GEN" "${PERF_LINES:-2000}" "${PERF_TABLES:-0}" "${PERF_IMAGES:-0}" "$WORK/img" "${PERF_CODE:-0}" >"$WORK/doc.md"
+if [[ "${PERF_SYNTAX:-on}" = off ]]; then
+  mkdir -p "$WORK/.config/lmp"; printf '[appearance]\nsyntax_highlight = false\n' >"$WORK/.config/lmp/config.toml"
+fi
+echo "문서: $(wc -l <"$WORK/doc.md")줄, $(wc -c <"$WORK/doc.md")바이트, 표 ${PERF_TABLES:-0}개, 이미지 ${PERF_IMAGES:-0}개, 코드 블록 ${PERF_CODE:-0}개(강조 ${PERF_SYNTAX:-on}), 렌더러 $GSK_RENDERER"
 LMP_LOG="$WORK/log" HOME="$WORK" XDG_DATA_HOME="$WORK" XDG_RUNTIME_DIR="$WORK" "$BIN" "$WORK/doc.md" &
 PID=$!
 for _ in $(seq 100); do WID="$(xdotool search --onlyvisible --pid "$PID" 2>/dev/null | head -1)"; [[ -n "$WID" ]] && break; sleep 0.05; done
 for _ in $(seq 100); do grep -q '첫 프레임' "$WORK/log" 2>/dev/null && break; sleep 0.05; done
 xdotool windowfocus --sync "$WID"; sleep 0.5
 grep -a '프리뷰:' "$WORK/log" | head -1 | sed 's/.*프리뷰:/처음 칠하기:/'
+grep -a '첫 프레임' "$WORK/log" | head -1 | sed 's/.*첫 프레임/첫 프레임/'
 if [[ "${PERF_IMAGES:-0}" -gt 0 ]]; then
   # 썸네일 디코딩(첫 프레임 뒤, 작업 스레드)이 끝날 때까지 기다린다.
   for _ in $(seq 100); do [[ "$(grep -ac '썸네일:' "$WORK/log")" -ge "$PERF_IMAGES" ]] && break; sleep 0.1; done
@@ -101,6 +110,16 @@ phase "줄 이동 ↓↑"   xdotool key --delay 60 $(printf 'Down %.0s' $(seq 15
 phase "Enter"        xdotool key --delay 80 $(printf 'Return %.0s' $(seq 10))
 # 구조가 바뀌는 입력: 줄 앞에 ``` 를 쳐서 아래 문서 전체가 코드 블록이 됐다가 돌아온다 (전체 다시 칠하기).
 phase "펜스 열고 닫기" xdotool key --delay 150 Home grave grave grave BackSpace BackSpace BackSpace
+if [[ "${PERF_CODE:-0}" -gt 0 ]]; then
+  # SYN-4: 블록 안에서 여러 줄 문자열·주석을 열고 닫기 (아래 줄 전체 상태가 바뀜), 블록 안 스크롤.
+  phase "블록 주석 열고 닫기" xdotool key --delay 150 Home slash asterisk BackSpace BackSpace
+  phase "따옴표 열고 닫기" xdotool key --delay 150 End quotedbl BackSpace quotedbl BackSpace
+  phase "블록 안 Page↓"     xdotool key --delay 80 $(printf 'Page_Down %.0s' $(seq 10))
+  # 블록 밖 ↔ 안 (원문 전환, 블록 전체가 원문 줄): 문서 끝(닫는 펜스 아래 빈 줄)에서 위아래로.
+  xdotool key ctrl+End; sleep 0.5
+  phase "블록 드나들기"      xdotool key --delay 120 Up Up Down Down Up Up Down Down Up Up Down Down
+  grep -a '문법 강조:' "$WORK/log" | sed 's/.*강조: [A-Za-z]* \([0-9]*\)줄 \([0-9.]*\)ms/\1 \2/' | awk '{n++; s+=$2; if ($2>m) m=$2} END {if (n) printf "블록 토큰 나누기 %d회 (블록마다 처음·내용이 바뀔 때) 합 %.1fms 최대 %.2fms\n", n, s, m}'
+fi
 if [[ "${PERF_TABLES:-0}" -gt 0 ]]; then
   # 표를 지나가며 원문↔격자 전환 (줄 이동 60회: 표 여러 개에 들어갔다 나온다).
   phase "표 드나들기 ↓"  xdotool key --delay 60 $(printf 'Down %.0s' $(seq 60))

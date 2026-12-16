@@ -29,6 +29,17 @@ const WIDTH: i32 = 600;
 const HEIGHT: i32 = 580;
 const SAVED_NOTE: &str = "바꾼 내용은 바로 저장됩니다";
 const KEEP_DAYS_CHOICES: [u32; 5] = [1, 3, 7, 14, 30];
+/// 파일 넣기 크기 한도 고르기 (FILE-4, 바이트).
+const FILE_BYTES_CHOICES: [u64; 6] = [
+    64 * 1024,
+    128 * 1024,
+    256 * 1024,
+    512 * 1024,
+    1024 * 1024,
+    4 * 1024 * 1024,
+];
+/// 파일 넣기 줄 수 한도 고르기 (FILE-4).
+const FILE_LINES_CHOICES: [u64; 5] = [1_000, 2_000, 5_000, 10_000, 50_000];
 
 pub fn run(args: Args, loaded: Loaded, path: Option<PathBuf>) -> i32 {
     // 설정 창은 하나만: 이미 떠 있으면 그 창을 앞으로 올려 달라고 알리고 바로 끝난다 (GTK 초기화 전).
@@ -593,7 +604,28 @@ impl SettingsWindow {
             &st,
         );
 
-        page.append(&section("모양", &[theme_row, body_row, mono_row, size_row]));
+        // 코드 블록 문법 강조 (SYN-3)
+        let syntax = switch(cfg.syntax_highlight);
+        syntax.update_property(&[gtk::accessible::Property::Label("코드 블록 문법 강조")]);
+        {
+            let w = Rc::downgrade(self);
+            syntax.connect_active_notify(move |sw| {
+                if let Some(s) = w.upgrade() {
+                    let on = sw.is_active();
+                    s.update(Field::SyntaxHighlight, |c| c.syntax_highlight = on);
+                }
+            });
+        }
+        let syntax_row = row(
+            "코드 블록 문법 강조",
+            Some(&sub("펜스 언어(```rust 등)에 따라 코드에 색을 입힙니다")),
+            &syntax,
+        );
+
+        page.append(&section(
+            "모양",
+            &[theme_row, body_row, mono_row, size_row, syntax_row],
+        ));
 
         // 창 크기
         let wh = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -683,6 +715,27 @@ impl SettingsWindow {
             &self.center_status(),
         );
         page.append(&section("창", &[size_win_row, remember_row, center_row]));
+
+        // UPD-5: 편집 창의 하루 한 번 업데이트 확인.
+        let upd = switch(cfg.update_check);
+        upd.update_property(&[gtk::accessible::Property::Label("새 버전 확인")]);
+        {
+            let w = Rc::downgrade(self);
+            upd.connect_active_notify(move |sw| {
+                if let Some(s) = w.upgrade() {
+                    let on = sw.is_active();
+                    s.update(Field::UpdateCheck, |c| c.update_check = on);
+                }
+            });
+        }
+        let upd_row = row(
+            "새 버전 확인",
+            Some(&sub(
+                "편집 창이 하루 한 번 GitHub에서 확인하고 안내 줄에 알립니다 (lmp update로 바꿈)",
+            )),
+            &upd,
+        );
+        page.append(&section("업데이트", &[upd_row]));
         page
     }
 
@@ -935,7 +988,93 @@ impl SettingsWindow {
         note.append(&n2);
         sec.append(&note);
         page.append(&sec);
+        page.append(&self.files_section(&cfg));
         page
+    }
+
+    /// 파일 넣기 (FILE-3·4): 넣는 방식, 크기 한도.
+    fn files_section(self: &Rc<Self>, cfg: &Config) -> gtk::Box {
+        use crate::files::InsertMode;
+        let labels: Vec<&str> = InsertMode::ALL.iter().map(|m| m.label()).collect();
+        let (mode, _) = dropdown(&labels);
+        mode.set_selected(
+            InsertMode::ALL
+                .iter()
+                .position(|m| *m == cfg.file_insert)
+                .unwrap_or(0) as u32,
+        );
+        mode.update_property(&[gtk::accessible::Property::Label("파일 넣는 방식 고르기")]);
+        {
+            let w = Rc::downgrade(self);
+            mode.connect_selected_notify(move |d| {
+                if let Some(s) = w.upgrade()
+                    && let Some(v) = InsertMode::ALL.get(d.selected() as usize).copied()
+                {
+                    s.update(Field::FileInsert, |c| c.file_insert = v);
+                }
+            });
+        }
+        let mode_row = row(
+            "넣는 방식",
+            Some(&sub(
+                "내용: 경로 한 줄 + 코드 블록, 경로만: @/경로. Shift를 누르고 넣으면 반대로",
+            )),
+            &mode,
+        );
+        let bytes_drop = self.choice_dropdown(
+            &FILE_BYTES_CHOICES,
+            cfg.file_max_bytes,
+            crate::images::human_size,
+            "파일 크기 한도 고르기",
+            |c, v| c.file_max_bytes = v,
+            Field::FileMaxBytes,
+        );
+        let bytes_row = row(
+            "크기 한도",
+            Some(&sub("넘으면 넣지 않고 경로만 넣기를 권합니다")),
+            &bytes_drop,
+        );
+        let lines_drop = self.choice_dropdown(
+            &FILE_LINES_CHOICES,
+            cfg.file_max_lines as u64,
+            |v| format!("{v}줄"),
+            "파일 줄 수 한도 고르기",
+            |c, v| c.file_max_lines = v as usize,
+            Field::FileMaxLines,
+        );
+        let lines_row = row("줄 수 한도", None, &lines_drop);
+        section("파일 넣기", &[mode_row, bytes_row, lines_row])
+    }
+
+    /// 값 목록 드롭다운. 설정 값이 목록에 없으면 끼워 넣는다.
+    fn choice_dropdown(
+        self: &Rc<Self>,
+        choices: &[u64],
+        current: u64,
+        label: impl Fn(u64) -> String,
+        a11y: &str,
+        set: impl Fn(&mut Config, u64) + 'static,
+        field: Field,
+    ) -> gtk::DropDown {
+        let mut values = choices.to_vec();
+        if !values.contains(&current) {
+            values.push(current);
+            values.sort_unstable();
+        }
+        let labels: Vec<String> = values.iter().map(|v| label(*v)).collect();
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let (d, _) = dropdown(&refs);
+        d.set_selected(values.iter().position(|v| *v == current).unwrap_or(0) as u32);
+        d.update_property(&[gtk::accessible::Property::Label(a11y)]);
+        let w = Rc::downgrade(self);
+        d.connect_selected_notify(move |d| {
+            if let Some(s) = w.upgrade()
+                && let Some(v) = values.get(d.selected() as usize).copied()
+            {
+                s.update(field, |c| set(c, v));
+            }
+        });
+        d
     }
 
     fn begin_capture(&self, a: Action) {

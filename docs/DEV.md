@@ -31,8 +31,11 @@ M1 MVP 중 1a(창·종료·저장·기록)와 1b(라이브 프리뷰, 이미지 
   기록 검색 조합 중 Enter, 이미지 링크 추출 하나로, 패널이 열린 동안 Ctrl+V, 이미지 시안 색, CI 글꼴에서 표 클릭 밀림. 각 절에 "F2"로 적었다.
 - 최종 리뷰 수정 G2 (D33·D36): 닫을 때 진행 중인 이미지 저장 기다리기, 기록 패널·문서 통째 바꾸기와 이미지 작업(세대 번호),
   정리가 복구 초안 이미지 보호, 안내 줄 우선순위(잠깐 알림 > 오류), 조합 확정 판정을 입력기 확정 횟수로, 클립보드 파일 FIFO·비ASCII 이름. 5·12·15절.
+- M4-A 코드 블록 문법 강조 (MD-11, SYN-1~5): 직접 만든 토크나이저, 16개 언어, 6색, `[appearance] syntax_highlight`. 16절.
+- M4-B 파일 내용 불러오기: FILE-1~5 (파일 넣기 버튼·`Ctrl+O`·끌어다 놓기·붙여넣기, 경로 줄 + 코드 블록, `@/경로`, 크기 한도, 되돌리기). 17절.
+- 업데이트 (M4-C): `lmp update`·`--check`·`--rollback`, 편집 창 하루 한 번 새 버전 알림 (UPD-1~6, D37·D38). "업데이트" 절.
 
-아직 없는 것: TBL-4(표 정렬 명령, P2), 코드 문법 강조(MD-11), IMG-8(P2),
+아직 없는 것: TBL-4(표 정렬 명령, P2), IMG-8(P2),
 강조색 따라가기(CFG-5), 초성 검색(HIST-9 일부, P2).
 
 ## 빌드
@@ -82,12 +85,12 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (207개, 성능 참고 1개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (261개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (112개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (130개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 2개·M4 합치기 1개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -100,6 +103,8 @@ tests/perf.sh                       # NFR-3 입력 지연 측정 (2,000줄 / 106
 PERF_TABLES=50 tests/perf.sh        # 표 50개를 섞은 문서 (2,400줄) + "표 드나들기" 단계
 PERF_BIGTABLE=1 tests/perf.sh       # 아주 큰 표(300행×6열)를 붙여 넣고 그 뒤 입력 (D32)
 PERF_HISTORY=1000 tests/perf.sh     # 기록 1,000개를 만들어 두고 기록 패널 열기·검색 입력·↑↓도 잰다 (HIST-8)
+PERF_CODE=1 tests/perf.sh           # 2,000줄 rust 코드 블록 하나, 블록 안에서 입력 (SYN-4, 16절). PERF_CODE=40은 블록 40개
+PERF_CODE=1 PERF_SYNTAX=off tests/perf.sh   # 비교: 문법 강조 끔
 LMP_PREVIEW=off tests/perf.sh       # 비교: 라이브 프리뷰 없이
 cargo test --release -- --ignored --nocapture bench   # 분석 모듈만 (순수)
 ```
@@ -130,7 +135,8 @@ cargo test --release -- --ignored --nocapture bench   # 분석 모듈만 (순수
   굵게+취소선 테스트는 `import -window`로 찍어 첫 줄 가운데 띠의 가장 긴 가로 어두운 선 길이를 비교한다 (python3 + PIL 필요).
 - **4a단계 테스트 좌표** (`tests/integration.sh`의 `HIST_BTN` 등, 창 기준): 기록 버튼 (504, 21), [☆ 고정] (286, 255),
   [전체 바꾸기] (419, 255), [커서 위치에 넣기] (517, 255), 기록 꺼짐 빈 상태의 [설정 열기] (315, 214), ✕ (576, 21).
-  상단 바 버튼은 `BAR_Y`·`*_BTN_X` 상수(F2에서 바를 34px로 맞추며 다시 잼: 이미지 468, 기록 504, 설정 540, ✕ 576, y 21).
+  상단 바 버튼은 `BAR_Y`·`*_BTN_X` 상수(F2에서 바를 34px로 맞추며 다시 잼: 이미지 468, 기록 504, 설정 540, ✕ 576, y 21.
+  M4-B의 파일 넣기 버튼은 이미지 버튼 **왼쪽**에 넣어 `FILE_BTN_X` 432, 나머지 좌표는 그대로).
   아래쪽에 붙은 것(안내 줄, 기록 미리 보기 버튼)은 바 높이와 상관없다.
   기록 항목은 `seed_entry`로 직접 만든다 (6절 형식). 패널 상태는 로그 "기록 패널 열기: N개", "기록 고름: id \"제목\"",
   "기록 검색 \"검색어\": 맞음/전체개", "기록 패널 닫기", "기록 넣기 AtCursor|ReplaceAll"로 확인한다.
@@ -157,13 +163,20 @@ src/
   markdown.rs    pulldown-cmark 분석: 이미지 경로, 펜스 코드 판별, 줄 수, 파일 모드(INT-11)
   preview.rs     라이브 프리뷰 분석: 원문 → 줄별 스타일 구간 목록 (MD-*, MD-R2·R4)
   images.rs      이미지 순수 로직: 파일 이름·링크·넣을 글·경로 풀기·저장·정리 (IMG-1~7, 15절)
+  files.rs       파일 넣기 순수 로직: 읽기·제한·UTF-8 판정, 경로 줄·펜스·`@/경로`, 줄 끝, 조각 잇기 (FILE-1~5, 17절)
+  lang.rs        코드 블록 언어 표 (확장자·펜스 이름. 지금은 파일 넣기용 최소판, SYN-* 때 바뀜)
   table.rs       표 모델(셀 글자·원문 위치·정렬), 열 너비 맞추기, 격자 기하·클릭 판정, 원문 칸 맞춤 계산 (TBL-1~3)
   single.rs      설정 창 하나만: 잠금 파일 + unix 소켓 (SET-1)
   editing.rs     리스트 이어쓰기·내어쓰기 규칙 (EDIT-6/7)
+  lang.rs        코드 언어 목록과 이름 매핑: 펜스 정보 문자열·파일 경로 → Lang, 펜스 이름 (SYN-2, FILE-2)
+  syntax.rs      코드 블록 문법 강조 토크나이저(줄 단위, 줄을 넘는 상태)와 블록 캐시 (MD-11, SYN-1~4, 16절)
   theme.rs       색 토큰(§4.7), 글꼴(설정값), GTK CSS 생성 (편집 창 + 설정 창)
   stdio.rs       닫힌 fd 0·1·2 채우기(D32), fd 1·2를 /dev/null(또는 로그)로 (INT-8)
   logging.rs     LMP_LOG 로그
   timeutil.rs    UTC 시각 형식 (외부 크레이트 없이)
+  update.rs      업데이트 공통: semver, 릴리스 응답, 받는 곳 검사, 설치 기록·확인 상태, curl/wget 실행 (UPD-1~6)
+  update_cli.rs  lmp update / --check / --rollback (UPD-1~4)
+  sha256.rs      SHA-256 (받은 실행 파일 확인)
   -- GTK 계층 (얇게) --
   ui/mod.rs        Application·창·키 처리·신호·닫기 흐름
   ui/hintbar.rs    안내 줄 (기본/오류/잠깐 알림/기록 패널/경고/정보 상태)
@@ -179,7 +192,7 @@ src/
   ui/textview.rs   GtkTextView 하위 클래스 (snapshot_layer로 장식을 그림)
   ui/appearance.rs CSS 적용, 포털 color-scheme 조회·구독
   ui/icons.rs      시안 SVG를 cairo로 옮긴 아이콘
-  ui/image_input.rs  이미지 붙여넣기·끌어다 놓기·파일 선택 (IMG-1·3·4·6)
+  ui/image_input.rs  첨부 넣기: 이미지·파일 붙여넣기·끌어다 놓기·파일 선택 (IMG-1·3·4·6, FILE-1~5)
   ui/image_thumbs.rs 썸네일 상태·디코딩 대기열·ImageBlock (IMG-5)
   ui/image_decode.rs 이미지 디코딩 (작업 스레드)
 examples/fake_portal.rs  테스트용 가짜 xdg-desktop-portal (제품 코드 아님)
@@ -303,12 +316,13 @@ data/lmp.desktop, data/lmp.svg   WIN-8
   기다림 타이머(10ms 간격)가 다음 차례에 기다림을 끝내고 **신호 종료**로 처리한다 (저장 실패면 창을 남기지 않고 코드 2). 통합 테스트 `preedit_signal_during_wait`.
 - **진행 중인 이미지 저장 (D33, G2)**: `request_close`는 `ImageInput::pending()`(요청 ~ 링크 넣기 전, 클립보드 읽기 포함)이 0이 될 때까지
   최대 2초(`IMAGE_SAVE_WAIT`) 기다린다 (조합 확정 대기와 같은 10ms 타이머, `busy`). 그사이 끝나면 링크를 넣고 닫는다.
-  2초를 넘으면 저장 닫기(`Ctrl+Enter`·창 닫기·✕·[다시 시도])는 **닫지 않고** 잠깐 알림 "이미지를 저장하는 중이에요. 잠시 뒤 다시 닫아 주세요."
-  (`IMAGE_SAVING_NOTICE`), 신호 종료는 그대로 저장하고 로그 "신호 종료: 이미지 N개 저장이 2초 안에 끝나지 않아 그 링크 없이 저장".
+  2초를 넘으면 저장 닫기(`Ctrl+Enter`·창 닫기·✕·[다시 시도])는 **닫지 않고** 잠깐 알림 "이미지·파일을 넣는 중이에요. 잠시 뒤 다시 닫아 주세요."
+  (`IMAGE_SAVING_NOTICE`, 파일 넣기도 같은 장치라 M4-B에서 문구를 넓힘), 신호 종료는 그대로 저장하고 로그 "신호 종료: 이미지 N개 저장이 2초 안에 끝나지 않아 그 링크 없이 저장".
   버리고 닫기는 기다리지 않는다 (기다리는 중에 눌러도 바로 끝냄. 만들던 파일은 링크가 없으므로 IMG-7 정리 규칙에 맡긴다).
   기록 패널이 열린 채 닫으면 패널 때문에 쌓아 둔 링크(`ImageInput::flush`)를 넣고 저장한다. 패닉 비상 저장은 기다리지 않는다.
   통합 테스트 `image_close_wait`(약 10MB 1920×1080 그림을 붙이고 바로 `Ctrl+Enter`/SIGTERM → 링크·파일·기록 메타데이터, `Shift+Esc`는 원본 그대로).
-  2초를 넘는 경우(머무름)는 통합 테스트로 만들지 못했다 (느린 저장을 흉내 낼 장치가 없음).
+  2초를 넘는 경우(머무름)는 M4-B에서 시험용 장치 `LMP_TEST_ATTACH_DELAY_MS`(작업 스레드를 그만큼 늦춤, 없으면 아무 일 없음)로
+  `file_close_wait`가 확인한다.
 - 패닉(NFR-8): 패닉 훅이 버퍼 문자열로 `Session::close(Panic)`을 시도하고(원본 저장 + 기록), 끝나면 훅 안에서 바로
   `process::exit`한다. 패닉은 대개 GTK 콜백(C 경계) 안에서 나서 풀려 나가지 못하고 abort(134)되기 때문이다.
   종료 코드는 신호 종료와 같은 규칙(INT-3 ②): 원본 저장 성공 0, 실패 2(내용은 기록에), 파일을 못 읽은 상태 1.
@@ -497,6 +511,8 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
   (로그 "프리뷰 나머지: …"). 입력·그리기·GTK 레이아웃 검증보다 뒤라 키 입력을 늦추지 않는다. 그 사이 새 편집이 오면 다음 render가
   처음부터 다시 예약한다. 조합 중에는 멈춘다. 화면 밖 줄이 잠깐 이전 모양인 것은 보이지 않는다
   (스크롤로 그 줄에 가기 전에 대개 끝난다: 2,000줄 전체가 약 40ms). 줄 수가 바뀌어 `applied`를 버린 경우와 창이 아직 안 뜬 경우는 전체를 바로 칠한다.
+- M4-A(16절 "성능"): `raw`만 다른 줄은 태그를 다시 붙이지 않고, 보이는 곳 밖 원문 줄(같은 블록 안 입력이면 모두, 원문 범위가 바뀌면 보이는 곳 아래)과
+  커서만 움직였을 때 보이는 곳 아래 원문 줄은 유휴 시간에 칠한다. `buffer_lines`는 줄 시작 글자 위치로 줄 길이를 잰다.
 - 측정 (`tests/perf.sh`, 이 컨테이너: Xvfb, GPU 없음, `GSK_RENDERER=cairo`, release, 문서 가운데에서). "키→프레임" 중앙 / p95 / 최대, "다시 칠하기" p95:
 
   | 동작 | 2단계 (2,000줄) | 3단계 (2,000줄) | 3단계, 표 50개 (2,400줄 / 118KB) |
@@ -652,6 +668,7 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   font = "Noto Sans CJK KR" # 본문 글꼴. 비우면 기본 목록(theme::BODY_FONTS)
   mono_font = ""            # 고정폭. 비우면 theme::MONO_FONTS
   font_size = 14            # 10~28. 프리뷰 제목·코드는 비율 태그라 같이 커진다
+  syntax_highlight = true   # 코드 블록 문법 강조 (SYN-3, 16절)
   [window]
   width = 600               # 360~7680
   height = 320              # 200~4320
@@ -663,15 +680,20 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   save_and_close = "Ctrl+Enter"
   discard_and_close = "Shift+Esc"
   open_history = "Ctrl+R"
+  insert_file = "Ctrl+O"    # FILE-1
   [history]
   enabled = true            # 꺼도 저장 실패·신호 종료는 남긴다 (D11)
   limit = 200               # 10~10000
   [images]
   keep_days = 7             # 1~365. 이미지 정리 (IMG-7, 15절)
+  [files]
+  insert = "content"        # content | path (FILE-3, 17절)
+  max_bytes = 262144        # 1024~16777216
+  max_lines = 5000          # 10~1000000
   ```
 
 - 읽기는 `config::load` (실측 약 0.1ms, `toml_edit` 파서). 잘못된 값은 그 키만 기본값으로 두고 `Warning`을 모은다. 문법 오류면 전부 기본값 +
-  "N번째 줄 문법 오류". 단축키 세 개 중 겹치는 것이 있으면 셋 다 기본값. 편집 창은 이것을 **안내 줄 경고 상태**로 보여 준다 (요구사항에 방법이 없어 정함).
+  "N번째 줄 문법 오류". 단축키(저장 닫기·버리고 닫기·기록 열기·파일 넣기) 중 겹치는 것이 있으면 모두 기본값 (D22). 편집 창은 이것을 **안내 줄 경고 상태**로 보여 준다 (요구사항에 방법이 없어 정함).
 - 쓰기는 `config::write_field` 하나뿐이다: 매번 파일을 **다시 읽어** `toml_edit::DocumentMut`에서 그 키만 바꾼다 (값 뒤 주석·키 순서·다른 주석 보존).
   임시 파일 + `rename`으로 원자적으로 쓰고, 심볼릭 링크면 링크 대상에 쓰고, 권한 비트를 유지한다. 문법 오류인 파일은 덮어쓰지 않는다 (설정 창에 오류 표시).
 - 단축키 규칙은 `shortcut.rs`: 표기 `Ctrl+Alt+Shift+Super+키`. `Shortcuts::check`가 다른 동작과 겹침, `reserved_reason`이 Esc 단독(한글 입력기),
@@ -686,6 +708,8 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
 
 - `lmp --settings` → `ui::settings::run`. 편집 창과 같은 실행 파일, 다른 `GtkApplication`(NON_UNIQUE, prgname `lmp`). 600×580 고정 크기.
   상단 바 `CenterBox`: 아이콘+"설정" | [일반|편집|보관] | ✕. 아래는 `GtkStack`(`vhomogeneous=false`)과 바닥줄(설정 파일 경로 + [파일 열기] + 저장 상태).
+- 일반 탭: 모양(테마·본문 글꼴·고정폭 글꼴·글자 크기·코드 블록 문법 강조) | 창. 문법 강조 스위치는 M4-A에서 모양의 마지막 줄로 넣었다
+  (그래서 창 섹션 줄이 51px 내려감: 통합 테스트 `settings_window`의 "마지막 크기 기억" 좌표 475).
 - 바꾸는 즉시 `write_field`. 테마는 그 창에도 바로 적용 (`Appearance::set_choice`). 글꼴 목록은 창을 띄운 뒤 채운다 (한글 '가'를 가진 글꼴만, 약 30ms).
   너비·높이 칸은 범위 안일 때만 저장하고, 포커스를 잃으면 저장된 값으로 되돌린다.
 - 단축키 캡처: [변경] → 창 캡처 단계 키 컨트롤러가 다음 조합을 받는다. 거부하면 이유를 그 줄에 빨갛게. [취소]는 원래 값.
@@ -719,6 +743,7 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   예전에는 오류가 맨 위라 저장 실패가 한 번 뜨면 그 뒤 모든 알림이 가려졌다 (G2, L4). 저장 실패 오류는 패널보다 위(패널 위에서도 [다시 시도]가 보이게).
   오류는 닫기 저장(다시 시도 포함)이 성공하면 `HintBar::clear_error`로 내린다 (D36).
   기록 패널이 열린 동안은 잠깐 알림의 `Ctrl+Z 되돌리기` 칩을 숨긴다 (그때 `Ctrl+Z`는 검색 칸으로 간다).
+  잠깐 알림에 동작 버튼을 하나 둘 수 있다 (`HintBar::flash_with_action` + `flash_action` 버튼, M4-B "너무 커요 · [경로만 넣기]", 경고 색 `lmp-flash-btn`).
   경고는 쌓이고 먼저 온 것을 보인다. `remove_warning`으로 내릴 수 있다 (복구 안내, 6a절).
 - 첫 프레임의 `after-paint` 뒤 낮은 우선순위 idle에서 `run_checks` (실측 1ms 미만, 첫 프레임을 늦추지 않는다):
   1. 한글 글꼴: 본문 글꼴 fontset에서 '가'를 가진 글꼴이 있는지 (`ui/checks.rs`). 없으면 경고.
@@ -726,6 +751,7 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   2. 설정 파일 경고 (위 10번).
   3. 복구 초안 옮기기 (6a절, D30). 하나라도 옮겼으면 경고.
   4. GNOME Wayland(`XDG_CURRENT_DESKTOP`에 GNOME)에서만 `center-new-windows`를 보고 꺼져 있으면 정보 상태.
+  5. (`run_checks` 다음) 하루 한 번 업데이트 확인을 백그라운드로 시작 (UPD-5, "업데이트" 절).
 - 디버그 스위치 `LMP_CHECK_CENTER=1`: GNOME Wayland가 아니어도 4를 한다 (테스트용).
 
 ### 13. X11 배치 (WIN-1 X11, WIN-2, §6.3)
@@ -963,10 +989,251 @@ examples/drag_source.rs  테스트용: 파일을 끌어 오는 창 (파일 관�
 #### 기록 패널(4a)과 합친 부분
 
 - 상단 바 순서는 그대로 이미지 · 기록 · 설정 · ✕ (`TopbarButtons { history, image }`). 좌표도 그대로다.
+  (M4-B에서 그 왼쪽에 파일 넣기 버튼이 더해졌다: 파일 · 이미지 · 기록 · 설정 · ✕.)
 - `Preview::attach_with`의 `ViewOpts`에 `doc_dir`(이미지 상대 경로 기준)를 더했다. 편집 창은 파일 폴더, 기록 미리 보기는 `None`.
 - 안내 줄 우선순위는 12절 (잠깐 알림이 오류·기록 패널 안내보다 위, D36).
 - GTK에 줄 안 바이트 위치를 넘기는 새 코드는 이미지 쪽에 없다: 링크 넣기는 텍스트 마크와 글자 오프셋(`iter_at_offset`, 범위를 넘으면 끝으로 잘림),
   놓은 자리는 `iter_at_location`, 안내·썸네일 자리는 줄 시작 iter만 쓴다.
+
+### 16. 코드 블록 문법 강조 (M4-A: MD-11, SYN-1~5)
+
+펜스 정보 문자열의 첫 단어(` ```rust `, ` ```py `)로 언어를 정해 코드 블록 안을 6색(키워드·문자열·주석·숫자/상수·타입·함수)으로 칠한다.
+모르는 언어, 언어 없음, 들여쓴 코드 블록은 지금처럼 색 없이 둔다. 커서가 블록 안(원문)이어도 강조는 그대로다 (원문 그대로라 바꿀 것이 없음).
+태그만 붙인다: 버퍼 = 원문 (1절), U+FFFC 없음.
+
+#### 엔진 고르기 (SYN-5)
+
+이 컨테이너(4코어, GPU 없음, 다른 빌드가 함께 돌아 흔들림 있음)에서 잰 값. 2,000줄 Rust 블록(92KB, 한글 문자열·주석 포함)을 기준으로 했다.
+syntect와 tree-sitter는 작업 폴더 사본의 `lmp`에 의존성을 넣고 `LMP_PROBE=파일`일 때 그 블록을 칠하는 경로를 붙여 쟀다
+(LTO가 안 쓰는 코드를 버리지 않게 실제로 부르는 경로. 제품에는 들어가지 않음).
+
+| | 직접 만든 토크나이저 (**고름**) | syntect 5.3 (`default-syntaxes` + `regex-fancy`, 순수 Rust) | tree-sitter 0.25 + highlight + 문법 16개 |
+|---|---|---|---|
+| release 실행 파일 (기준 2,222,712 B) | 2,302,328 B (**+78 KB, +3.6%**) | 4,390,408 B (+2.1 MB, ×2.0) | 28,552,336 B (+26.3 MB, ×12.8) |
+| 언어 (SYN-2 16개) | 16개 모두 | 기본 묶음에 TypeScript·TOML 없음 (따로 넣으면 더 커짐) | 16개 (C 문법 표가 크다: cpp·typescript 각 수 MB) |
+| 엔진 준비 | 없음 (정렬된 상수 배열, 이진 탐색) | 덤프 읽기 0.5ms + **첫 줄 18~55ms** (정규식 컴파일) | Rust 설정 22~29ms, 16개 185~295ms |
+| 2,000줄 블록 한 번 칠하기 | **1.65ms** (`bench_tokenize`), 앱 안 1.3~2.1ms | 190~480ms | 29~31ms (증분 강조 없음) |
+| 2,000줄 블록 안 입력, 앱 다시 칠하기 p95 (D25) | 글자 7.3 · 백스페이스 7.4 · 펜스 10.7 · 블록 주석 9.2ms (아래 표) | 블록을 다시 칠하는 데만 190ms 넘음 → NFR-3 불가 (줄 상태 캐시를 해도 앞쪽 줄을 고치면 뒤 전체) | 입력마다 29ms 넘음 → NFR-3 넘음 |
+| 시작 시간 (main → 첫 프레임) | 차이 없음 (아래) | 코드가 첫 화면에 있으면 첫 줄 정규식 준비만큼 늦어짐 (18~55ms) | 첫 화면 코드 언어 설정 22~29ms+ |
+| 깨끗한 release 빌드 | 기준과 같은 범위 (2m 안팎, LTO가 대부분) | 2m10s~2m19s (기준 2m15s) | 2m00s~2m37s (C 문법 컴파일) |
+| lmp만 다시 빌드 (LTO) | 31.2s (기준 29.3s) | 42.6s | 38.4s |
+| 새 크레이트 | 없음 | syntect, fancy-regex, bincode, flate2 … | tree-sitter, tree-sitter-highlight, 문법 16개 (cc) |
+
+결론: 직접 만든 토크나이저. 새 크레이트가 없고 실행 파일이 78KB만 늘며, 준비 비용이 없어 시작 시간에 영향이 없고, 2,000줄 블록도 2ms 안에 다시 나눈다.
+"읽기 쉽게" 수준이면 충분하다는 SYN-1(키워드·문자열·주석·숫자·타입·함수 이름 정도)에 맞는다. 대신 정확한 문법 분석은 아니다 (아래 한계).
+
+#### 파일과 흐름
+
+```
+src/lang.rs    언어 목록(Lang 16개)과 이름: from_fence_info(첫 단어, 대소문자 무시, 별칭), from_path(확장자·.bashrc 등), fence_name
+               — 파일 넣기(FILE-2)도 이 표를 쓴다 (공개 API 고정).
+src/syntax.rs  토크나이저 (순수): line(lang, State, 줄 글자, &mut LineTokens) -> 다음 State, highlight_lines(lang, 줄들),
+               블록 캐시 Cache(열쇠 → Rc<Vec<LineTokens>>, prune), 켜기/끄기 전역(set_enabled/enabled).
+src/preview.rs 분석: 펜스 언어를 아는 블록마다 CodeBlock { lang, lines(내용 줄), key }. 줄마다 (블록 번호, 내용 시작 바이트).
+               code_line(줄) / code_texts(블록, 원문) / syntax_spans(줄, 토큰) → Style::Syn(Tok) 구간.
+src/ui/preview.rs compute()가 resolve() 결과에 Syn 구간을 더한다 (캐시에서). 나머지(비교·칠하기·안전장치)는 9절 그대로.
+```
+
+- **줄 상태**: 블록 첫 줄은 `State::default()`, 줄마다 다음 상태를 넘긴다. 줄을 넘는 것: 블록 주석(Rust는 겹침), 여러 줄 문자열(Rust `"`, JS·Go 백틱,
+  셸 `'`·`"`, SQL `'`, 줄 끝 `\`), Python·Java·TOML 삼중 따옴표, 셸 here-doc(`<<EOF`·`<<-EOF`·`<<'EOF'`, 끝 표시 24바이트까지), HTML `<!-- -->`와 태그 안 속성,
+  CSS 중괄호 깊이·주석, YAML 블록 글(`key: |` 뒤 더 깊은 줄). 언어별 방식: C 계열 일반 토크나이저(`Spec` 표: Rust·Python·JS·TS·JSON·셸·Go·C·C++·Java·SQL)와
+  따로 만든 TOML·YAML·HTML·CSS·diff.
+- **토큰 위치**: 줄 안 바이트, 내용 시작(인용 `> `·목록 들여쓰기 뒤) 기준. 경계는 ASCII 바이트나 줄 끝에서만 생겨 언제나 글자 경계다 (한글 등 ASCII 밖 바이트는 이름 글자로 넘김).
+  `syntax_spans`가 줄 기준으로 옮기며 줄 내용 끝(줄 끝 문자 앞)을 넘지 않게 자르고, GTK에 넘길 때는 9절 위치 안전장치(`LineText::iter`)를 거친다 (`apply_line`).
+- **내용 시작**: pulldown-cmark가 코드 블록 안에서 내는 글자 조각(`Event::Text`)의 시작 중 그 줄에서 가장 앞. 조각이 없는 줄(빈 줄, `>`만 있는 줄)은 내용 없음.
+  인용·목록 안 블록도 같다 (단위 테스트 `code_highlight_in_quote_and_list`). 단독 `\r`은 GTK 줄 경계를 그대로 받는다(9절)
+  — pulldown-cmark는 단독 `\r`을 줄 끝으로 보지 않아 펜스 줄 끝이 단독 `\r`이면 코드 블록이 되지 않는다 (지금과 같음).
+- **캐시 열쇠** `CodeBlock::key` = 언어 + 내용 줄 글자의 해시. 줄 번호·줄 앞 접두는 넣지 않는다 (위쪽 줄이 늘어도 다시 나누지 않음). 블록 안을 고치면 열쇠가 바뀌어
+  그 블록만 다시 나눈다 (2,000줄 약 1.3~2ms). 펜스 언어를 바꾸면 열쇠가 바뀌므로 다시 칠한다 (9절 비교가 다른 줄만 태그를 바꿈).
+  문서 전체를 훑은 뒤(`sweep_step` 끝, 또는 전체를 한 번에 칠했을 때) 그사이 쓰지 않은 블록을 버린다 (`Cache::prune`).
+- **태그**: `Style::Syn(Tok)` 6개(`lmp-Syn(Keyword)` 등)를 `Style::Code` 다음에 만든다 (인용의 흐린 글자색보다 우선). 색은 `set_palette`가 바꾼다 (테마 전환 즉시).
+- **켜기/끄기 (SYN-3)**: `[appearance] syntax_highlight = true`(기본). 편집 창이 설정을 읽은 뒤 `syntax::set_enabled`로 정하고 `Preview`가 붙을 때 읽는다
+  (SET-7: 다음 실행부터). 설정 창 일반 › 모양의 마지막 줄에 스위치. 쓰기는 10절 `write_field`(주석 보존).
+
+#### 색 (SYN-3, §4.7 토큰 `syn_*`)
+
+시안에는 코드 블록 강조가 없어 시안 톤(채도 낮은 색, 강조색 파랑 계열)에 맞춰 정했다. 대비는 본문 배경, 코드 블록 배경, 코드 배경 위 원문 줄 배경(커서가 블록 안) 세 곳에서
+모두 4.5:1 이상이다 (단위 테스트 `theme::tests::syntax_contrast`가 WCAG 식으로 계산).
+
+| 토큰 | 라이트 | 대비 (본문 / 코드 / 원문 줄) | 다크 | 대비 (본문 / 코드 / 원문 줄) |
+|---|---|---|---|---|
+| 키워드 | `#8b3a7e` | 6.99 / 6.15 / 5.57 | `#dd9fd3` | 7.89 / 6.41 / 5.17 |
+| 문자열 (diff 더한 줄) | `#2f7034` | 6.02 / 5.29 / 4.80 | `#9ccc8c` | 9.04 / 7.34 / 5.93 |
+| 주석 | `#62626b` | 6.04 / 5.31 / 4.81 | `#b0b0b9` | 7.72 / 6.27 / 5.06 |
+| 숫자·상수 (diff 뺀 줄) | `#a1461a` | 6.16 / 5.42 / 4.91 | `#ecae86` | 8.67 / 7.04 / 5.68 |
+| 타입 | `#1f6b80` | 6.05 / 5.32 / 4.82 | `#82c6d4` | 8.68 / 7.05 / 5.69 |
+| 함수 (diff `@@`) | `#2d5bb0` | 6.49 / 5.71 / 5.17 | `#9cbcf0` | 8.60 / 6.98 / 5.63 |
+
+diff는 더한 줄 = 문자열 색, 뺀 줄 = 숫자 색, `@@ … @@` = 함수 색, 머리(`diff`·`---`·`+++`·`index`) = 키워드 색. 스크린샷: 작업 기록의 m4a 폴더.
+
+#### 성능 (SYN-4)
+
+- **시작 시간**: 엔진 준비가 없다. 창이 뜨기 전 첫 전체 칠하기(9절)에서는 커서 근처(`NEAR_LINES`의 3배)만 강조하고, 나머지는 창이 뜬 뒤(`connect_map` →
+  `resweep`) 유휴 시간에 칠한다 (`syntax_only`, `syntax_deferred`). main → 첫 프레임 중앙값 (cairo, 이전 빌드와 번갈아):
+  | 문서 | 이전 | 이번 |
+  |---|---|---|
+  | 코드 없는 짧은 문서 (12번) | 111.7ms | 109.2ms |
+  | 코드 블록 3개 짧은 문서 (12번) | 113.1ms | 114.1ms |
+  | 2,000줄 코드 블록 하나 (8번) | 190.9ms | 186.5ms |
+- **입력 지연** (`PERF_CODE=1 tests/perf.sh`: 2,000줄 rust 블록 하나, 블록 가운데에서. "키→프레임" 중앙 / p95, "다시 칠하기" p95. 같은 때 잰 강조 끔과 비교):
+
+  | 동작 | 강조 켬 | 강조 끔 (`PERF_SYNTAX=off`) |
+  |---|---|---|
+  | 글자 입력 50회 | 7.2 / 16.0 · 칠하기 7.3 | 7.6 / 16.0 · 1.0 |
+  | 백스페이스 30회 | 11.6 / 18.1 · 7.4 | 9.6 / 16.8 · 1.1 |
+  | 줄 이동 ↓↑ 30회 | 11.7 / 17.8 · - | 11.9 / 17.2 · - |
+  | Enter 10회 | 9.7 / 22.1 · 6.1 | 7.3 / 16.8 · 1.3 |
+  | 줄 앞에 ``` 치고 지우기 (블록이 둘로 갈림) | 14.7 / 17.4 · 10.7 (유휴 16회 합 65ms) | 9.0 / 13.5 · 1.7 |
+  | 줄 앞에 `/*` 치고 지우기 (아래 전체가 주석) | 10.1 / 16.7 · 9.2 (유휴 19회 합 88ms) | 2.1 / 7.8 · 0.9 |
+  | 줄 끝 `"` 치고 지우기 | 13.0 / 15.6 · 10.9 | 13.4 / 17.7 · 1.1 |
+  | 블록 밖↔안 ↑↓ 12회 (블록 전체 원문 전환) | 10.8 / 15.9 · 0.9 | 9.1 / 18.6 · 0.5 |
+
+  부하가 있는 상태(평균 부하 5, 다른 빌드가 함께 돎)라 흔들림이 크다. 부하가 낮을 때는 켬의 다시 칠하기 p95가 글자 4.0 · 백스페이스 5.0 · 펜스 6.9 · 블록 주석 5.9ms였다.
+  켬의 늘어난 몫: 블록 다시 나누기 약 1.3~2ms(2,000줄) + 태그가 많은 버퍼에서 `buffer.text`가 1.5ms쯤 더 든다 (GTK가 태그 경계 조각을 훑음).
+  `PERF_CODE=40`(언어가 다른 블록 40개, 1,962줄)은 다시 칠하기 p95 2.1~5.9ms.
+- 강조 때문에 바꾼 9절 칠하기 (restore_anchor·여백 접기·스크롤 코드는 그대로):
+  1. **`raw`만 다른 줄은 태그를 다시 붙이지 않는다** (`paint_line`): 원문 줄 배경은 `inner.raw`로 그리므로 태그와 상관없다. 커서가 2,000줄 블록에 드나들 때
+     블록 전체를 다시 칠하던 것이 계산만 하게 됐다 (0.9ms).
+  2. **보이는 곳 밖 원문 줄**: 원문이 바뀐 다시 칠하기에서 원문 줄 범위가 그대로면(같은 블록 안 입력) 보이는 곳 밖 원문 줄은 유휴 시간에, 범위가 바뀌었으면
+     보이는 곳 **아래** 줄만 유휴 시간에 (위 줄은 화면 위치에 영향이 있어 지금). 커서만 움직였을 때도 보이는 곳 아래 원문 줄은 유휴 시간에 (`sweep`을 그 줄부터).
+     전에는 긴 코드 블록 안에서 펜스를 치면 1,294줄을 그 자리에서 다시 칠해 43~55ms였다.
+  3. `buffer_lines`가 줄마다 `bytes_in_line`(그 줄의 태그 경계 조각을 다 훑음) 대신 줄 시작 글자 위치(`offset`)를 모아 원문에서 바이트로 바꾼다. 결과는 같다
+     (`lines_from_lengths`가 합·글자 경계를 확인, 통합 테스트 `lone_cr_*`).
+
+#### 테스트
+
+- 단위: `lang::tests` 5개(펜스 첫 단어·별칭·대소문자, 펜스 이름 왕복, 확장자·셸 설정 파일), `syntax::tests` 18개(언어별 경계, 한글 문자열·주석·이름, 겹친 블록 주석,
+  여러 줄 문자열·삼중 따옴표·here-doc·YAML 블록 글, 잘린 입력에서 패닉 없음·글자 경계, 정렬된 키워드 표, 캐시) + `#[ignore]` `bench_tokenize`
+  (`SYN_BENCH=파일 cargo test --release -- --ignored --nocapture bench_tokenize`), `preview::tests::code_highlight_*` 4개(펜스 언어·모르는 언어·들여쓴 코드, 인용·목록 안,
+  여러 줄 상태·캐시 열쇠, CRLF·단독 `\r`·GTK가 끊은 줄 경계), `theme::tests::syntax_contrast`, `config` 테스트에 `syntax_highlight`.
+- 통합 (`tests/integration.sh`, 화면 픽셀 + `LMP_LOG_TAGS`): `syntax_highlight`(키워드 자리 픽셀이 키워드 색, 블록 안을 눌러도·블록 안에서 고쳐도 유지, 바이트 그대로),
+  `syntax_off`(설정으로 끄면 키워드 색 0·본문 색, 강조 태그 없음), `syntax_fence_lang`(다크 테마, ` ```text ` → ` ```py `로 바꾸면 칠하고 ` ```nope `면 다시 뺌),
+  `syntax_long_block`(300줄 블록: 첫 칠하기에서 미룬 끝 줄이 창이 뜬 뒤 칠해짐, 맨 위 `/*`로 끝 줄까지 주석 → 지우면 돌아옴). `settings_window`에 스위치 끄기 → `syntax_highlight = false`.
+  색 픽셀은 `color_px`(PIL, 색 거리 32 안)로 센다. 이전 빌드로 돌리면 `syntax_highlight`·`syntax_fence_lang`·`syntax_long_block`이 실패한다 (확인함).
+- 성능: `PERF_CODE=1 tests/perf.sh`(2,000줄 블록 하나), `PERF_CODE=40`(블록 40개), `PERF_SYNTAX=off`(비교). 단계 "블록 주석 열고 닫기", "따옴표 열고 닫기",
+  "블록 안 Page↓", "블록 드나들기"와 "블록 토큰 나누기 N회 합·최대"를 더 보인다. `bench_doc`의 다섯째 인자가 코드 블록 수.
+
+#### 한계
+
+- 정확한 문법 분석이 아니다: 정규식 리터럴(JS), 문자열 안 `${}`·`{}` 보간, C++ raw 문자열, Rust 중첩 제네릭의 타입 판단, HTML 안 `<script>`·`<style>` 내용, YAML 여러 줄 따옴표 등은
+  따로 보지 않는다. 대문자로 시작하는 이름을 타입으로 보는 언어(Rust·Python·JS·TS·C++·Java)에서 상수 아닌 대문자 이름도 타입 색이다.
+- 블록 안 입력마다 그 블록 전체를 다시 나눈다 (2,000줄 약 1.3~2ms). 더 큰 블록에서 문제가 되면 줄별 상태 캐시로 고친 줄부터만 나누면 된다.
+- 셸 내장 명령(echo 등)과 명령 위치의 낱말은 칠하지 않는다. diff는 줄 첫 글자로만 본다.
+
+### 17. 파일 넣기 (M4-B: FILE-1~5)
+
+#### 파일과 모듈
+
+```
+src/files.rs            순수: InsertMode·Limits, read_text/read_open(일반 파일만·UTF-8·한도), fence_for, code_span, at_ref,
+                        normalize_eol, content_block(경로 줄 + 코드 블록), Piece·compose(여러 조각 잇기), display_name
+src/lang.rs             확장자 → 언어, 펜스 이름 (Lang, from_fence_info, from_path, Lang::fence_name). 문법 강조(16절)와 같은 표를 쓴다
+src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이미지 넣기와 공통화")
+```
+
+기존 파일에서 고친 곳: `shortcut.rs`(`Action::InsertFile`, `Shortcuts.insert_file`, 겹침 검사를 모든 동작으로, `is_insert_file_shifted`),
+`config.rs`(`[files]` 세 키, `Field::FileInsert/FileMaxBytes/FileMaxLines`, `insert_file` 단축키), `images.rs`(`open_regular`·`sniff_open` 공개,
+`copy_in`을 `copy_open`으로 나눔), `ui/mod.rs`(파일 버튼·`insert_file`·`Ctrl+Shift+O`/`Ctrl+Shift+V`, [경로만 넣기], 넣은 버튼 강조),
+`ui/hintbar.rs`(`flash_with_action`), `ui/icons.rs`(`Icon::File`), `ui/settings.rs`(편집 페이지 "파일 넣기" 절, 단축키 줄은 `Action::ALL`로 저절로),
+`theme.rs`(`lmp-flash-btn`), `lib.rs`.
+
+#### 넣는 방법 (FILE-1)
+
+- 상단 바 [파일 넣기] 버튼(이미지 버튼 왼쪽, 같은 `bar_button`·28px, 접힌 귀퉁이 문서 아이콘 `Icon::File`, 툴팁 "파일 넣기 (Ctrl+O, Shift: 경로만 넣기) · 끌어다 놓기·붙여넣기도 됩니다").
+  단축키 `Ctrl+O`(설정 `[shortcuts] insert_file`, 설정 창 편집 페이지 단축키 넷째 줄, 겹침·금지 규칙 D22·SET-5 그대로).
+  둘 다 `GtkFileDialog::open_multiple`(필터 없음, 제목 "파일 넣기", 확인 단추 "넣기"). 포털 여부는 이미지 버튼과 같다 (15절).
+  기록 패널이 열려 있으면 열지 않고 안내 "기록 패널에서는 파일을 넣을 수 없어요…".
+- 끌어다 놓기·`text/uri-list` 붙여넣기: 예전에는 이미지가 아닌 파일을 거절했다. 이제 파일마다 아래 순서로 가른다 (이미지와 텍스트를 섞으면 놓은 차례대로).
+  로컬 경로가 하나도 없는 파일 목록(원격 URI 등)이면 예전처럼 글자를 붙여 넣는다.
+- **가르는 순서** (작업 스레드, `images::open_regular`로 연 핸들 하나로): 일반 파일이 아님(폴더·FIFO·장치·없음) → 거절 "일반 파일만 넣을 수 있어요" →
+  머리 바이트가 PNG·JPEG·GIF·WebP → 이미지(§4.9 그대로: 복사 + 링크, 넣는 방식과 상관없음) → 경로만 넣기 → `@/경로` →
+  아니면 텍스트로 읽기(한도, NUL·잘못된 UTF-8은 거절 "UTF-8 텍스트나 이미지(PNG·JPEG·GIF·WebP) 파일만 넣을 수 있어요 · 이름").
+  이미지 버튼으로 고른 것이 이미지가 아니면 예전 문구 "이미지 파일만 넣을 수 있어요 (PNG·JPEG·GIF·WebP)"(`images_only`).
+  경로만 넣기는 내용을 읽지 않으므로 바이너리(PDF 등)도 경로로 넣는다 (일반 파일이기만 하면).
+
+#### 넣는 모양 (FILE-2)
+
+- `files::content_block`: `` `/절대/경로/main.rs` `` + 줄 끝 + 펜스 + 언어 + 줄 끝 + 내용 (+ 줄 끝, 내용이 줄바꿈으로 끝나지 않으면) + 펜스.
+  언어는 `lang::from_path(&path).map(Lang::fence_name)` (모르면 언어 없이 ` ``` `).
+- 펜스 = 내용 속 가장 긴 백틱 줄기가 3 이상이면 그보다 하나 긴 백틱, 아니면 ` ``` ` (`fence_for`). pulldown-cmark로 되읽어 블록 하나인지 단위 테스트.
+- 경로 줄은 CommonMark 코드 스팬: 경로 속 가장 긴 백틱 줄기 + 1개 백틱, 백틱으로 시작·끝나면 공백을 덧댐 (`code_span`, 되읽기 테스트).
+  경로에 줄바꿈이 있으면 그 글자만 `U+FFFD`로 바꿔 보인다 (경로 줄은 보이기용, 한 줄을 지키려고. 결정).
+- 줄 끝 (D19): 시작 때 문서가 CRLF 전용(`document::detect_line_ending(initial_text) == Crlf`)이면 넣는 글 전체(경로 줄·펜스·조각 사이)를 `\r\n`,
+  아니면 `\n`. 파일 내용의 `\r\n`·`\n`도 그 줄 끝으로 바꾼다(`normalize_eol`). 단독 `\r`, 탭, 후행 공백, 그 밖의 바이트는 그대로.
+  UTF-8 BOM은 떼고 넣는다. 섞인 문서(Mixed)는 새 줄이 `\n`이라는 D19대로 `\n`.
+- 자리 (`files::compose`): 요청한 때의 커서(놓기는 놓은 자리). 커서 앞(같은 줄)에 글자가 있으면 새 줄에서 시작하고, 조각 사이 줄바꿈,
+  **블록(파일 내용)이 마지막이면 늘 줄바꿈으로 끝내고** 커서를 그다음 줄 처음에 둔다 (닫는 펜스 뒤에 이어 치면 펜스가 깨지므로. 결정).
+  이미지 링크·`@/경로` 한 줄은 예전 이미지 규칙 그대로(뒤에 글자가 있을 때만 줄바꿈, 커서는 그 줄 끝 — 조각이 이미지뿐이면 `images::insertion`과 같은 결과, 단위 테스트).
+
+#### 경로만 넣기 (FILE-3)
+
+- 설정 `[files] insert = "content" | "path"`(기본 content, 설정 창 편집 페이지 "넣는 방식"). `path`면 `@/절대/경로` 한 줄 (`files::at_ref`).
+- **형식 근거**: 설치된 Claude Code(`@anthropic-ai/claude-code/cli.js`)의 프롬프트 파일 참조 추출이 `(^|\s)@"([^"]+)"`와 `(^|\s)@([^\s]+)\b` 두 정규식이다.
+  그래서 감싸지 않은 형식은 공백에서 끊기고, 끝의 `\b`(JS, ASCII 단어 경계) 때문에 마지막 글자가 ASCII 글자·숫자·`_`가 아니면(`)`·`~`·한글로 끝나는 이름)
+  앞쪽 단어 경계까지 잘린다. 공백이 있거나 끝 글자가 그런 경우만 `@"/경로"`로 감싸고, 나머지는 `@/경로`.
+  Codex CLI는 `@`가 입력창의 파일 찾기 팝업일 뿐 보낸 글의 `@경로`를 따로 풀지 않는다(코드 검색으로 본 범위: `codex-rs/tui/src/bottom_pane`의
+  파일 검색·멘션 팝업). 에디터에서 돌아온 글의 `@/절대/경로`는 모델이 그대로 읽고 셸로 연다 (절대 경로라 작업 폴더와 상관없음). 실기기 확인은 남음.
+  경로에 `"`와 공백이 함께 있으면 어느 형식도 정확하지 않다 (감싼 형식을 그대로 씀, 드묾).
+- `Shift`를 누르고 넣으면 반대 방식: 버튼 클릭·끌어다 놓기는 그때 키보드 장치의 수식키 상태(`image_input::shift_held`, `gdk::Device::modifier_state`),
+  단축키는 `Ctrl+Shift+O`(파일 넣기 단축키 + Shift, 그 조합이 다른 동작에 없을 때 `Shortcuts::is_insert_file_shifted`),
+  붙여넣기는 `Ctrl+Shift+V`(`ImageInput::paste_flipped`: 클립보드에 파일이 없으면 보통 붙여넣기). `Shift+Insert`는 늘 Shift가 눌려 있는 붙여넣기 키라
+  반대 방식으로 보지 않는다 (결정). 이미지는 Shift와 상관없이 §4.9.
+- X11(Xvfb)에서 Shift를 누른 채 놓아도 GTK 끌어다 놓기가 COPY로 들어오는 것을 통합 테스트로 확인했다 (`file_drop`). Wayland·Nautilus에서 Shift가
+  이동(MOVE)을 고르게 해 놓기를 거절하는지는 실기기에서 볼 것.
+
+#### 제한 (FILE-4)
+
+- `files::read_open`: `fstat` 크기가 한도보다 크면 읽지 않고 `TooBig`. 아니면 한도 + 1바이트까지만 읽고(읽는 사이 커져도 막힘), NUL → `Binary`,
+  UTF-8 아님 → `NotUtf8`, 줄 수(`\n`·`\r\n`·단독 `\r`, 끝 줄바꿈 없는 마지막 줄 포함) > 한도 → `TooBig`. 한도와 같으면 넣는다.
+  설정 `[files] max_bytes`(1KB~16MB, 기본 256KB), `max_lines`(10~1,000,000, 기본 5,000), 설정 창은 고르기 목록(64KB~4MB, 1,000~50,000줄, 설정 값이 목록에 없으면 끼워 넣음).
+- 넘으면 넣지 않고 안내 줄 경고 색 "너무 커요 · 이름 · 300KB (한도 256KB)"(줄이면 "6,000줄 (한도 5,000줄)", 여럿이면 개수) + [경로만 넣기] 버튼, 8초.
+  다른 파일은 넣었으면 그 요약을 뒤에 붙이고 `Ctrl+Z` 칩도 보인다. 버튼을 누르면 그 파일들을 지금 커서 자리에 `@/경로`로 넣는다(`ImageInput::insert_paths`, 같은 작업 경로).
+- 읽기는 작업 스레드(`gio::spawn_blocking`), FIFO·장치는 `open_regular`가 열기 전에 거절 (`O_NONBLOCK` + 같은 inode 확인, 15절).
+
+#### 이미지 넣기와 공통화 (D33 장치)
+
+- `ImageInput`(이름은 그대로 둠)이 이미지와 파일을 함께 다룬다: 작업 하나 = 자리표(`Ticket`: 마크·세대·진행 중 셈·넣는 방식·`images_only`) +
+  작업 스레드 결과(`JobResult { items: 차례대로 Image/Text/PathRef, rejected, too_big }`) → `apply`가 한 번에 `compose`해서 넣는다.
+  그래서 파일 넣기도 진행 중 셈(`pending`, 닫기 2초 대기 D33), 세대 번호(문서 통째 바꾸기 뒤 넣지 않고 "문서가 바뀌어서…"), 패널 hold(패널을 닫을 때 넣음),
+  패널이 열린 채 저장 닫기의 `flush`를 그대로 쓴다. 이미지 순번(`이미지 N`)은 넣을 때 정한다.
+- `ImageInput::attach`에 `FileOptions { mode, limits, crlf }`를 넘긴다. `choose_files(parent, Chooser::Images|Files, flip)`.
+- 로그: 이미지가 있으면 예전대로 "이미지 링크 넣음: …", 파일이 있으면 "파일 넣음 (내용 N, 경로 M): K 글자", 결과 "넣기 결과: …", 작업 "첨부 작업 …ms".
+  닫기 대기 로그 "닫기 …: 이미지 N개 저장을 기다림"은 기존 테스트가 읽어 문구를 그대로 두었다 (파일 작업도 센다).
+
+#### 안내·되돌리기 (FILE-5)
+
+- 넣으면 파란 잠깐 알림 4초: "파일 내용을 넣었어요 · main.rs · 120줄 · 3KB", 여럿이면 "파일 3개의 내용을 넣었어요 · 450줄 · 12KB",
+  경로만이면 "파일 경로를 넣었어요 · 이름", 이미지와 섞이면 "이미지 1개·파일 내용 1개를 넣었어요" + `Ctrl+Z 되돌리기` 칩 (IMG-6과 같은 `HintBar::flash`).
+  넣을 수 없는 파일이 섞여 있으면 " · 넣을 수 없는 파일 N개는 뺐어요" (예전 "이미지가 아닌 파일 N개는 뺐어요"를 바꿈).
+- 알림이 보이는 동안 이미지가 들어 있으면 이미지 버튼, 파일만이면 파일 버튼에 `lmp-active` (같은 `set_done_watch`).
+- 넣기는 사용자 동작 하나(이미지와 같은 "넣기 + 공백 지우기" 묶음) → `Ctrl+Z` 한 번에 넣은 것 전체(여러 파일 포함), 뒤에 친 글자와 합치지 않는다.
+  원본 파일은 읽기 전용으로만 연다.
+
+#### 테스트
+
+- 단위: `files::tests`(펜스 길이·되읽기, 줄 끝 LF/CRLF·탭·후행 공백·단독 `\r`·빈 파일, 경로 감싸기·되읽기·`@` 참조, UTF-8/NUL/BOM, 줄 수,
+  한도·정확히 한도·FIFO·폴더·`/dev/null`, 조각 잇기와 `images::insertion` 같음, 방식 뒤집기), `lang::tests`, `config::tests::file_values_checked`·`all_keys`·
+  `value_roundtrip_all_fields`, `shortcut::tests::action_lookup`(Ctrl+Shift+O, 겹침), `ui::image_input::tests::messages`.
+- 통합 (11개): `file_button_dialog`(버튼 → GTK 자체 파일 선택 창 → 바이트·탭·후행 공백 그대로, 안내 문구, 파일 버튼 강조 픽셀, 원본 그대로),
+  `file_shortcut`(Ctrl+O, 줄 가운데 새 줄, Ctrl+Shift+O = `@"공백 경로"`, 설정 `insert = "path"`·단축키 바꾸기), `file_drop`(두 파일 차례대로, Shift + 놓기 = 경로),
+  `file_paste_uri`(백틱 경로·내용 속 펜스 → 긴 펜스, Ctrl+Shift+V = 경로, 글자 클립보드의 Ctrl+Shift+V는 보통 붙여넣기),
+  `file_too_big`(줄·바이트 한도, [경로만 넣기] 클릭 `FLASH_BTN` (548, 302)), `file_reject`(NUL·Latin-1·FIFO·폴더, 멈추지 않음),
+  `file_crlf`(CRLF 문서·LF 문서), `file_undo`, `file_panel_defer`(시험용 지연 600ms, 패널에서 Ctrl+O 막음), `file_close_wait`(저장 닫기·SIGTERM 기다림,
+  3초 지연이면 머물고 알림, Shift+Esc는 원본 그대로), `file_settings`(설정 창 단축키 줄 캡처·겹침 거부·주석 보존 → 편집 창 반영).
+  기존 `image_paste_uri_list`·`image_drop`은 텍스트 파일이 이제 들어가므로 거절 예를 NUL 파일로 바꾸고, 이미지 + 텍스트 차례대로를 더했다.
+  설정 창 좌표: 파일 넣기 [변경] (533, 423) (단축키 줄 간격 51px), "파일 넣기" 절은 편집 페이지 맨 아래(스크롤).
+- 합치기(M4) 통합 1개: `syntax_inserted_file`(Ctrl+O로 넣은 ` ```python ` 블록의 키워드 색·`lmp-Syn(Keyword)` 태그, 밝은·어두운 테마, 바이트 그대로).
+
+#### 알려진 한계·확인할 것
+
+- 포털 파일 선택 창(GNOME)에서의 여러 개 고르기, Nautilus에서 복사·끌어다 놓기한 텍스트 파일, Shift + 놓기(MOVE)는 실기기에서 볼 것.
+- 큰 파일(수만 줄)을 넣으면 라이브 프리뷰가 그 블록을 한 번에 칠한다 (5,000줄 기본 한도 안에서 4,000줄 넣기는 통합 테스트에서 수백 ms. NFR-3은 입력 지연 기준이라 넣는 순간은 예외로 둠).
+- 비UTF-8 경로 바이트는 `to_string_lossy`로 보인다 (경로 줄·`@` 참조가 실제 경로와 다를 수 있음, 이미지 링크와 같은 한계).
+- 합치기(M4): `src/lang.rs`는 문법 강조(16절)의 정식판 하나다. 셸 파일의 펜스 이름은 ` ```sh `(정식판 `Lang::Shell.fence_name()`),
+  파일 넣기 최소판에 있던 `lang::tests::path_and_fence`는 정식판의 `path_extensions`·`path_lang_has_fence`·`fence_name_round_trips`와 겹쳐 뺐다.
+  넣은 코드 블록은 펜스 언어가 붙으므로 문법 강조가 그대로 칠한다 (`syntax_inserted_file` 통합 테스트).
+- 합치기(M4) 설정 창 일반 페이지: 모양(문법 강조 스위치 포함) → 창 → 업데이트 차례. 업데이트 절은 창 절 아래라 처음 화면에서는
+  스크롤해야 보이고, 위쪽 좌표는 그대로다 (마지막 크기 기억 스위치 (531, 475)). 맨 아래로 스크롤하면 새 버전 확인 스위치는 (531, 503).
 
 ## 설치·배포 (5단계: INS-1~6, D27)
 
@@ -986,7 +1253,7 @@ tests/gtk_min_version.py 실행 파일이 부르는 GTK·GLib·Pango 함수의 �
 ```
 
 `main.rs`의 순서: ① `fallback::exec_if_headless()` (GTK·환경 변수 설정보다 먼저) ② `cli::run_terminal_mode()`
-(`--help`·`--version`·`--install`·`--uninstall`이면 여기서 끝) ③ `lmp::run()` (편집·설정, INT-8 출력 차단).
+(`--help`·`--version`·`--install`·`--uninstall`·`update`면 여기서 끝) ③ `lmp::run()` (편집·설정, INT-8 출력 차단).
 `args.rs`는 새 옵션을 모르므로 편집 모드에서는 INT-9대로 무시된다.
 
 ### 설치 (`lmp --install`)
@@ -1051,7 +1318,7 @@ tests/gtk_min_version.py 실행 파일이 부르는 GTK·GLib·Pango 함수의 �
 
 ```sh
 cargo build --release
-tests/install.sh                  # 17개 (끝에 "통과 N, 실패 N, 건너뜀 N"). 대화형 질문은 util-linux `script`로 의사 터미널을 만들어 확인
+tests/install.sh                  # 31개 (업데이트 14개 포함, 끝에 "통과 N, 실패 N, 건너뜀 N"). 대화형 질문은 util-linux `script`로 의사 터미널을 만들어 확인
 tests/install.sh fallback_exec    # 일부만, KEEP=1이면 임시 폴더를 남김
 tests/gtk_min_version.py -v       # 버전별 함수 목록
 actionlint .github/workflows/*.yml
@@ -1082,6 +1349,141 @@ GitHub에서 사람이 누른다 (D27: 외부 공개는 할 때마다 사용자 
   지금 고정: checkout v7.0.1, upload-artifact v7.0.2, download-artifact v8.0.2, attest-build-provenance v4.2.2, rust-cache v2.9.3.
 - 받는 사람 확인: `gh attestation verify lmp-x86_64-linux --repo <owner>/<repo>`. sha256 파일은 같은 곳에서 받으므로 전송 중 손상 확인용이다 (README).
 
+## 업데이트 (M4-C: UPD-1~6, D37·D38)
+
+사용자용 설명은 README "업데이트". 여기는 구현과 검증 방법.
+
+### 파일
+
+```
+src/update.rs      공통: semver(Version), releases/latest 응답(parse_release), .sha256 읽기, 받는 곳 검사(check_url),
+                   설치 기록 install.toml(InstallRecord), 자동 확인 상태 update-check.toml(CheckState, check_due·should_notify),
+                   HTTP(Client: 시스템 curl/wget 실행, 리다이렉트를 한 단계씩 검사), 편집 창 확인(background_check)
+src/update_cli.rs  lmp update / --check / --rollback 흐름 (방식 고르기, 받기·확인·교체, cargo 경로, 되돌리기)
+src/sha256.rs      SHA-256 (의존성 없이, FIPS 시험 벡터로 단위 테스트)
+tests/fake_releases.py  가짜 GitHub Releases 서버 (127.0.0.1, routes.json, 요청 기록, 지연 응답)
+tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립트 lmp)를 만드는 도우미 (install.sh·integration.sh가 source)
+```
+
+### 명령 (UPD-1, D37)
+
+- `cli::mode`: 첫 인자가 `update`면 `Mode::Update`. 단 인자가 그것 하나뿐이고 현재 폴더에 `update`(파일·폴더·끊긴 링크,
+  `symlink_metadata`)가 있으면 `Mode::Edit` (`$VISUAL` 계약). `--update`는 어디에 있어도 업데이트 (`--` 뒤 제외).
+  순수 부분은 `cli::mode_in(args, exists)`로 단위 테스트. 우선순위: 도움말 > 버전 > 업데이트 > 삭제 > 설치 > 설정.
+- `fallback::decide`는 `Mode::Update`를 Continue (화면 없이 동작). 터미널 출력은 이 모드에서만.
+- 옵션: `--check`, `--rollback`, `-y`/`--yes`. 모르는 옵션은 코드 2 (`--check --rollback`도 2). 종료 코드 0 = 바꿈·이미 최신·확인 성공,
+  1 = 실패(지금 버전 그대로: 공개 릴리스 없음, 확인 실패, 거절, 묻지 않음 포함), 2 = 잘못된 옵션.
+- 질문은 설치와 같은 `install::Ui::ask`(y/N). 표준 입력이 터미널이 아니고 `--yes`가 없으면 묻지 않고 바꾸지 않는다 (1, `--yes` 안내).
+
+### 설치 방식 (UPD-2)
+
+- `release.yml`의 release 빌드 단계에만 `LMP_BUILD_SOURCE=release`. 코드는 `option_env!("LMP_BUILD_SOURCE")`
+  (`update::build_method`, 없으면 소스 빌드 = `cargo`). 시험(`cargo test`) 단계에는 주지 않는다.
+- `lmp --install`(그리고 `--install --refresh`)이 `$XDG_DATA_HOME/lmp/install.toml`(폴더 0700)에 남긴다:
+  `method = "release"|"cargo"`, `version`, `path`(= `~/.local/bin/lmp`). 읽을 때 모르는 키·잘못된 값·문법 오류는 무시 (UPD-6).
+  `--uninstall`은 이 파일과 `lmp.prev`를 지우고, 그 둘만 있던 폴더면 폴더도 지운다 (`--purge` 없이도: 기록이 아니라 설치가 만든 것).
+- 기록이 없으면(이 기능 전 설치) 짐작하고 근거를 출력한다: 실행 파일이 `$CARGO_INSTALL_ROOT/bin`·`$CARGO_HOME/bin`·`~/.cargo/bin`에 있음
+  → cargo / `~/.local/bin/lmp`가 `~/.cargo/bin/lmp`와 같은 내용 → cargo / 그 밖에는 이 실행 파일의 빌드 방식.
+- `release`: 최신 공개 릴리스의 `lmp-x86_64-linux`(+ `.sha256`)를 받아 `~/.local/bin/lmp`를 바꾼다. x86_64가 아니면 안내.
+- `cargo`: `cargo install --git https://github.com/kost0806/popup-editor --tag <최신 태그> --locked --force`
+  (기준과 다른 점: `--tag`를 붙여 기본 브랜치 끝이 아니라 비교한 그 릴리스를 빌드한다). `cargo`는 PATH 또는 cargo bin 폴더에서
+  찾고, 없으면 rustup·미리 빌드한 실행 파일 안내(1). 만든 실행 파일을 `--version`으로 확인한 뒤 `~/.local/bin/lmp`가 따로 있으면
+  아래 교체 절차로 그것도 바꾼다. 태그는 cargo 인자가 되므로 `parse_release`가 모양(영숫자·`.-_+`, `-`로 시작 안 함)을 검사한다.
+
+### 확인과 받기 (UPD-3)
+
+- `GET https://api.github.com/repos/kost0806/popup-editor/releases/latest`, `Accept: application/vnd.github+json`,
+  `User-Agent: lmp/<버전>`. 그 밖의 정보(토큰·사용자 정보)는 보내지 않는다. 404 = 공개 릴리스 없음. 응답에 `draft`·`prerelease`가 참이면 거절.
+- 버전은 semver 2.0 우선순위 (`update::Version`, 사전 릴리스 < 정식, 앞 `v`·뒤 `+빌드` 무시). 지금 버전은 바꿀 파일
+  (`~/.local/bin/lmp`)의 것: 이 프로그램이 그 파일이면 내 버전, 아니면 그 파일을 `--version`으로 실행해서.
+- 받는 곳: `https` + `api.github.com`·`github.com`·`objects.githubusercontent.com`·`release-assets.githubusercontent.com`(정확히 이
+  넷, 포트는 없거나 443, `user@` 거절). 도구가 리다이렉트를 따라가지 않게 하고(curl은 `-L` 없음, wget은 `--max-redirect=0`)
+  `Client::get`이 `Location`을 절대 주소로 풀어(`//호스트` 거절) 한 단계마다 `check_url` 뒤 따라간다 (최대 5번).
+- 시험용 `LMP_UPDATE_URL`: 있으면 확인 주소를 바꾸고 `http://127.0.0.1`·`http://localhost`(포트 아무거나)도 허용한다. 그 밖의 http는 거절.
+- 받은 실행 파일: 릴리스의 `size`와 크기 비교 → `.sha256`(`sha256sum` 형식, 이름이 있으면 `lmp-x86_64-linux`)과 `sha256::hex` 비교
+  → lmp 표식(D29의 `StartupWMClass=lmp`) → `gh`가 PATH에 있으면 임시 폴더(0700)에 쓴 파일로 `gh attestation verify <파일> --repo kost0806/popup-editor`
+  (실패면 거절. 출력에 로그인 요구가 있으면 "로그인돼 있지 않아 건너뜀"), 없으면 "gh가 없어 건너뜀" → 교체 절차의 `--version`.
+
+### HTTP 클라이언트 (D38) — 시스템 `curl`/`wget` 실행
+
+기준: 실행 파일 크기 +1.5MB 이하, 편집 창 시작 시간 영향 없음. 이 컨테이너에서 잼 (release 프로필 그대로: LTO, codegen-units 1, strip.
+각 후보는 `main`에서 `LMP_PROBE` 주소로 GET 하나를 하는 코드만 넣어 링크되게 함. 빌드 시간은 깨끗한 target에서 `cargo build --release`, 4코어):
+
+| 후보 | 실행 파일 | 늘어남 | 깨끗한 빌드 | 비고 |
+|---|---|---|---|---|
+| 기준 (82daf08) | 2,222,712 B | — | 102.6초 | |
+| ureq 3.6 + rustls 0.23 (ring) + webpki-roots | 3,964,384 B | **+1.66 MiB** | 136.1초 (+33.5) | 내장 루트 인증서만: 기업 프록시 CA를 믿지 못함 |
+| ureq 3.6 + rustls (ring) + rustls-native-certs | 3,936,880 B | **+1.63 MiB** | (증분만 잼) | 시스템 인증서. 이 컨테이너의 TLS 프록시 너머 api.github.com 응답 받음 |
+| ureq 3.6 기본 (rustls + aws-lc-rs + webpki-roots + gzip) | 6,107,936 B | +3.71 MiB | 206.1초 (+103.5, cmake·C) | |
+| minreq 3.0 `https-rustls` (aws-lc-rs + webpki-roots) | 5,771,976 B | +3.38 MiB | 122.8초 (+20.2) | 프록시 CA를 몰라 `UnknownIssuer` |
+| **시스템 curl/wget 실행 (고름)** | 2,368,064 B | **+0.14 MiB** (업데이트 기능 전체) | 그대로 (새 크레이트 없음) | |
+
+Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시스템 도구는 크기가 거의 늘지 않고, 배포판의 TLS(OpenSSL/GnuTLS)·
+시스템 인증서·`HTTPS_PROXY`/`NO_PROXY`를 그대로 따른다 (회사 프록시에서도 동작). 시작 시간은 어느 후보든 처음 쓸 때만 실행되므로 같다.
+
+- **없을 때**: `curl` → `wget` 순서로 PATH에서 찾는다. 둘 다 없으면 `lmp update`는 "curl 또는 wget이 필요합니다"(1), 편집 창 확인은 로그만.
+  Ubuntu·Debian 데스크톱은 wget이, Fedora는 curl이 기본으로 있다.
+- **인자 주입**: 셸을 거치지 않고 `Command`에 인자 배열로 넘긴다 (execve). 주소는 실행 전에 `check_url`을 통과해야 하고
+  (공백·제어 문자 거절), curl에는 `--url <주소>`(옵션 값), wget에는 `--` 뒤에 넘겨 `-`로 시작해도 옵션이 되지 않는다.
+  머리글은 고정 문자열, User-Agent는 컴파일한 버전. 사용자 설정은 읽지 않는다: curl `-q`(맨 앞, `~/.curlrc` 무시), wget `--no-config`.
+  curl `--proto =https`(시험 모드만 `=http,https`), `--max-time`·`--connect-timeout`·`--max-filesize`, 본문·출력은 0700 임시 폴더의 파일로.
+  loopback 주소만 `--noproxy '*'`/`--no-proxy` (시험 서버가 프록시로 가지 않게). 자식 프로세스는 표준 입력 `/dev/null`, 출력은 파일
+  (편집 창의 INT-8: 터미널에 아무것도 가지 않음). 도구 한도 + 1초가 지나면 `wait_with_deadline`이 끝낸다.
+- curl 응답: `-w '%{http_code} %{redirect_url}'`. 종료 코드 28은 "시간 초과". wget 응답: `--server-response` 출력에서 마지막
+  `HTTP/x.y NNN`과 `Location` (`parse_wget_headers`, 프록시 CONNECT 응답이 앞에 올 수 있어 마지막 것).
+- wget2(Fedora 40 이후의 `wget`)의 `--server-response` 출력 형식은 확인하지 못했다 (이 컨테이너는 GNU Wget 1.21). Fedora에는 curl이 있어 보통 그쪽을 쓴다.
+
+### 안전한 교체 (UPD-4)
+
+1. `~/.local/bin/lmp`가 있고 lmp인지 (D29 `install::is_lmp_binary`). 아니면(LAMMPS 등) 받지도 않고 1.
+2. 같은 폴더에 `.lmp.lmp-tmp.<pid>.<n>`을 `O_EXCL|O_NOFOLLOW|O_CLOEXEC`, 0700으로 새로 만들어 쓰고 fsync (`update::create_staged`).
+3. 그 임시 파일을 `--version`으로 실행 (20초 한도): `lmp <릴리스 버전>`이 아니면 지우고 거절 (시스템 GTK가 낮아 시작하지 못하는 경우도 여기서 걸림).
+4. 지금 파일을 `$XDG_DATA_HOME/lmp/lmp.prev`(폴더 0700, 파일 0700, 임시 파일 + rename)로 남긴다.
+5. 0755로 바꾸고 rename, 폴더 fsync. 떠 있는 lmp 창은 열린 옛 inode로 계속 동작한다.
+6. 새 실행 파일로 `lmp --install --refresh` (숨은 비대화형 모드: `.desktop`·아이콘·설치 기록만, 셸 설정·gsettings·실행 파일 복사 없음).
+   그 버전이 `--refresh`를 모르면(이 기능 전 버전으로 되돌린 경우) 지금 실행 파일에 든 `.desktop`·아이콘을 쓴다.
+- `--rollback`: `lmp.prev`가 lmp인지·`--version` 확인 → 묻기 → 같은 교체 절차 (그래서 지금 파일이 `lmp.prev`가 되어 한 번 더 하면 다시 새 버전).
+- 실패하면 어느 단계든 임시 파일을 지우고 지금 파일은 그대로 (시험이 임시 파일 남김을 확인).
+
+### 편집 창 알림 (UPD-5)
+
+- `Editor::start_update_check`: 첫 프레임 `after-paint` 뒤 LOW idle의 `run_checks` 바로 다음. 설정 `[update] check = false`
+  (기본 true, `Config::update_check`, 설정 창 일반 탭 "업데이트" 절의 스위치)나 `LMP_UPDATE_CHECK=0`이면 로그만 남기고 끝.
+- `gio::spawn_blocking`(GLib 작업 스레드)에서 `update::background_check`, 결과는 `MainContext::spawn_local`의 await로 받아
+  메인 스레드에서 `hint.show_info("새 버전 x.y.z가 있어요", "lmp update")`. 창이 이미 닫혔으면 버린다. 닫을 때 기다리지 않는다
+  (`std::process::exit`가 스레드와 함께 끝냄. 남은 curl은 3초 한도 안에 스스로 끝남).
+- 하루 한 번: `$XDG_STATE_HOME/lmp/update-check.toml`(0600, 폴더 0700, 임시 파일 + rename)에 `last_check`(유닉스 초, 실패해도 적음),
+  `latest`, `notified_version`, `notified_at`. 24시간 안이면 묻지 않고 받아 둔 `latest`로만 판단. 같은 버전 알림은 24시간에 한 번
+  (`should_notify`). 시계가 뒤로 가면(기록이 미래) 다시 확인. 시간 한도 3초(curl `--max-time`, 남은 시간을 소수 초로).
+  실패(오프라인·시간 초과·404·도구 없음)는 로그 "업데이트 확인 실패: …"만.
+- [명령 복사]는 지금 정보 상태의 명령을 복사한다 (`HintBar::info_command`: center-new-windows 안내면 gsettings 명령, 업데이트면 `lmp update`).
+  정보 상태는 한 칸이라 둘 다 있으면 나중에 온 업데이트 알림이 보인다.
+
+### 테스트
+
+- 네트워크에 나가지 않는다: `tests/integration.sh`·`tests/install.sh`·`tests/perf.sh`·`tests/theme_portal.sh`가 맨 위에서
+  `export LMP_UPDATE_CHECK=0`(install.sh는 `env -i`라 `lmp_env`가 이 값을 넘김)과 `unset LMP_UPDATE_URL`.
+  업데이트 시험만 가짜 서버(`fr_start`)와 `LMP_UPDATE_URL`. install.sh의 업데이트 시험은 PATH를 가짜 명령 + curl로 좁혀
+  러너의 진짜 `gh`(GitHub 접속)·`cargo`가 끼지 않게 한다. CI(`ci.yml`)는 이 스크립트들과 `cargo test`만 돌리므로 GitHub에 접속하지 않는다.
+- 가짜 새 버전은 셸 스크립트(`fr_asset`: lmp 표식 주석, `--version` → `lmp 9.9.9`, 받은 인자를 `$HOME/fake-lmp.log`에).
+- `tests/install.sh` (+14개): `install_record`(기록 내용·폴더 0700·모르는 키·기록 없음 짐작·삭제), `update_latest`(이미 최신, 화면 없음,
+  요청 머리글), `update_replace`(교체·inode·0755·lmp.prev 0700·임시 파일로 --version·--refresh·셸/gsettings 안 건드림),
+  `update_sha_mismatch`, `update_version_fail`(--version 실패·버전 다름), `update_no_release`(404), `update_redirect`(허용 밖 호스트 거절,
+  loopback 안 리다이렉트는 따라감, 시험 주소 검사), `update_rollback`(이전 없음, 묻지 않음, 되돌림과 맞바꿈, .desktop 다시 씀),
+  `update_foreign`(LAMMPS 보호), `update_d37`, `update_cargo`(가짜 cargo, `--tag`), `update_noninteractive`, `update_wget`(curl 없이),
+  `update_attestation`(가짜 gh 실패·성공).
+- `tests/integration.sh` (+2개): `update_notice`(첫 프레임 뒤 확인 → 정보 상태 + [명령 복사] "lmp update", 상태 파일 0600, 같은 날 두 번째 창은
+  요청·알림 없음, 하루 지난 뒤 응답 없는 서버 → 3초 시간 초과 로그만, 확인 중에 닫아도 1.5초 안에 끝남), `update_check_off`(설정·환경 변수).
+- 단위 테스트: semver, 응답 파싱, sha256 파일, 호스트·리다이렉트, wget 머리글, 설치 기록, 상태·일정, 상태 파일 권한, 옵션, D37 모드, cargo 폴더, SHA-256 벡터.
+
+### 실제 릴리스가 공개된 뒤 확인할 것
+
+- `curl -sI` 등으로 자산 다운로드가 `github.com` → `release-assets.githubusercontent.com`(또는 `objects.githubusercontent.com`)으로
+  리다이렉트되는지. 다른 호스트로 바뀌면 `update::ALLOWED_HOSTS`에 더한다 (지금은 이 넷만).
+- 진짜 `gh attestation verify`가 받은 파일에서 통과하는지, gh 로그인 없이 어떤 문구로 실패하는지 (건너뜀 판정 문구).
+- 릴리스 빌드의 `install.toml`에 `method = "release"`가 적히는지 (`LMP_BUILD_SOURCE`).
+- Ubuntu 기본 wget, Fedora curl에서 한 번씩.
+
 ## 시작 시간 (NFR-2, 참고치)
 
 이 컨테이너(GPU 없음, Xvfb, llvmpipe)에서 release 빌드, 로그의 "첫 프레임" 값(`after-paint` 첫 번째까지, exec 기준은 /proc 10ms 단위):
@@ -1107,6 +1509,10 @@ GPU가 있는 실제 기계의 값과는 다르다.
 
 둘 다 `GSK_RENDERER=cairo`로 25번씩 번갈아 재면 중앙값 3단계 134.8ms, 4a단계 133.9ms (기록 패널을 시작 때 만들지 않으므로 차이 없음, HIST-8).
 기준 장비(GPU 있는 GNOME)에서 GL 렌더러가 더 빠르면 D24를 다시 본다.
+
+**업데이트 (M4-C, UPD-5)**: 82daf08 빌드와 번갈아 40번씩 (cairo, 새 버전은 `LMP_UPDATE_CHECK=1` + 가짜 서버로 매번 실제로 확인함,
+부하 낮을 때): main → 첫 프레임 중앙값 82daf08 127.6ms (p25 121.7, p75 134.1) / 업데이트 124.3ms (p25 120.0, p75 128.5).
+확인은 첫 프레임 뒤에 시작하므로 차이는 측정 흔들림 안이다 (부하가 높을 때 잰 20·30번 묶음에서는 중앙값 차이가 ±6ms로 오갔다).
 
 ## 다음 단계가 알아야 할 것
 

@@ -54,7 +54,7 @@ impl Format {
 /// 연 핸들의 `fstat`이 일반 파일이고 미리 본 파일과 같은지(장치·inode) 확인한다. 판별과 복사는 이 핸들
 /// 하나로 한다 (경로를 다시 열지 않음 → 그사이 경로가 바뀌어도 판별한 그 파일을 복사).
 /// 일반 파일이 아니면 `InvalidData`.
-fn open_regular(path: &Path) -> io::Result<File> {
+pub fn open_regular(path: &Path) -> io::Result<File> {
     use std::os::unix::fs::MetadataExt;
     let not_file = || io::Error::new(io::ErrorKind::InvalidData, "일반 파일이 아님");
     let lm = fs::symlink_metadata(path)?;
@@ -78,7 +78,7 @@ fn open_regular(path: &Path) -> io::Result<File> {
 }
 
 /// 연 파일의 머리를 읽어 형식을 판별한다.
-fn sniff_open(f: &mut File) -> io::Result<Option<Format>> {
+pub fn sniff_open(f: &mut File) -> io::Result<Option<Format>> {
     let mut head = [0u8; 16];
     let mut n = 0;
     while n < head.len() {
@@ -467,17 +467,23 @@ pub fn save_png(dir: &Path, png: &[u8]) -> io::Result<PathBuf> {
 /// IMG-3: 이미지 파일을 이미지 폴더로 **복사**한다 (원본을 옮기거나 지워도 링크가 깨지지 않게).
 /// 형식은 내용으로 판별하고 확장자는 형식에 맞춘다. 이미지가 아니면 `InvalidData`.
 pub fn copy_in(dir: &Path, src: &Path) -> io::Result<(PathBuf, Format, u64)> {
-    use std::io::{Seek, SeekFrom};
     let mut input = open_regular(src)?;
     let fmt = sniff_open(&mut input)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "이미지 파일이 아님"))?;
+    copy_open(dir, &mut input, fmt).map(|(p, n)| (p, fmt, n))
+}
+
+/// 이미 열어 형식을 판별한 파일([`open_regular`] + [`sniff_open`])을 이미지 폴더로 복사한다 (처음부터).
+/// 파일 넣기(FILE-1)가 이미지와 텍스트를 한 핸들로 가를 때 쓴다.
+pub fn copy_open(dir: &Path, input: &mut File, fmt: Format) -> io::Result<(PathBuf, u64)> {
+    use std::io::{Seek, SeekFrom};
     input.seek(SeekFrom::Start(0))?;
     let mut n = 0;
     let path = create_new(dir, fmt.ext(), |f| {
-        n = io::copy(&mut input, f)?;
+        n = io::copy(input, f)?;
         Ok(())
     })?;
-    Ok((path, fmt, n))
+    Ok((path, n))
 }
 
 /// 정리 대상인가 (IMG-7): lmp가 만든 이름이고, 수정 시각이 보관 기간보다 오래됐고, 보호 목록에 없음.

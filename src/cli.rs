@@ -1,4 +1,4 @@
-//! 실행 모드 판별과 터미널 출력이 허용되는 모드 (`--help`, `--version`, `--install`, `--uninstall`).
+//! 실행 모드 판별과 터미널 출력이 허용되는 모드 (`--help`, `--version`, `--install`, `--uninstall`, `update`).
 //!
 //! 편집 모드에서는 터미널에 아무것도 쓰지 않는다 (INT-8). 여기 있는 모드만 예외다 (INS-1).
 //! `main`에서 GTK를 건드리기 전에 호출한다.
@@ -20,13 +20,27 @@ pub enum Mode {
     Help,
     /// `--version`, `-V`.
     Version,
+    /// `lmp update`, `lmp --update` (UPD-1, D37).
+    Update,
 }
 
 /// 인자로 모드를 정한다. `--` 뒤는 위치 인자라 보지 않는다.
-/// 여러 개가 같이 오면 도움말 > 버전 > 삭제 > 설치 > 설정 순서로 하나만 고른다.
+/// 여러 개가 같이 오면 도움말 > 버전 > 업데이트 > 삭제 > 설치 > 설정 순서로 하나만 고른다.
+/// D37: 첫 인자가 `update`면 업데이트 명령이다. 단 인자가 그것 하나뿐이고 현재 폴더에 `update`라는
+/// 파일·폴더가 있으면 그 파일을 편집한다 (`$VISUAL` 계약 우선).
 pub fn mode(args: &[OsString]) -> Mode {
-    let (mut help, mut version, mut install, mut uninstall, mut settings) =
-        (false, false, false, false, false);
+    mode_in(args, &|p| p.symlink_metadata().is_ok())
+}
+
+/// [`mode`]의 순수 부분 (`exists`: 현재 폴더 기준 상대 경로가 있는가).
+pub fn mode_in(args: &[OsString], exists: &dyn Fn(&std::path::Path) -> bool) -> Mode {
+    let (mut help, mut version, mut install, mut uninstall, mut settings, mut update) =
+        (false, false, false, false, false, false);
+    if args.first().is_some_and(|a| a == "update")
+        && !(args.len() == 1 && exists(std::path::Path::new("update")))
+    {
+        update = true;
+    }
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let Some(s) = a.to_str() else { continue };
@@ -49,6 +63,7 @@ pub fn mode(args: &[OsString]) -> Mode {
             "--install" => install = true,
             "--uninstall" => uninstall = true,
             "--settings" => settings = true,
+            "--update" => update = true,
             _ => {}
         }
     }
@@ -56,6 +71,8 @@ pub fn mode(args: &[OsString]) -> Mode {
         Mode::Help
     } else if version {
         Mode::Version
+    } else if update {
+        Mode::Update
     } else if uninstall {
         Mode::Uninstall
     } else if install {
@@ -79,6 +96,7 @@ Let Me Prompt (lmp) {ver} — 터미널 에이전트용 마크다운 프롬프�
   lmp --settings          설정 창
   lmp --install [옵션]    사용자 폴더에 설치 (root 불필요)
   lmp --uninstall [옵션]  설치한 것을 지운다
+  lmp update [옵션]       새 버전이 있으면 받아서 바꾼다 (같은 뜻: lmp --update)
   lmp --help | -h         이 도움말
   lmp --version | -V      버전
 
@@ -100,13 +118,23 @@ Let Me Prompt (lmp) {ver} — 터미널 에이전트용 마크다운 프롬프�
   $XDG_DATA_HOME/icons/hicolor/scalable/apps/lmp.svg
   원하면: ~/.bashrc, ~/.zshrc 또는 ~/.config/fish/conf.d/lmp.fish 에 VISUAL 한 줄
 
+업데이트 옵션 (lmp update):
+  --check         확인만 한다
+  --rollback      바로 전 실행 파일로 되돌린다 ($XDG_DATA_HOME/lmp/lmp.prev)
+  -y, --yes       묻지 않고 바꾼다
+  설치 방식(GitHub Releases 실행 파일 또는 cargo 소스 설치)에 맞게 바꾼다. curl 또는 wget이 필요하다.
+  받은 파일은 sha256과 --version 실행으로 확인하고, gh가 있으면 빌드 출처 증명도 확인한다.
+  현재 폴더에 update라는 파일이 있으면 `lmp update`는 그 파일을 편집한다 (lmp --update는 늘 업데이트).
+  편집 창은 하루 한 번 새 버전을 확인해 안내 줄에 알린다. 끄기: 설정 창 또는 config.toml [update] check = false
+
 화면이 없을 때 (WAYLAND_DISPLAY·DISPLAY 둘 다 없음, 예: SSH):
   편집은 LMP_FALLBACK_EDITOR(없으면 vi)로 넘긴다. 값에 인자를 넣어도 된다 (예: \"nano -w\").
-  --settings는 오류로 끝난다. --install·--uninstall은 그대로 동작한다 (GNOME 창 배치 확인만 건너뜀).
+  --settings는 오류로 끝난다. --install·--uninstall·update는 그대로 동작한다 (GNOME 창 배치 확인만 건너뜀).
 
 환경 변수:
   LMP_FALLBACK_EDITOR   화면이 없을 때 쓸 에디터
   LMP_LOG               로그 파일 경로 (편집 모드 로그는 이 파일에만 쓴다)
+  LMP_UPDATE_CHECK=0    편집 창의 자동 업데이트 확인을 끈다
 ",
         ver = env!("CARGO_PKG_VERSION")
     )
@@ -126,6 +154,7 @@ pub fn run_terminal_mode() -> Option<i32> {
         }
         Mode::Install => Some(crate::install::main(&args, false)),
         Mode::Uninstall => Some(crate::install::main(&args, true)),
+        Mode::Update => Some(crate::update_cli::main(&args)),
         Mode::Edit | Mode::Settings => None,
     }
 }
@@ -161,6 +190,26 @@ mod tests {
         assert_eq!(m(&["--theme", "--install", "f.md"]), Mode::Install);
     }
 
+    /// D37: `update` 하위 명령과 현재 폴더의 `update` 파일.
+    #[test]
+    fn update_mode() {
+        let mi = |v: &[&str], exists: bool| {
+            let a: Vec<OsString> = v.iter().map(OsString::from).collect();
+            mode_in(&a, &|_| exists)
+        };
+        assert_eq!(mi(&["update"], false), Mode::Update);
+        assert_eq!(mi(&["update"], true), Mode::Edit);
+        assert_eq!(mi(&["update", "--check"], true), Mode::Update);
+        assert_eq!(mi(&["--update"], true), Mode::Update);
+        assert_eq!(mi(&["--update", "--rollback"], false), Mode::Update);
+        assert_eq!(mi(&["f.md", "update"], false), Mode::Edit);
+        assert_eq!(mi(&["--", "update"], false), Mode::Edit);
+        assert_eq!(mi(&["/tmp/update"], false), Mode::Edit);
+        assert_eq!(mi(&["update.md"], false), Mode::Edit);
+        assert_eq!(mi(&["update", "--help"], false), Mode::Help);
+        assert_eq!(mi(&["--", "--update"], false), Mode::Edit);
+    }
+
     #[test]
     fn help_mentions_options() {
         let h = help_text();
@@ -171,6 +220,10 @@ mod tests {
             "--no-shell",
             "--no-gnome",
             "--purge",
+            "update",
+            "--check",
+            "--rollback",
+            "LMP_UPDATE_CHECK",
         ] {
             assert!(h.contains(o), "{o}");
         }
