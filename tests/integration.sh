@@ -1405,8 +1405,8 @@ t_table_grid_scale_live() {   # TBL-1·2: 창이 뜬 뒤 화면 배율이 바뀌
     w0=$w1
     # 바뀐 뒤 프레임마다: 그때까지(바뀌기 전 포함) 마지막 격자 높이로 다음 줄 위 − 격자 아래.
     bad=$(awk -v n0="$n0" '
-      /표 격자: 줄 2 / { if (match($0, /높이 [0-9]+/)) h = substr($0, RSTART + 6, RLENGTH - 6) + 0 }
-      /줄 위치 / && NR > n0 { n++; if (h == 0) { print "격자 높이 로그 없음"; exit }; a = b = ""
+      /표 격자: 줄 2 / { for (i = 1; i < NF; i++) if ($i == "높이") h = $(i + 1) + 0 }
+      /\] 줄 위치 / && NR > n0 { n++; if (h == 0) { print "격자 높이 로그 없음"; exit }; a = b = ""
         for (i = 1; i <= NF; i++) { if ($i ~ /^2=/) a = substr($i, 3) + 0; if ($i ~ /^6=/) b = substr($i, 3) + 0 }
         g = b - (a - 6) - h; if (g < -1 || g > 2) { print "프레임 " n ": 빈칸 " g "px (" $0 ")"; exit } }
       END { if (n == 0) print "프레임 없음" }' "$T/log")
@@ -1463,7 +1463,7 @@ t_table_grid_resize() {   # TBL-1·2, EDIT-5: 편집 영역 너비가 바뀌어 
     n0=$(wc -l <"$T/log")
     xdotool windowsize "$WID" $w 320; sleep 1.2
     bad=$(awk -v n0="$n0" -v A="$after" '
-      /표 격자: 줄 2 / { if (match($0, /높이 [0-9]+/)) h = substr($0, RSTART + 6, RLENGTH - 6) + 0 }
+      /표 격자: 줄 2 / { for (i = 1; i < NF; i++) if ($i == "높이") h = $(i + 1) + 0 }
       /\] 줄 위치 / && NR > n0 { n++; a = b = ""
         for (i = 1; i <= NF; i++) { if ($i ~ /^2=/) a = substr($i, 3) + 0; if ($i ~ ("^" A "=")) b = substr($i, length(A) + 2) + 0 }
         g = b - (a - 6) - h; if (g < -1 || g > 2) { print "프레임 " n ": 빈칸 " g "px (" $0 ")"; exit } }
