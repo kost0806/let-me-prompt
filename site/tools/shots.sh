@@ -29,10 +29,11 @@ SCALE=2
 FRAME=$(( 4 * SCALE ))   # 창 관리자 없는 X11에서 GTK가 그리는 바깥 틀 (잘라 냄)
 BORDER=$(( 1 * SCALE ))  # 그 안쪽 1px 창 테두리 (잘라 냄). 화면이 바뀌면 KEEP=1로 원본(*.raw.png)을 보고 고친다.
 
+# shellcheck source=tests/xvfb.sh
+. "$ROOT/tests/xvfb.sh"
+
 WORK="$(mktemp -d /tmp/lmp-shots.XXXXXX)"
-DISP=":$(( 500 + RANDOM % 400 ))"
-Xvfb "$DISP" -screen 0 1600x1200x24 -ac -nolisten tcp >/dev/null 2>&1 &
-XVFB_PID=$!
+XVFB_PID=""
 PID=""
 FAKE_HOME=""   # image·file 장면이 만든 /home/you* (끝나면 지움)
 CLIP_PID=""    # file 장면의 xclip (클립보드 주인)
@@ -40,11 +41,12 @@ cleanup() {
   [[ -n "$PID" ]] && kill "$PID" 2>/dev/null || true
   [[ -n "$CLIP_PID" ]] && kill "$CLIP_PID" 2>/dev/null || true
   [[ -n "$FAKE_HOME" && -d "$FAKE_HOME" ]] && rm -rf "$FAKE_HOME"
-  kill "$XVFB_PID" 2>/dev/null || true
+  [[ -n "$XVFB_PID" ]] && kill "$XVFB_PID" 2>/dev/null || true
   [[ -n "${KEEP:-}" ]] && echo "임시 폴더: $WORK" || rm -rf "$WORK"
 }
 trap cleanup EXIT
-for _ in $(seq 50); do DISPLAY=$DISP xdotool getdisplaygeometry >/dev/null 2>&1 && break; sleep 0.1; done
+# 빈 디스플레이 번호는 Xvfb가 고른다 (-displayfd, tests/xvfb.sh). DISP와 XVFB_PID를 정한다.
+xvfb_start "$WORK" 1600x1200x24
 
 export LC_ALL=C.UTF-8
 export DISPLAY="$DISP" GDK_BACKEND=x11 GSK_RENDERER=cairo NO_AT_BRIDGE=1 GDK_SCALE=$SCALE
