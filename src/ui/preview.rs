@@ -149,6 +149,8 @@ pub struct Preview {
     base_bottom: i32,
     /// 아래 여백을 늘린 뒤 맞출 스크롤 값 (값, 기다린 레이아웃 횟수).
     pending_scroll: Cell<Option<(f64, u8)>>,
+    /// 여백 접기(`fold_extras`)를 유휴 시간에 하기로 예약했다.
+    fold_scheduled: Cell<bool>,
     /// 블록 대체 표시물 캐시 (표 격자).
     blocks: RefCell<BlockCache>,
     /// 이미지 썸네일 (MD-12, IMG-5): 디코딩 상태와 표시물.
@@ -272,6 +274,7 @@ impl Preview {
             bottom_extra: Cell::new(0),
             base_bottom: view.bottom_margin(),
             pending_scroll: Cell::new(None),
+            fold_scheduled: Cell::new(false),
             blocks: RefCell::new(BlockCache::default()),
             images: images.clone(),
             note_tag,
@@ -343,11 +346,14 @@ impl Preview {
                 }
             });
             // 늘려 둔 여백은 화면 밖으로 나가면 접는다 (화면은 그대로).
+            // 신호 안에서 바로 접지 않는다: GtkTextView는 줄 높이를 다시 재는 도중(validate_onscreen)에도
+            // 스크롤 값을 바꾸는데, 그때 여백을 바꾸면 레이아웃 전체가 무효가 되어 GTK가
+            // `priv->onscreen_validated` 단언으로 abort한다 (실측, F2). 그래서 다음 유휴 시간에 접는다.
             if let Some(adj) = v.vadjustment() {
                 let w3 = w.clone();
                 adj.connect_value_changed(move |adj| {
                     if let Some(p) = w3.upgrade() {
-                        p.fold_extras(adj);
+                        p.schedule_fold(adj);
                     }
                 });
             }
@@ -362,6 +368,24 @@ impl Preview {
     fn set_bottom_extra(&self, v: i32) {
         self.bottom_extra.set(v.max(0));
         self.view.set_bottom_margin(self.base_bottom + v.max(0));
+    }
+
+    fn schedule_fold(&self, adj: &gtk::Adjustment) {
+        if (self.top_extra.get() == 0 && self.bottom_extra.get() == 0) || self.fold_scheduled.get() {
+            return;
+        }
+        self.fold_scheduled.set(true);
+        let w = self.me.clone();
+        let adj = adj.downgrade();
+        glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
+            if let Some(p) = w.upgrade() {
+                p.fold_scheduled.set(false);
+                if let Some(adj) = adj.upgrade() {
+                    p.fold_extras(&adj);
+                }
+            }
+            glib::ControlFlow::Break
+        });
     }
 
     /// 위 여백: 그만큼 아래로 스크롤해 있으면 여백을 없애고 스크롤을 같은 만큼 줄인다.
