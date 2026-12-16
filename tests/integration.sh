@@ -60,7 +60,7 @@ new_case() {
 start() {
   local frames; frames=$(grep -c '첫 프레임' "$T/log" 2>/dev/null); frames=${frames:-0}
   LMP_LOG="$T/log" HOME="$T/home" XDG_DATA_HOME="$T/data" XDG_RUNTIME_DIR="$T" \
-    ${AS_USER:-} "$BIN" "$@" >"$T/stdout" 2>"$T/stderr" &
+    ${AS_USER:-} ${EXTRA_ENV:+env $EXTRA_ENV} "$BIN" "$@" >"$T/stdout" 2>"$T/stderr" &
   PID=$!
   WID=""
   for _ in $(seq 100); do
@@ -125,6 +125,42 @@ expect_quiet() {
   if [[ -s "$T/stderr" ]]; then echo "  stderr에 출력이 있음:"; head -3 "$T/stderr"; return 1; fi
   if [[ "${1:-}" != allow_stdout && -s "$T/stdout" ]]; then echo "  stdout에 출력이 있음"; return 1; fi
 }
+
+# 설정 파일 쓰기: write_config <<EOF ... EOF
+write_config() { mkdir -p "$T/home/.config/lmp"; cat >"$T/home/.config/lmp/config.toml"; }
+config_file() { echo "$T/home/.config/lmp/config.toml"; }
+
+# 창 위치·크기: "x y w h"
+win_geom() {
+  xdotool getwindowgeometry "$1" | awk '/Position/ {split($2,p,","); x=p[1]; y=p[2]} /Geometry/ {split($2,g,"x"); print x, y, g[1], g[2]}'
+}
+
+# 화면을 찍어 SHOT_DIR(있으면)에 남긴다.
+shot() {
+  [[ -n "${SHOT_DIR:-}" ]] || return 0
+  import -window root "$SHOT_DIR/$1.png" 2>/dev/null
+}
+
+# start_settings <인자...>: lmp --settings를 띄우고 창을 기다린다 (SPID, SWID).
+start_settings() {
+  LMP_LOG="$T/slog" HOME="$T/home" XDG_DATA_HOME="$T/data" XDG_RUNTIME_DIR="$T" \
+    ${EXTRA_ENV:+env $EXTRA_ENV} "$BIN" --settings "$@" >"$T/sstdout" 2>"$T/sstderr" &
+  SPID=$!
+  SWID=""
+  for _ in $(seq 100); do
+    SWID="$(xdotool search --onlyvisible --pid "$SPID" 2>/dev/null | head -1)"
+    [[ -n "$SWID" ]] && break
+    sleep 0.05
+  done
+  [[ -n "$SWID" ]] || { echo "  설정 창이 뜨지 않음"; return 1; }
+  for _ in $(seq 60); do grep -q '글꼴 목록' "$T/slog" 2>/dev/null && break; sleep 0.05; done
+  xdotool windowfocus --sync "$SWID" 2>/dev/null
+  sleep 0.3
+}
+# 설정 창 기준 좌표 클릭 (600×580, Noto Sans CJK KR, 창 관리자 없음에서 잰 값. 레이아웃을 바꾸면 다시 잴 것)
+sclick() { xdotool mousemove --window "$SWID" "$1" "$2" click 1; sleep 0.35; }
+# 설정 파일에 그 줄이 그대로 있는지
+cfg_has() { grep -qxF -- "$1" "$(config_file)" || { echo "  설정 파일에 '$1' 없음:"; sed 's/^/    | /' "$(config_file)"; return 1; }; }
 
 # --- 테스트 -----------------------------------------------------------------
 
@@ -602,12 +638,342 @@ t_preview_preedit() {   # MD-R5 경로: 조합 중에는 다시 칠하지 않고
   expect_rc 0 && expect_bytes "$T/p.md" '**굵**\n가*'
 }
 
+
+# --- 2단계: 설정·설정 창·안내 줄·X11 배치 ----------------------------------------
+
+t_x11_center() {   # WIN-1 (§6.3): X11에서는 포인터가 있는 모니터 작업 영역 가운데 (Xvfb 1024×768 한 대)
+  new_case x11_center
+  : >"$T/p.md"
+  start "$T/p.md" || return 1
+  local g; g=$(win_geom "$WID")
+  [[ "$g" = "212 224 600 320" ]] || { echo "  위치·크기 $g (기대 212 224 600 320)"; return 1; }
+  grep -q 'X11 배치(매핑 뒤)' "$T/log" || { echo "  배치 로그 없음"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0
+}
+
+t_config_applied() {   # CFG-1/2, EDIT-6/7, HIST-7, SET-5: 설정 파일 값이 편집 창에 반영된다
+  new_case config_applied
+  write_config <<'EOF'
+# 내 설정
+[appearance]
+font_size = 18
+[window]
+width = 700
+height = 400
+remember_size = false
+[editing]
+list_continuation = false
+indent = "tab"
+[shortcuts]
+save_and_close = "Ctrl+S"
+[history]
+enabled = false
+EOF
+  cp "$(config_file)" "$T/config.orig"
+  : >"$T/p.md"
+  start "$T/p.md" || return 1
+  local g; g=$(win_geom "$WID")
+  [[ "$g" = "162 184 700 400" ]] || { echo "  위치·크기 $g (기대 162 184 700 400)"; return 1; }
+  grep -q 'size: 18' "$T/log" || { echo "  글자 크기 18이 반영되지 않음"; grep '글꼴' "$T/log"; return 1; }
+  typ '- a'; key Return; typ 'b'; key Tab
+  key ctrl+Return      # 더는 저장 종료가 아니다
+  sleep 0.3
+  alive || { echo "  Ctrl+Enter로 닫힘 (Ctrl+S로 바꿨는데)"; return 1; }
+  key ctrl+s
+  wait_exit
+  expect_rc 0 || return 1
+  # Ctrl+Enter가 줄바꿈을 넣었을 수 있다 (GtkTextView 기본 동작). 앞 6바이트만 비교한다.
+  cmp -s <(head -c 6 "$T/p.md") <(printf -- '- a\nb\t') || { echo "  내용: $(od -An -c "$T/p.md" | tr -s ' ') (리스트 이어쓰기 꺼짐·탭 들여쓰기 기대)"; return 1; }
+  [[ "$(hist_count)" = 0 ]] || { echo "  기록 남기기를 껐는데 기록 $(hist_count)개"; return 1; }
+  cmp -s "$(config_file)" "$T/config.orig" || { echo "  편집 창이 설정 파일을 바꿈"; return 1; }
+  expect_quiet
+}
+
+t_config_invalid() {   # CFG-1: 잘못된 값은 기본값 + 안내 줄 경고
+  new_case config_invalid
+  write_config <<'EOF'
+[appearance]
+theme = "purple"
+font_size = "big"
+EOF
+  printf 'x' >"$T/p.md"
+  start "$T/p.md" || return 1
+  sleep 0.3
+  grep -q '안내 줄 상태: warning' "$T/log" || { echo "  경고 상태가 아님"; return 1; }
+  grep -q 'size: 14' "$T/log" || { echo "  기본 글자 크기가 아님"; return 1; }
+  typ 'y'; key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'xy'
+}
+
+t_config_syntax_error() {   # CFG-1: 문법 오류면 전부 기본값 + 경고, 편집은 그대로
+  new_case config_syntax
+  write_config <<'EOF'
+[appearance
+font_size = 20
+EOF
+  printf 'x' >"$T/p.md"
+  start "$T/p.md" || return 1
+  sleep 0.3
+  grep -q '안내 줄 상태: warning' "$T/log" || { echo "  경고 상태가 아님"; return 1; }
+  grep -q '1번째 줄 문법 오류' "$T/log" || { echo "  문법 오류 위치 로그 없음"; return 1; }
+  typ 'y'; key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'xy'
+}
+
+t_remember_size() {   # WIN-9: 마지막 크기 기억 (위치는 매번 가운데)
+  new_case remember_size
+  : >"$T/p.md"
+  start "$T/p.md" || return 1
+  xdotool windowsize "$WID" 700 400; sleep 0.4
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  local f="$T/home/.local/state/lmp/window-size"
+  [[ "$(cat "$f" 2>/dev/null)" = "700x400" ]] || { echo "  기억한 크기: $(cat "$f" 2>/dev/null)"; return 1; }
+  start "$T/p.md" || return 1
+  local g; g=$(win_geom "$WID")
+  [[ "$g" = "162 184 700 400" ]] || { echo "  다시 연 창 $g (기대 162 184 700 400)"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0
+}
+
+t_win2_fit_workarea() {   # WIN-2: 기본 크기가 작업 영역보다 크면 줄인다
+  new_case win2
+  write_config <<'EOF'
+[window]
+width = 2000
+height = 1500
+EOF
+  : >"$T/p.md"
+  start "$T/p.md" || return 1
+  local g; g=$(win_geom "$WID")
+  [[ "$g" = "0 0 1024 768" ]] || { echo "  창 $g (기대 0 0 1024 768)"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0
+}
+
+t_hint_no_korean_font() {   # CFG-4: 한글 글꼴이 없으면 안내 줄 경고 (fontconfig 설정으로 한글 글꼴을 뺌)
+  new_case no_korean
+  cat >"$T/fonts.conf" <<EOF
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <dir>/usr/share/fonts/truetype/dejavu</dir>
+  <cachedir>$T/fc-cache</cachedir>
+</fontconfig>
+EOF
+  printf 'x' >"$T/p.md"
+  EXTRA_ENV="FONTCONFIG_FILE=$T/fonts.conf" start "$T/p.md" || return 1
+  sleep 0.3
+  grep -q "한글 글꼴 확인 '가': .* → 없음" "$T/log" || { echo "  한글 글꼴 없음을 알아채지 못함"; grep '한글 글꼴' "$T/log"; return 1; }
+  grep -q '안내 줄 상태: warning' "$T/log" || { echo "  경고 상태가 아님"; return 1; }
+  # 확인은 첫 프레임 뒤에 한다 (NFR-2).
+  local lf lc; lf=$(grep -n '첫 프레임' "$T/log" | head -1 | cut -d: -f1); lc=$(grep -n '한글 글꼴 확인' "$T/log" | head -1 | cut -d: -f1)
+  [[ "$lc" -gt "$lf" ]] || { echo "  글꼴 확인이 첫 프레임보다 먼저"; return 1; }
+  shot hint_warning
+  typ 'y'; key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'xy'
+}
+
+# 가짜 org.gnome.mutter 스키마 (center-new-windows만)
+fake_mutter_schema() {
+  mkdir -p "$T/schemas"
+  cat >"$T/schemas/org.gnome.mutter.gschema.xml" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.mutter" path="/org/gnome/mutter/">
+    <key name="center-new-windows" type="b"><default>false</default><summary>x</summary></key>
+  </schema>
+</schemalist>
+EOF
+  glib-compile-schemas "$T/schemas"
+}
+
+t_hint_center_info() {   # WIN-11: center-new-windows가 꺼져 있으면 정보 상태 + [명령 복사]
+  new_case center_info
+  fake_mutter_schema
+  printf 'x' >"$T/p.md"
+  EXTRA_ENV="GSETTINGS_SCHEMA_DIR=$T/schemas GSETTINGS_BACKEND=memory LMP_CHECK_CENTER=1" start "$T/p.md" || return 1
+  sleep 0.3
+  grep -q 'center-new-windows: Off' "$T/log" || { echo "  꺼짐을 읽지 못함"; return 1; }
+  grep -q '안내 줄 상태: info' "$T/log" || { echo "  정보 상태가 아님"; return 1; }
+  shot hint_info
+  xdotool mousemove --window "$WID" 553 281 click 1; sleep 0.3
+  grep -q '명령을 클립보드에 복사함' "$T/log" || { echo "  [명령 복사]가 눌리지 않음"; return 1; }
+  if command -v xclip >/dev/null; then
+    [[ "$(xclip -o -selection clipboard)" = "gsettings set org.gnome.mutter center-new-windows true" ]] || { echo "  클립보드 내용 다름"; return 1; }
+  fi
+  xdotool windowfocus --sync "$WID"; typ 'y'; key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'xy'
+}
+
+t_hint_center_on() {   # WIN-11: 켜져 있으면 기본 상태 그대로. 스키마가 없으면 묻지 않는다.
+  new_case center_on
+  fake_mutter_schema
+  mkdir -p "$T/home/.config/glib-2.0/settings"
+  printf '[org/gnome/mutter]\ncenter-new-windows=true\n' >"$T/home/.config/glib-2.0/settings/keyfile"
+  printf 'x' >"$T/p.md"
+  EXTRA_ENV="GSETTINGS_SCHEMA_DIR=$T/schemas GSETTINGS_BACKEND=keyfile LMP_CHECK_CENTER=1" start "$T/p.md" || return 1
+  sleep 0.3
+  grep -q 'center-new-windows: On' "$T/log" || { echo "  켜짐을 읽지 못함"; grep center "$T/log"; return 1; }
+  ! grep -q '안내 줄 상태: info' "$T/log" || { echo "  켜져 있는데 정보 상태"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  # 스키마 없는 환경(이 컨테이너)에서는 확인할 수 없음 → 아무것도 안 보임.
+  EXTRA_ENV="LMP_CHECK_CENTER=1" start "$T/p.md" || return 1
+  sleep 0.3
+  grep -q 'center-new-windows: Unknown' "$T/log" || { echo "  스키마 없음 처리"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0
+}
+
+t_settings_window() {   # SET-1/3/4/5/8: 설정 창만 뜨고, 바꾸면 바로 파일에 쓰며 주석·순서를 지킨다
+  new_case settings_window
+  write_config <<'EOF'
+# 내 주석
+[appearance]
+font_size = 14  # 글자
+EOF
+  start_settings || return 1
+  local g; g=$(win_geom "$SWID")
+  [[ "$g" = "212 94 600 580" ]] || { echo "  설정 창 $g (기대 212 94 600 580)"; return 1; }
+  shot settings_general
+  sclick 530 123                       # 테마: 다크
+  cfg_has 'theme = "dark"' || return 1
+  grep -q '테마 적용: Dark' "$T/slog" || { echo "  설정 창에 다크가 바로 적용되지 않음"; return 1; }
+  sclick 540 276                       # 글자 크기 +
+  cfg_has 'font_size = 15  # 글자' || return 1
+  sclick 531 424                       # 마지막 크기 기억 끄기
+  cfg_has 'remember_size = false' || return 1
+  sclick 302 27                        # 편집 페이지
+  shot settings_edit
+  sclick 531 123                       # 리스트 자동 이어쓰기 끄기
+  cfg_has 'list_continuation = false' || return 1
+  sclick 533 321                       # 버리고 닫기 [변경]
+  grep -q '단축키 캡처 시작: DiscardClose' "$T/slog" || { echo "  캡처 상태가 아님"; return 1; }
+  shot settings_capture
+  key Escape
+  grep -q '단축키 거부: Esc 단독은' "$T/slog" || { echo "  Esc 단독을 거부하지 않음"; return 1; }
+  key ctrl+Return
+  grep -qF "단축키 거부: Ctrl+Enter은(는) 이미 '저장하고 닫기'" "$T/slog" || { echo "  겹치는 조합을 거부하지 않음"; return 1; }
+  key ctrl+z
+  grep -qF '단축키 거부: Ctrl+Z은(는) 실행 취소' "$T/slog" || { echo "  편집 단축키와 겹침을 거부하지 않음"; return 1; }
+  shot settings_capture_rejected
+  key ctrl+shift+q
+  cfg_has 'discard_and_close = "Ctrl+Shift+Q"' || return 1
+  sclick 533 372; key ctrl+h           # 기록 열기 [변경] → Ctrl+H
+  cfg_has 'open_history = "Ctrl+H"' || return 1
+  sclick 533 372; sclick 533 372       # 다시 [변경] → [취소]
+  grep -q '단축키 캡처 끝: OpenHistory' "$T/slog" || { echo "  [취소]"; return 1; }
+  sclick 360 27                        # 보관 페이지
+  sclick 531 123                       # 기록 남기기 끄기
+  cfg_has 'enabled = false' || return 1
+  sclick 540 174                       # 보관 개수 +
+  cfg_has 'limit = 250' || return 1
+  [[ "$(head -1 "$(config_file)")" = "# 내 주석" ]] || { echo "  첫 줄 주석이 사라짐"; return 1; }
+  sclick 568 27                        # ✕
+  local i; for i in $(seq 40); do kill -0 "$SPID" 2>/dev/null || break; sleep 0.05; done
+  wait "$SPID"; local src=$?
+  [[ "$src" = 0 ]] || { echo "  설정 창 종료 코드 $src"; return 1; }
+  [[ ! -s "$T/sstdout" && ! -s "$T/sstderr" ]] || { echo "  설정 창이 터미널에 출력함"; return 1; }
+  # 바꾼 설정이 다음 편집 창에 반영된다 (SET-7): Ctrl+Shift+Q = 버리고 닫기, 기록 꺼짐 → 버림은 기록 안 함.
+  printf 'orig' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ 'zz'; key ctrl+shift+q; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'orig' || return 1
+  [[ "$(hist_count)" = 0 ]] || { echo "  기록을 껐는데 버린 내용이 기록됨"; return 1; }
+  grep -q 'size: 15' "$T/log" || { echo "  글자 크기 15가 반영되지 않음"; return 1; }
+}
+
+t_settings_clear_all() {   # SET-4: [모두 지우기]는 확인 대화상자를 거친다
+  new_case clear_all
+  mkdir -p "$T/data/lmp/history" "$T/home/.cache/lmp/images"
+  printf '{}\nx' >"$T/data/lmp/history/a.entry"; printf '{}\ny' >"$T/data/lmp/history/b.entry"
+  head -c 3000 /dev/zero >"$T/home/.cache/lmp/images/1.png"
+  EXTRA_ENV="LMP_SETTINGS_PAGE=storage" start_settings || return 1
+  sclick 515 470                       # [모두 지우기]
+  grep -q '모두 지우기: 확인 대화상자' "$T/slog" || { echo "  대화상자 없음"; return 1; }
+  sleep 0.5
+  shot settings_clear_dialog
+  local dw; dw=$(xdotool search --onlyvisible --pid "$SPID" 2>/dev/null | grep -v "^$SWID$" | tail -1)
+  [[ -n "$dw" ]] && xdotool windowfocus --sync "$dw" 2>/dev/null
+  key Return                           # 기본 버튼 = [취소]
+  grep -q '모두 지우기: 취소' "$T/slog" || { echo "  취소되지 않음"; return 1; }
+  [[ "$(ls "$T/data/lmp/history" | wc -l)" = 2 ]] || { echo "  취소했는데 지워짐"; return 1; }
+  xdotool windowfocus --sync "$SWID"; sleep 0.2
+  sclick 515 470
+  sleep 0.5
+  dw=$(xdotool search --onlyvisible --pid "$SPID" 2>/dev/null | grep -v "^$SWID$" | tail -1)
+  [[ -n "$dw" ]] && xdotool windowfocus --sync "$dw" 2>/dev/null
+  key Tab Return                       # [모두 지우기]
+  grep -q '모두 지우기: Ok' "$T/slog" || { echo "  지우지 않음"; tail -3 "$T/slog"; return 1; }
+  [[ "$(ls -A "$T/data/lmp/history" | wc -l)" = 0 ]] || { echo "  기록이 남음"; return 1; }
+  [[ ! -e "$T/home/.cache/lmp/images" ]] || { echo "  이미지 폴더가 남음"; return 1; }
+  kill "$SPID"; wait "$SPID" 2>/dev/null; true
+}
+
+t_settings_button_detached() {   # SET-2, D12: 설정 버튼 → 따로 떨어진 프로세스. 편집기 종료에 영향 없음.
+  new_case settings_button
+  printf 'a' >"$T/p.md"
+  start "$T/p.md" || return 1
+  xdotool mousemove --window "$WID" 535 26 click 1
+  local sp="" i
+  for i in $(seq 60); do sp=$(pgrep -f "^$BIN --settings" | head -1); [[ -n "$sp" ]] && break; sleep 0.05; done
+  [[ -n "$sp" ]] || { echo "  설정 프로세스가 없음"; return 1; }
+  for i in $(seq 60); do xdotool search --onlyvisible --pid "$sp" >/dev/null 2>&1 && break; sleep 0.05; done
+  xdotool search --onlyvisible --pid "$sp" >/dev/null 2>&1 || { echo "  설정 창이 뜨지 않음"; return 1; }
+  local ppid sid esid; ppid=$(ps -o ppid= -p "$sp" | tr -d ' '); sid=$(ps -o sid= -p "$sp" | tr -d ' '); esid=$(ps -o sid= -p "$PID" | tr -d ' ')
+  [[ "$ppid" != "$PID" ]] || { echo "  설정 창이 편집기의 자식임"; return 1; }
+  [[ "$sid" = "$sp" && "$sid" != "$esid" ]] || { echo "  세션이 따로가 아님 (sid $sid, 편집기 $esid)"; return 1; }
+  # 0은 /dev/null. 1·2는 /dev/null로 받은 뒤 LMP_LOG가 있으면 로그 파일로 돌린다 (stdio::detach_from_terminal).
+  # 어느 쪽이든 편집기의 표준 출력·오류(테스트의 stdout/stderr 파일)를 물고 있으면 안 된다.
+  local fd tgt; for fd in 0 1 2; do
+    tgt=$(readlink "/proc/$sp/fd/$fd")
+    [[ "$tgt" = /dev/null || ( "$fd" != 0 && "$tgt" = "$T/log" ) ]] || { echo "  설정 창 fd $fd = $tgt"; return 1; }
+  done
+  local f; for f in /proc/"$sp"/fd/*; do
+    case "$(readlink "$f")" in "$T/stdout"|"$T/stderr") echo "  설정 창이 편집기 출력을 물고 있음 ($f)"; return 1;; esac
+  done
+  xdotool windowfocus --sync "$WID"; sleep 0.2
+  typ 'b'
+  local t0; t0=$(date +%s%N)
+  key ctrl+Return
+  wait_exit 3
+  local ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+  expect_rc 0 && expect_bytes "$T/p.md" 'ab' && expect_quiet || return 1
+  [[ "$ms" -lt 1500 ]] || { echo "  편집기 종료가 늦음 (${ms}ms)"; return 1; }
+  kill -0 "$sp" 2>/dev/null || { echo "  편집기를 닫자 설정 창도 닫힘"; return 1; }
+  kill "$sp" 2>/dev/null; true
+}
+
+t_settings_button_pipe() {   # SET-2: 파이프 모드에서 설정 창이 떠 있어도 편집기가 끝나면 파이프가 닫힌다
+  new_case settings_pipe
+  mkfifo "$T/fifo"
+  cat "$T/fifo" >"$T/piped" & local catpid=$!
+  LMP_LOG="$T/log" HOME="$T/home" XDG_DATA_HOME="$T/data" XDG_RUNTIME_DIR="$T" "$BIN" >"$T/fifo" 2>"$T/stderr" &
+  PID=$!
+  WID=""
+  local i; for i in $(seq 100); do WID="$(xdotool search --onlyvisible --pid "$PID" 2>/dev/null | head -1)"; [[ -n "$WID" ]] && break; sleep 0.05; done
+  [[ -n "$WID" ]] || { echo "  창이 뜨지 않음"; return 1; }
+  for i in $(seq 100); do grep -q '첫 프레임' "$T/log" 2>/dev/null && break; sleep 0.05; done
+  xdotool windowfocus --sync "$WID"; sleep 0.3
+  xdotool mousemove --window "$WID" 535 26 click 1
+  local sp=""; for i in $(seq 60); do sp=$(pgrep -f "^$BIN --settings" | head -1); [[ -n "$sp" ]] && break; sleep 0.05; done
+  [[ -n "$sp" ]] || { echo "  설정 프로세스가 없음"; return 1; }
+  sleep 0.5
+  xdotool windowfocus --sync "$WID"; sleep 0.2
+  typ 'piped'; key ctrl+Return
+  wait_exit; expect_rc 0 || return 1
+  for i in $(seq 40); do kill -0 "$catpid" 2>/dev/null || break; sleep 0.05; done
+  if kill -0 "$catpid" 2>/dev/null; then echo "  편집기가 끝났는데 파이프가 안 닫힘 (설정 창이 물고 있음)"; kill "$catpid"; kill "$sp"; return 1; fi
+  [[ "$(cat "$T/piped")" = piped ]] || { echo "  파이프 출력: $(cat "$T/piped")"; return 1; }
+  kill -0 "$sp" 2>/dev/null || { echo "  설정 창이 같이 닫힘"; return 1; }
+  kill "$sp" 2>/dev/null; true
+}
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
   unknown_options two_instances history_dedupe preedit_on_close preedit_discard
   preview_bytes_unchanged preview_click_position preview_type_after_move preview_raw_line
-  preview_checkbox_toggle preview_checkbox_undo preview_typing_markdown preview_undo preview_preedit)
+  preview_checkbox_toggle preview_checkbox_undo preview_typing_markdown preview_undo preview_preedit
+  x11_center config_applied config_invalid config_syntax_error remember_size win2_fit_workarea
+  hint_no_korean_font hint_center_info hint_center_on settings_window settings_clear_all
+  settings_button_detached settings_button_pipe)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")
@@ -622,6 +988,7 @@ for c in "${CASES[@]}"; do
   fi
   # 남은 프로세스 정리
   pkill -9 -f "$WORK/lmp" 2>/dev/null
+  sleep 0.1
 done
 
 echo
