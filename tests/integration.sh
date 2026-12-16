@@ -2086,7 +2086,11 @@ t_table_twin_prefix() {   # 치명 결함: 접두(첫 줄 들여쓰기)만 다�
   [[ "$(last_hit)" = 4:2 ]] || { echo "  둘째 표 클릭 → $(last_hit) (기대 4:2)"; return 1; }
   typ 'Y'
   key ctrl+End; sleep 0.3
+  # 표가 원문↔격자로 바뀔 때 커서 줄을 화면에 고정하느라(restore_anchor) 스크롤이 내려가 있을 수 있다
+  # (키가 한 프레임에 몇 개 들어가는지에 따라 달라짐). 휠로 맨 위로 올린 뒤 잰다.
+  xdotool mousemove --window "$WID" 300 150 click --repeat 6 --delay 30 4; sleep 0.4
   y=$(line_y 0)
+  (( y >= 0 )) || { echo "  휠로 올려도 첫째 표가 화면 밖 (y=$y)"; return 1; }
   click_at 40 $(( WIN_Y0 + y + 13 ))
   [[ "$(last_hit)" = 0:4 ]] || { echo "  첫째 표 클릭 → $(last_hit) (기대 0:4)"; return 1; }
   typ 'Z'
