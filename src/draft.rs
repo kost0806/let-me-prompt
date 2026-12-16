@@ -219,6 +219,34 @@ fn parse(all: &[u8]) -> io::Result<(DraftMeta, &[u8])> {
     Ok((meta, &all[nl + 1..]))
 }
 
+/// 초안 폴더의 초안 내용을 모두 읽는다 (읽기만, 아무것도 바꾸지 않음). 다른 창이 옮기려고 차지해 둔
+/// 초안(`.<이름>.claim-<pid>`)도 넣는다. 돌려주는 값: (원본 파일 경로, 본문 글). 이미지 정리가 초안이 참조하는
+/// 이미지를 지우지 않게 쓴다 (D33). 읽지 못하거나 형식이 틀린 파일은 건너뛴다.
+pub fn read_all(history_dir: &Path) -> Vec<(Option<PathBuf>, String)> {
+    let Ok(rd) = fs::read_dir(history_dir.join(DIR)) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for d in rd.filter_map(|d| d.ok()) {
+        let name = d.file_name().to_string_lossy().into_owned();
+        let draft = name.ends_with(&format!(".{EXT}"));
+        let claimed = name.starts_with('.') && name.contains(&format!(".{EXT}.claim-"));
+        if !(draft || claimed) || !d.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let Ok(all) = fs::read(d.path()) else {
+            continue;
+        };
+        if let Ok((meta, content)) = parse(&all) {
+            out.push((
+                meta.file_path.map(PathBuf::from),
+                String::from_utf8_lossy(content).into_owned(),
+            ));
+        }
+    }
+    out
+}
+
 /// 시작할 때: 주인 프로세스가 없는 초안을 기록 항목으로 옮기고 지운다 (D30).
 /// 기록 설정이 꺼져 있어도 옮긴다 (글을 잃지 않게, D11과 같은 취지).
 /// 돌려주는 값: 기록에 새로 남긴 항목 수.
@@ -457,5 +485,30 @@ mod tests {
         let n = recover(&store) + recover(&store);
         assert_eq!(n, 1);
         assert_eq!(store.list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn read_all_reads_without_touching() {
+        let h = tmp("readall");
+        assert!(read_all(&h).is_empty());
+        let mut dead = Owner::current();
+        dead.pid = 999_999_998;
+        let p = plant(&h, dead, "초안 글".as_bytes(), 1_000);
+        // 다른 창이 차지해 둔 초안도 읽는다. 임시 파일·깨진 파일은 건너뛴다.
+        fs::write(
+            h.join(DIR).join(".1-2.draft.claim-3"),
+            fs::read(&p).unwrap(),
+        )
+        .unwrap();
+        fs::write(h.join(DIR).join(".1-2.draft.tmp"), b"x").unwrap();
+        fs::write(h.join(DIR).join("bad.draft"), b"no header").unwrap();
+        let got = read_all(&h);
+        assert_eq!(got.len(), 2);
+        for (fp, text) in &got {
+            assert_eq!(fp.as_deref(), Some(Path::new("/tmp/claude-prompt-9.md")));
+            assert_eq!(text, "초안 글");
+        }
+        assert!(p.exists());
+        assert_eq!(fs::read_dir(h.join(DIR)).unwrap().count(), 4);
     }
 }

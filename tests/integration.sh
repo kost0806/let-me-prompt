@@ -2462,6 +2462,120 @@ t_hist_paste_in_panel() {   # IMG-1 + HIST-3: 패널이 열린 동안 Ctrl+V —
   expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '문서\n'
 }
 
+# 약 10MB 그림 (저장·클립보드 전송이 수백 ms 걸린다): 붙인 직후 닫기·패널·기록 바꾸기 (D33)
+make_big_png() { convert -size 1920x1080 plasma:fractal "$1" 2>/dev/null; }
+
+t_image_close_wait() {   # D33 (M1): 큰 그림을 붙이고 바로 Ctrl+Enter/신호 → 저장이 끝날 때까지 기다려 링크와 파일이 함께 남는다
+  new_case image_close_wait
+  make_big_png "$T/big.png" || { echo "  convert 실패"; return 1; }
+  local how
+  for how in save term; do
+    rm -rf "$(img_dir)"
+    printf '스크린샷을 보세요:\n' >"$T/p.md"
+    start "$T/p.md" || return 1
+    clip_xclip -t image/png -i "$T/big.png"
+    if [[ $how = save ]]; then xdotool key ctrl+v ctrl+Return; else xdotool key ctrl+v; kill -TERM "$PID"; fi
+    wait_exit 8
+    clip_stop
+    expect_rc 0 || return 1
+    grep -aq '이미지 1개 저장을 기다림' "$T/log" || { echo "  ($how) 기다리지 않음 (저장이 너무 빨랐나?)"; return 1; }
+    local f; f=$(img_files)
+    [[ $(echo "$f" | wc -l) = 1 && -s "$(img_dir)/$f" ]] || { echo "  ($how) 이미지 파일: $f"; return 1; }
+    expect_bytes "$T/p.md" "스크린샷을 보세요:\n![이미지 1]($(img_dir)/$f)" || return 1
+    grep -q "\"images\":\[\"$(img_dir)/$f\"\]" "$(hist_latest)" || { echo "  ($how) 기록 메타데이터: $(head -1 "$(hist_latest)")"; return 1; }
+  done
+  # 버리고 닫기는 기다리지 않는다 (원본 그대로).
+  printf 'orig\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  clip_xclip -t image/png -i "$T/big.png"
+  xdotool key ctrl+v shift+Escape
+  wait_exit 8
+  clip_stop
+  expect_rc 0 && expect_bytes "$T/p.md" 'orig\n'
+}
+
+t_image_panel_defer() {   # D33 (M3): 붙인 직후 기록 패널을 열면 끝난 저장의 링크는 숨은 문서가 아니라 패널을 닫을 때 넣는다
+  new_case image_panel_defer
+  make_big_png "$T/big.png" || { echo "  convert 실패"; return 1; }
+  printf '본문\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  clip_xclip -t image/png -i "$T/big.png"
+  xdotool key ctrl+v ctrl+r
+  wait_log '이미지 링크는 패널을 닫을 때 넣음' 160 || { clip_stop; return 1; }
+  clip_stop
+  sleep 0.3
+  grep -aq '이미지 링크 넣음' "$T/log" && { echo "  패널이 열린 동안 숨은 문서에 링크를 넣음"; return 1; }
+  grep -aq '안내 줄 알림: 이미지를 저장' "$T/log" && { echo "  패널 위에 되돌리기 알림이 뜸"; return 1; }
+  [[ "$(panel_closed)" = 0 ]] || { echo "  패널이 닫힘"; return 1; }
+  key ctrl+r
+  wait_log '이미지 링크 넣음' || return 1
+  local f; f=$(img_files)
+  # 패널을 닫은 뒤에는 Ctrl+Z 한 번에 링크만 지워진다 (되돌리기 알림이 맞는 자리).
+  grep -aq '안내 줄 알림: 이미지를 저장하고 링크를 넣었어요' "$T/log" || { echo "  알림 없음"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" "본문\n![이미지 1]($(img_dir)/$f)" || return 1
+  # 패널이 열린 채 Ctrl+Enter: 기다린 뒤 쌓아 둔 링크까지 넣고 저장.
+  printf '본문\n' >"$T/p.md"; rm -rf "$(img_dir)"
+  start "$T/p.md" || return 1
+  clip_xclip -t image/png -i "$T/big.png"
+  xdotool key ctrl+v ctrl+r ctrl+Return
+  wait_exit 8
+  clip_stop
+  f=$(img_files)
+  expect_rc 0 && expect_bytes "$T/p.md" "본문\n![이미지 1]($(img_dir)/$f)"
+}
+
+t_image_doc_replaced() {   # D33 (M3): 저장하는 사이 문서가 통째로 바뀌면(Alt+↑, 패널 넣기) 링크를 엉뚱한 글에 넣지 않고 안내만
+  new_case image_doc_replaced
+  seed_two
+  make_big_png "$T/big.png" || { echo "  convert 실패"; return 1; }
+  printf 'orig\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  clip_xclip -t image/png -i "$T/big.png"
+  xdotool key ctrl+v alt+Up
+  wait_log '안내 줄 알림: 문서가 바뀌어서 이미지 링크를 넣지 않았어요' 160 || { clip_stop; return 1; }
+  clip_stop
+  grep -aq '이미지 링크 넣음' "$T/log" && { echo "  바뀐 문서에 링크를 넣음"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '# second entry\nbody line\n' || return 1
+  # 패널에서 기록 넣기 (Enter = 커서 위치에 넣기).
+  printf 'orig\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  local n; n=$(grep -ac '안내 줄 알림: 문서가 바뀌어서' "$T/log")
+  clip_xclip -t image/png -i "$T/big.png"
+  xdotool key ctrl+v ctrl+r
+  sleep 0.3
+  key Return
+  for _ in $(seq 160); do [[ "$(grep -ac '안내 줄 알림: 문서가 바뀌어서' "$T/log")" -gt "$n" ]] && break; sleep 0.05; done
+  clip_stop
+  [[ "$(grep -ac '안내 줄 알림: 문서가 바뀌어서' "$T/log")" -gt "$n" ]] || { echo "  안내 없음"; return 1; }
+  [[ "$(grep -ac '이미지 링크 넣음' "$T/log")" = 0 ]] || { echo "  링크를 넣음"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'orig\n# second entry\nbody line\n'
+}
+
+t_image_cleanup_drafts() {   # D33 (L1): 이미지 정리는 복구 초안·방금 복구한 기록이 참조하는 이미지를 지우지 않는다
+  new_case image_cleanup_drafts
+  mkdir -p "$(img_dir)"; chmod 700 "$(img_dir)"
+  local D; D=$(img_dir)
+  make_png "$D/20261201-101010-abcd.png" 40 30 || return 1
+  make_png "$D/20261201-101010-abce.png" 40 30 || return 1
+  touch -d '10 days ago' "$D/20261201-101010-abcd.png" "$D/20261201-101010-abce.png"
+  local dd; dd=$(drafts_dir); mkdir -p "$dd"; chmod 700 "$T/data/lmp" "$T/data/lmp/history" "$dd"
+  printf '{"format":1,"owner":{"pid":999999999,"start_ticks":1,"boot_id":null},"file_path":"/tmp/claude-prompt-x.md","updated_ms":%s,"bytes":10}\n비정상 종료 직전 글\n![이미지 1](%s)\n' \
+    "$(( $(date +%s) * 1000 - 8 * 86400000 ))" "$D/20261201-101010-abcd.png" >"$dd/999999999-1.draft"
+  printf 'x\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  wait_log '이미지 정리 (보관 7일)' || return 1
+  grep -aq '비정상 종료된 글 1개를 기록에 복구' "$T/log" || { echo "  복구하지 않음"; return 1; }
+  grep -aq 'removed: 1, kept_protected: 1' "$T/log" || { echo "  정리 결과:"; grep -a '이미지 정리' "$T/log"; return 1; }
+  [[ -e "$D/20261201-101010-abcd.png" ]] || { echo "  복구한 글의 이미지가 지워짐"; return 1; }
+  [[ ! -e "$D/20261201-101010-abce.png" ]] || { echo "  참조 없는 오래된 이미지가 남음"; return 1; }
+  local nr nc; nr=$(grep -an '비정상 종료된 글 1개' "$T/log" | cut -d: -f1); nc=$(grep -an '이미지 정리' "$T/log" | tail -1 | cut -d: -f1)
+  [[ "$nc" -gt "$nr" ]] || { echo "  정리가 복구보다 먼저"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0
+}
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
@@ -2482,7 +2596,8 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   image_paste image_paste_text_first image_paste_uri_list image_undo image_thumbnail image_missing
   image_cleanup image_button_dialog image_drop
   table_indent_first_line table_twin_prefix table_quoted lone_cr_paste
-  hist_search_preedit_enter hist_paste_in_panel)
+  hist_search_preedit_enter hist_paste_in_panel
+  image_close_wait image_panel_defer image_doc_replaced image_cleanup_drafts)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")
