@@ -34,8 +34,10 @@ DISP=":$(( 500 + RANDOM % 400 ))"
 Xvfb "$DISP" -screen 0 1600x1200x24 -ac -nolisten tcp >/dev/null 2>&1 &
 XVFB_PID=$!
 PID=""
+FAKE_HOME=""   # image 장면이 만든 /home/you* (끝나면 지움)
 cleanup() {
   [[ -n "$PID" ]] && kill "$PID" 2>/dev/null || true
+  [[ -n "$FAKE_HOME" && -d "$FAKE_HOME" ]] && rm -rf "$FAKE_HOME"
   kill "$XVFB_PID" 2>/dev/null || true
   [[ -n "${KEEP:-}" ]] && echo "임시 폴더: $WORK" || rm -rf "$WORK"
 }
@@ -58,7 +60,7 @@ new_case() {
 
 # start <인자...>: lmp를 띄우고 첫 프레임까지 기다린 뒤 포커스를 준다.
 start() {
-  LMP_LOG="$T/log" HOME="$T/home" XDG_DATA_HOME="$T/data" XDG_RUNTIME_DIR="$T" \
+  LMP_LOG="$T/log" HOME="${CASE_HOME:-$T/home}" XDG_DATA_HOME="$T/data" XDG_RUNTIME_DIR="$T" \
     "$BIN" "$@" >"$T/stdout" 2>"$T/stderr" &
   PID=$!
   WID=""
@@ -190,10 +192,18 @@ make_sample_images() {
 }
 
 s_image() {
-  local theme dir
+  local theme dir n=""
+  # 원문 링크에 찍기용 임시 경로가 보이지 않게, 사용자 폴더처럼 보이는 짧은 HOME을 만든다.
+  # 이미 있는 폴더는 건드리지 않고 다른 이름을 고른다. 끝나면(cleanup) 지운다.
+  while [[ -e "/home/you$n" ]]; do n=$(( ${n:-1} + 1 )); done
+  FAKE_HOME="/home/you$n"
+  mkdir -p "$FAKE_HOME"
   for theme in light dark; do
     new_case "image_$theme"
-    dir="$T/home/.cache/lmp/images"
+    rm -rf "$FAKE_HOME"; mkdir -p "$FAKE_HOME/.config"
+    cp -r "$T/home/.config/lmp" "$FAKE_HOME/.config/"
+    CASE_HOME="$FAKE_HOME"
+    dir="$FAKE_HOME/.cache/lmp/images"
     make_sample_images "$dir"
     printf '%s\n' '# 새로고침 무한 리다이렉트' '' '새로고침하면 이 화면이 나와.' '' \
       "![이미지 1]($dir/20261216-101010-ab12.png)" '' '콘솔에는 이렇게 찍혀. 원인을 찾아 고쳐 줘.' '' \
@@ -203,7 +213,9 @@ s_image() {
     sleep 0.8   # 썸네일은 따로 디코딩한다 (IMG-5)
     shot "image-$theme"
     stop
+    CASE_HOME=""
   done
+  rm -rf "$FAKE_HOME"; FAKE_HOME=""
 }
 
 # 데모 영상: 빈 문서에 한글 마크다운을 치면 줄을 떠날 때마다 렌더링된 모양으로 바뀐다.
