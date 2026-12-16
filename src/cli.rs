@@ -1,0 +1,168 @@
+//! 실행 모드 판별과 터미널 출력이 허용되는 모드 (`--help`, `--version`, `--install`, `--uninstall`).
+//!
+//! 편집 모드에서는 터미널에 아무것도 쓰지 않는다 (INT-8). 여기 있는 모드만 예외다 (INS-1).
+//! `main`에서 GTK를 건드리기 전에 호출한다.
+
+use std::ffi::OsString;
+
+/// 명령줄로 정해지는 실행 모드.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// 파일 편집 (또는 인자 없는 파이프 모드, INT-10).
+    Edit,
+    /// `--settings` (SET-1).
+    Settings,
+    /// `--install` (INS-1~3, INS-5).
+    Install,
+    /// `--uninstall` (INS-4).
+    Uninstall,
+    /// `--help`, `-h`.
+    Help,
+    /// `--version`, `-V`.
+    Version,
+}
+
+/// 인자로 모드를 정한다. `--` 뒤는 위치 인자라 보지 않는다.
+/// 여러 개가 같이 오면 도움말 > 버전 > 삭제 > 설치 > 설정 순서로 하나만 고른다.
+pub fn mode(args: &[OsString]) -> Mode {
+    let (mut help, mut version, mut install, mut uninstall, mut settings) =
+        (false, false, false, false, false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let Some(s) = a.to_str() else { continue };
+        match s {
+            "--" => break,
+            // 값을 받는 유일한 옵션 (args.rs와 같게): 값은 건너뛴다.
+            "--theme" => {
+                it.next();
+            }
+            "--help" | "-h" => help = true,
+            "--version" | "-V" => version = true,
+            "--install" => install = true,
+            "--uninstall" => uninstall = true,
+            "--settings" => settings = true,
+            _ => {}
+        }
+    }
+    if help {
+        Mode::Help
+    } else if version {
+        Mode::Version
+    } else if uninstall {
+        Mode::Uninstall
+    } else if install {
+        Mode::Install
+    } else if settings {
+        Mode::Settings
+    } else {
+        Mode::Edit
+    }
+}
+
+/// `lmp --help` 문구.
+pub fn help_text() -> String {
+    format!(
+        "\
+Let Me Prompt (lmp) {ver} — 터미널 에이전트용 마크다운 프롬프트 편집기
+
+사용법:
+  lmp <파일>              파일을 편집한다. 창을 닫으면 끝난다 (Claude Code·Codex의 VISUAL/EDITOR용)
+  lmp                     빈 창을 띄우고, 저장하고 닫으면 내용을 표준 출력으로 낸다
+  lmp --settings          설정 창
+  lmp --install [옵션]    사용자 폴더에 설치 (root 불필요)
+  lmp --uninstall [옵션]  설치한 것을 지운다
+  lmp --help | -h         이 도움말
+  lmp --version | -V      버전
+
+편집 옵션:
+  --theme light|dark|system   테마를 강제한다
+  모르는 옵션은 무시한다. 편집 중에는 터미널에 아무것도 출력하지 않는다.
+
+설치·삭제 옵션:
+  -y, --yes       모든 질문에 '예'로 답한다 (center-new-windows 켜기, 셸 설정에 VISUAL 추가,
+                  --purge 확인)
+  --no-shell      셸 설정 파일을 건드리지 않는다 (넣을 줄만 보여 준다)
+  --no-gnome      GNOME center-new-windows를 확인하지 않는다
+  --purge         (--uninstall과 함께) 기록·이미지·설정·상태 폴더도 지운다
+  표준 입력이 터미널이 아니면 아무것도 묻지 않고 '아니요'로 본다 (안내만 출력).
+
+설치하는 것:
+  ~/.local/bin/lmp
+  $XDG_DATA_HOME/applications/lmp.desktop            (기본 ~/.local/share/...)
+  $XDG_DATA_HOME/icons/hicolor/scalable/apps/lmp.svg
+  원하면: ~/.bashrc, ~/.zshrc 또는 ~/.config/fish/conf.d/lmp.fish 에 VISUAL 한 줄
+
+화면이 없을 때 (WAYLAND_DISPLAY·DISPLAY 둘 다 없음, 예: SSH):
+  편집은 LMP_FALLBACK_EDITOR(없으면 vi)로 넘긴다. 값에 인자를 넣어도 된다 (예: \"nano -w\").
+  --settings·--install은 오류로 끝난다.
+
+환경 변수:
+  LMP_FALLBACK_EDITOR   화면이 없을 때 쓸 에디터
+  LMP_LOG               로그 파일 경로 (편집 모드 로그는 이 파일에만 쓴다)
+",
+        ver = env!("CARGO_PKG_VERSION")
+    )
+}
+
+/// 터미널 출력이 허용되는 모드를 처리한다. 그 모드가 아니면 `None` (편집·설정은 `lmp::run`으로).
+pub fn run_terminal_mode() -> Option<i32> {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    match mode(&args) {
+        Mode::Help => {
+            print!("{}", help_text());
+            Some(0)
+        }
+        Mode::Version => {
+            println!("lmp {}", env!("CARGO_PKG_VERSION"));
+            Some(0)
+        }
+        Mode::Install => Some(crate::install::main(&args, false)),
+        Mode::Uninstall => Some(crate::install::main(&args, true)),
+        Mode::Edit | Mode::Settings => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn m(v: &[&str]) -> Mode {
+        let a: Vec<OsString> = v.iter().map(OsString::from).collect();
+        mode(&a)
+    }
+
+    #[test]
+    fn modes() {
+        assert_eq!(m(&[]), Mode::Edit);
+        assert_eq!(m(&["f.md"]), Mode::Edit);
+        assert_eq!(m(&["--theme", "dark", "f.md"]), Mode::Edit);
+        assert_eq!(m(&["--settings"]), Mode::Settings);
+        assert_eq!(m(&["--install", "--yes"]), Mode::Install);
+        assert_eq!(m(&["--uninstall", "--purge"]), Mode::Uninstall);
+        assert_eq!(m(&["-h"]), Mode::Help);
+        assert_eq!(m(&["--install", "--help"]), Mode::Help);
+        assert_eq!(m(&["-V"]), Mode::Version);
+    }
+
+    /// `--` 뒤와 `--theme` 값은 모드가 아니다.
+    #[test]
+    fn positional_not_mode() {
+        assert_eq!(m(&["--", "--install"]), Mode::Edit);
+        assert_eq!(m(&["--theme", "--install", "f.md"]), Mode::Edit);
+    }
+
+    #[test]
+    fn help_mentions_options() {
+        let h = help_text();
+        for o in [
+            "--install",
+            "--uninstall",
+            "--yes",
+            "--no-shell",
+            "--no-gnome",
+            "--purge",
+        ] {
+            assert!(h.contains(o), "{o}");
+        }
+    }
+}

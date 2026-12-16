@@ -1,0 +1,1012 @@
+//! 사용자 폴더 설치·삭제 (INS-1~5). `lmp --install`, `lmp --uninstall`.
+//!
+//! 이 모드에서만 터미널에 안내를 출력한다 (INT-8은 편집 모드 규칙).
+//! root가 필요 없다. 설치하는 것:
+//! - `~/.local/bin/lmp` (지금 실행 파일을 임시 파일 + rename으로 복사, 0755)
+//! - `$XDG_DATA_HOME/applications/lmp.desktop` (`Exec`는 설치한 절대 경로)
+//! - `$XDG_DATA_HOME/icons/hicolor/scalable/apps/lmp.svg`
+//! - 원하면 셸 설정에 `VISUAL` 한 줄 (표식 주석으로 감싸 `--uninstall`이 그 부분만 지운다)
+//!
+//! 판단은 순수 함수(경로 계산, 표식 블록 추가·삭제, `.desktop` 내용, 버전 비교)로 두고 단위 테스트한다.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, BufRead, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use crate::paths::EnvFn;
+
+/// 내장 파일 (WIN-8).
+pub const DESKTOP_FILE: &str = include_str!("../data/lmp.desktop");
+pub const ICON_SVG: &[u8] = include_bytes!("../data/lmp.svg");
+
+/// 실행 파일이 lmp인지 알아보는 표식. `.desktop` 내용이 실행 파일에 들어 있으므로 그 한 줄을 쓴다.
+/// (`~/.local/bin/lmp`가 LAMMPS일 수 있다, D9.)
+const BINARY_MARKER: &[u8] = b"StartupWMClass=lmp";
+
+/// INS-5: 최소 GTK 버전. 근거는 docs/DEV.md "설치·배포".
+pub const MIN_GTK: (u32, u32, u32) = (4, 14, 0);
+
+pub const BLOCK_BEGIN: &str = "# >>> lmp (Let Me Prompt) >>>";
+pub const BLOCK_END: &str = "# <<< lmp (Let Me Prompt) <<<";
+
+pub const CENTER_ON: &str = "gsettings set org.gnome.mutter center-new-windows true";
+pub const CENTER_OFF: &str = "gsettings set org.gnome.mutter center-new-windows false";
+
+// --- 옵션 ---------------------------------------------------------------------
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Opts {
+    pub yes: bool,
+    pub no_shell: bool,
+    pub no_gnome: bool,
+    pub purge: bool,
+}
+
+/// 설치·삭제 모드 옵션. 이 모드에서는 모르는 옵션을 오류로 본다 (편집 모드와 달리 사람이 직접 친다).
+pub fn parse_opts(args: &[OsString], uninstall: bool) -> Result<Opts, String> {
+    let mut o = Opts::default();
+    for a in args {
+        let s = a.to_string_lossy();
+        match s.as_ref() {
+            "--install" if !uninstall => {}
+            "--uninstall" if uninstall => {}
+            "-y" | "--yes" => o.yes = true,
+            "--no-shell" => o.no_shell = true,
+            "--no-gnome" => o.no_gnome = true,
+            "--purge" if uninstall => o.purge = true,
+            "--purge" => return Err("--purge는 --uninstall과 함께 씁니다".into()),
+            _ => return Err(format!("알 수 없는 인자: {s} (lmp --help 참고)")),
+        }
+    }
+    Ok(o)
+}
+
+// --- 경로 -----------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layout {
+    pub home: PathBuf,
+    pub bin: PathBuf,
+    pub desktop: PathBuf,
+    pub icon: PathBuf,
+    pub bashrc: PathBuf,
+    pub zshrc: PathBuf,
+    pub fish: PathBuf,
+}
+
+fn abs_env(env: EnvFn, k: &str) -> Option<PathBuf> {
+    env(k).map(PathBuf::from).filter(|p| p.is_absolute())
+}
+
+impl Layout {
+    pub fn from_env(env: EnvFn) -> Option<Layout> {
+        let home = abs_env(env, "HOME")?;
+        let data = abs_env(env, "XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
+        let config = abs_env(env, "XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
+        let zdot = abs_env(env, "ZDOTDIR").unwrap_or_else(|| home.clone());
+        Some(Layout {
+            bin: home.join(".local/bin/lmp"),
+            desktop: data.join("applications/lmp.desktop"),
+            icon: data.join("icons/hicolor/scalable/apps/lmp.svg"),
+            bashrc: home.join(".bashrc"),
+            zshrc: zdot.join(".zshrc"),
+            fish: config.join("fish/conf.d/lmp.fish"),
+            home,
+        })
+    }
+
+    pub fn shell_file(&self, sh: Shell) -> &Path {
+        match sh {
+            Shell::Bash => &self.bashrc,
+            Shell::Zsh => &self.zshrc,
+            Shell::Fish => &self.fish,
+        }
+    }
+}
+
+/// `--purge`가 지우는 폴더 (있는 것만은 호출하는 쪽이 거른다).
+pub fn purge_dirs(env: EnvFn) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    v.extend(crate::paths::data_dir(env)); // 기록
+    v.extend(crate::paths::image_dir(env).and_then(|p| p.parent().map(Path::to_path_buf))); // 이미지 (캐시)
+    v.extend(crate::paths::config_file(env).and_then(|p| p.parent().map(Path::to_path_buf))); // 설정
+    v.extend(crate::paths::state_dir(env)); // 상태
+    v
+}
+
+// --- 셸 --------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shell {
+    Bash,
+    Zsh,
+    Fish,
+}
+
+impl Shell {
+    pub const ALL: [Shell; 3] = [Shell::Bash, Shell::Zsh, Shell::Fish];
+
+    /// `$SHELL`의 마지막 이름으로.
+    pub fn from_env(env: EnvFn) -> Option<Shell> {
+        let s = env("SHELL")?;
+        match Path::new(&s).file_name()?.to_str()? {
+            "bash" => Some(Shell::Bash),
+            "zsh" => Some(Shell::Zsh),
+            "fish" => Some(Shell::Fish),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Shell::Bash => "bash",
+            Shell::Zsh => "zsh",
+            Shell::Fish => "fish",
+        }
+    }
+
+    /// 셸 설정에 넣을 줄 (INS-3). `~/.local/bin/lmp` 절대 경로 (D9: LAMMPS `lmp`와 겹치지 않게).
+    pub fn visual_line(self) -> &'static str {
+        match self {
+            Shell::Bash | Shell::Zsh => "export VISUAL=\"$HOME/.local/bin/lmp\"",
+            Shell::Fish => "set -gx VISUAL \"$HOME/.local/bin/lmp\"",
+        }
+    }
+
+    /// Claude Code·Codex에서만 쓰는 예시.
+    pub fn alias_lines(self) -> [&'static str; 2] {
+        match self {
+            Shell::Bash | Shell::Zsh => [
+                "alias claude='VISUAL=\"$HOME/.local/bin/lmp\" claude'",
+                "alias codex='VISUAL=\"$HOME/.local/bin/lmp\" codex'",
+            ],
+            Shell::Fish => [
+                "function claude; VISUAL=$HOME/.local/bin/lmp command claude $argv; end",
+                "function codex; VISUAL=$HOME/.local/bin/lmp command codex $argv; end",
+            ],
+        }
+    }
+
+    pub fn block(self) -> String {
+        format!("{BLOCK_BEGIN}\n{}\n{BLOCK_END}\n", self.visual_line())
+    }
+}
+
+/// 표식 블록이 있는가.
+pub fn has_block(text: &str) -> bool {
+    text.lines().any(|l| l == BLOCK_BEGIN)
+}
+
+/// 블록 밖에서 `VISUAL`을 정하는 줄이 있는가 (안내용).
+pub fn other_visual_lines(text: &str) -> Vec<String> {
+    let mut inside = false;
+    let mut out = Vec::new();
+    for l in text.lines() {
+        if l == BLOCK_BEGIN {
+            inside = true;
+        } else if l == BLOCK_END {
+            inside = false;
+        } else if !inside {
+            let t = l.trim_start();
+            if !t.starts_with('#')
+                && (t.contains("VISUAL=") || t.contains("VISUAL ") && t.starts_with("set "))
+            {
+                out.push(l.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// 블록을 끝에 붙인 내용. 이미 있으면 `None`.
+pub fn add_block(text: &str, block: &str) -> Option<String> {
+    if has_block(text) {
+        return None;
+    }
+    let mut s = text.to_string();
+    if !s.is_empty() {
+        if !s.ends_with('\n') {
+            s.push('\n');
+        }
+        s.push('\n');
+    }
+    s.push_str(block);
+    Some(s)
+}
+
+/// 블록(시작 표식 ~ 끝 표식)과 그 앞에 붙였던 빈 줄 하나를 지운 내용.
+/// 블록이 없거나 끝 표식이 없으면(누가 고쳤음) `None`: 아무것도 지우지 않는다.
+pub fn remove_block(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let bare = |l: &str| l.trim_end_matches('\n').trim_end_matches('\r').to_string();
+    let start = lines.iter().position(|l| bare(l) == BLOCK_BEGIN)?;
+    let end = start + lines[start..].iter().position(|l| bare(l) == BLOCK_END)?;
+    let mut from = start;
+    if from > 0 && bare(lines[from - 1]).is_empty() {
+        from -= 1;
+    }
+    let mut out: String = lines[..from].concat();
+    out.push_str(&lines[end + 1..].concat());
+    // 블록이 두 개 이상이면(손으로 복사) 나머지도 지운다.
+    if has_block(&out) {
+        return remove_block(&out).or(Some(out));
+    }
+    Some(out)
+}
+
+// --- .desktop ------------------------------------------------------------------
+
+/// `.desktop` `Exec` 값으로 쓸 실행 파일 경로 (Desktop Entry 명세의 인용 규칙).
+pub fn desktop_exec_arg(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    let reserved = |c: char| " \t\n\"'\\><~|&;$*?#()`".contains(c);
+    let mut out = String::new();
+    if s.chars().any(reserved) {
+        // 큰따옴표 안에서 " ` $ \ 는 백슬래시로, 그리고 문자열 값이라 백슬래시를 한 번 더.
+        out.push('"');
+        for c in s.chars() {
+            match c {
+                '"' | '`' | '$' => {
+                    out.push_str("\\\\");
+                    out.push(c);
+                }
+                '\\' => out.push_str("\\\\\\\\"),
+                '%' => out.push_str("%%"),
+                _ => out.push(c),
+            }
+        }
+        out.push('"');
+    } else {
+        out = s.replace('%', "%%");
+    }
+    out
+}
+
+/// 설치할 `.desktop` 내용: `Exec`를 설치한 절대 경로로 (WIN-8: `lmp --settings`).
+pub fn desktop_contents(exec: &Path) -> String {
+    let mut out = String::new();
+    for l in DESKTOP_FILE.lines() {
+        if let Some(rest) = l.strip_prefix("Exec=") {
+            let args = rest.split_once(' ').map(|(_, a)| a).unwrap_or("");
+            out.push_str("Exec=");
+            out.push_str(&desktop_exec_arg(exec));
+            if !args.is_empty() {
+                out.push(' ');
+                out.push_str(args);
+            }
+        } else {
+            out.push_str(l);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+// --- GTK 버전 (INS-5) ----------------------------------------------------------
+
+pub fn version_ok(have: (u32, u32, u32), min: (u32, u32, u32)) -> bool {
+    have >= min
+}
+
+pub fn runtime_gtk() -> (u32, u32, u32) {
+    (
+        gtk::major_version(),
+        gtk::minor_version(),
+        gtk::micro_version(),
+    )
+}
+
+// --- GNOME (INS-2) ---------------------------------------------------------------
+
+pub fn is_gnome(env: EnvFn) -> bool {
+    env("XDG_CURRENT_DESKTOP")
+        .and_then(|v| v.into_string().ok())
+        .is_some_and(|v| v.split(':').any(|d| d.eq_ignore_ascii_case("gnome")))
+}
+
+/// `gsettings get` 결과: `Some(true|false)`, 알 수 없으면 `None`.
+pub fn parse_bool_output(s: &str) -> Option<bool> {
+    match s.trim() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+fn gsettings(args: &[&str]) -> Result<String, String> {
+    match std::process::Command::new("gsettings")
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+    {
+        Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
+        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+// --- 파일 쓰기 --------------------------------------------------------------------
+
+/// 같은 폴더의 임시 파일에 쓰고 rename (원자적).
+fn write_atomic(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("상위 폴더 없음"))?;
+    fs::create_dir_all(dir)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = dir.join(format!(".{name}.lmp-tmp.{}", std::process::id()));
+    let res = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        f.set_permissions(fs::Permissions::from_mode(mode))?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, path)
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
+}
+
+/// 설정 파일 고치기: 권한을 유지한다 (기존 파일이 있으면 그 모드).
+fn rewrite_keep_mode(path: &Path, text: &str) -> io::Result<()> {
+    let mode = fs::metadata(path)
+        .map(|m| m.permissions().mode() & 0o7777)
+        .unwrap_or(0o644);
+    // 심볼릭 링크(점파일 관리 도구)면 링크가 가리키는 파일을 고친다.
+    let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    write_atomic(&real, text.as_bytes(), mode)
+}
+
+fn is_lmp_binary(path: &Path) -> bool {
+    fs::read(path).is_ok_and(|b| b.windows(BINARY_MARKER.len()).any(|w| w == BINARY_MARKER))
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
+}
+
+// --- 대화 ---------------------------------------------------------------------------
+
+struct Ui<'a> {
+    out: &'a mut dyn Write,
+    input: &'a mut dyn BufRead,
+    interactive: bool,
+    yes: bool,
+}
+
+impl Ui<'_> {
+    fn say(&mut self, s: &str) {
+        let _ = writeln!(self.out, "{s}");
+    }
+
+    /// y/N 질문 (기본 아니요). `--yes`면 예, 터미널이 아니면 묻지 않고 아니요.
+    fn ask(&mut self, q: &str) -> bool {
+        if self.yes {
+            self.say(&format!("{q} [y/N] y (--yes)"));
+            return true;
+        }
+        if !self.interactive {
+            self.say(&format!(
+                "{q} → 묻지 않음 (표준 입력이 터미널이 아님): 아니요"
+            ));
+            return false;
+        }
+        let _ = write!(self.out, "{q} [y/N] ");
+        let _ = self.out.flush();
+        let mut line = String::new();
+        if self.input.read_line(&mut line).unwrap_or(0) == 0 {
+            let _ = writeln!(self.out);
+            return false;
+        }
+        matches!(
+            line.trim().to_lowercase().as_str(),
+            "y" | "yes" | "예" | "네" | "ㅛ"
+        )
+    }
+}
+
+fn stdin_is_tty() -> bool {
+    // SAFETY: isatty는 fd만 본다.
+    unsafe { libc::isatty(0) == 1 }
+}
+
+/// `lmp --install` / `lmp --uninstall` 진입점. 종료 코드를 돌려준다.
+pub fn main(args: &[OsString], uninstall: bool) -> i32 {
+    let opts = match parse_opts(args, uninstall) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("lmp: {e}");
+            return 2;
+        }
+    };
+    let env = crate::paths::real_env;
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let mut ui = Ui {
+        out: &mut out,
+        input: &mut input,
+        interactive: stdin_is_tty(),
+        yes: opts.yes,
+    };
+    let Some(layout) = Layout::from_env(&env) else {
+        eprintln!("lmp: HOME이 없거나 절대 경로가 아닙니다");
+        return 1;
+    };
+    if uninstall {
+        run_uninstall(&mut ui, &env, &layout, &opts)
+    } else {
+        run_install(&mut ui, &env, &layout, &opts)
+    }
+}
+
+fn disp(env: EnvFn, p: &Path) -> String {
+    crate::paths::display(env, p)
+}
+
+fn run_install(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
+    ui.say(&format!("Let Me Prompt {} 설치", env!("CARGO_PKG_VERSION")));
+    let mut failed = false;
+
+    // INS-5: GTK 버전.
+    let gtk = runtime_gtk();
+    if version_ok(gtk, MIN_GTK) {
+        ui.say(&format!(
+            "  GTK {}.{}.{} (최소 {}.{})",
+            gtk.0, gtk.1, gtk.2, MIN_GTK.0, MIN_GTK.1
+        ));
+    } else {
+        ui.say(&format!(
+            "  경고: 시스템 GTK가 {}.{}.{}입니다. Let Me Prompt는 GTK {}.{} 이상이 필요합니다. \
+             배포판을 올리거나 GTK를 업데이트하세요.",
+            gtk.0, gtk.1, gtk.2, MIN_GTK.0, MIN_GTK.1
+        ));
+    }
+
+    // INS-1: 실행 파일.
+    let exe = std::env::current_exe().ok();
+    match exe {
+        Some(ref exe) if same_file(exe, &l.bin) => ui.say(&format!(
+            "  실행 파일: {} (이미 이 위치에서 실행 중이라 복사하지 않음)",
+            disp(env, &l.bin)
+        )),
+        Some(ref exe) => {
+            if l.bin.exists() && !is_lmp_binary(&l.bin) {
+                ui.say(&format!(
+                    "  오류: {}에 Let Me Prompt가 아닌 다른 프로그램이 있습니다 (LAMMPS의 lmp일 수 있음). \
+                     덮어쓰지 않습니다. 그 파일을 옮긴 뒤 다시 실행하세요.",
+                    disp(env, &l.bin)
+                ));
+                return 1;
+            }
+            match fs::read(exe).and_then(|b| write_atomic(&l.bin, &b, 0o755)) {
+                Ok(()) => ui.say(&format!("  실행 파일: {}", disp(env, &l.bin))),
+                Err(e) => {
+                    ui.say(&format!(
+                        "  오류: 실행 파일을 {}에 복사하지 못했습니다: {e}",
+                        disp(env, &l.bin)
+                    ));
+                    return 1;
+                }
+            }
+        }
+        None => {
+            ui.say("  오류: 지금 실행 파일 위치를 알 수 없습니다");
+            return 1;
+        }
+    }
+
+    // 앱 목록 항목과 아이콘 (WIN-8).
+    for (path, data, what) in [
+        (
+            &l.desktop,
+            desktop_contents(&l.bin).into_bytes(),
+            "앱 목록 항목",
+        ),
+        (&l.icon, ICON_SVG.to_vec(), "아이콘"),
+    ] {
+        match write_atomic(path, &data, 0o644) {
+            Ok(()) => ui.say(&format!("  {what}: {}", disp(env, path))),
+            Err(e) => {
+                failed = true;
+                ui.say(&format!(
+                    "  오류: {what} 파일을 쓰지 못했습니다 ({}): {e}",
+                    disp(env, path)
+                ));
+            }
+        }
+    }
+
+    // PATH 안내 (VISUAL은 절대 경로라 PATH와 상관없다).
+    let bin_dir = l.bin.parent().unwrap_or(Path::new("/"));
+    let in_path = env("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d == bin_dir));
+    if !in_path {
+        ui.say(&format!(
+            "  참고: {} 폴더가 PATH에 없습니다. `lmp`로 바로 실행하려면 PATH에 넣으세요 (VISUAL은 절대 경로라 상관없음).",
+            disp(env, bin_dir)
+        ));
+    }
+
+    // INS-2: GNOME center-new-windows.
+    if !o.no_gnome && is_gnome(env) {
+        ui.say("");
+        ui.say("GNOME 창 배치 (org.gnome.mutter center-new-windows)");
+        match gsettings(&["get", "org.gnome.mutter", "center-new-windows"]) {
+            Ok(s) => match parse_bool_output(&s) {
+                Some(true) => ui.say("  켜져 있음: 새 창이 화면 가운데에 뜹니다."),
+                Some(false) => {
+                    ui.say(
+                        "  꺼져 있음: Let Me Prompt 창이 화면 가운데가 아닌 곳에 뜰 수 있습니다.",
+                    );
+                    ui.say("  이 설정은 모든 앱의 새 창에 적용되는 GNOME 전역 설정입니다.");
+                    if ui.ask("  켤까요?") {
+                        match gsettings(&["set", "org.gnome.mutter", "center-new-windows", "true"])
+                        {
+                            Ok(_) => ui.say(&format!("  켰습니다. 되돌리려면: {CENTER_OFF}")),
+                            Err(e) => {
+                                ui.say(&format!("  켜지 못했습니다: {e}"));
+                                ui.say(&format!("  직접: {CENTER_ON}"));
+                            }
+                        }
+                    } else {
+                        ui.say(&format!("  바꾸지 않았습니다. 나중에 켜려면: {CENTER_ON}"));
+                    }
+                }
+                None => ui.say(&format!("  값을 알 수 없습니다 ({}).", s.trim())),
+            },
+            Err(e) => ui.say(&format!(
+                "  확인하지 못했습니다 (gsettings: {e}). 켜려면: {CENTER_ON}"
+            )),
+        }
+    }
+
+    // INS-3: 에디터 등록.
+    ui.say("");
+    ui.say("에디터 등록 (VISUAL)");
+    let shell = Shell::from_env(env);
+    ui.say("  Claude Code·Codex는 VISUAL → EDITOR 순서로 에디터를 찾습니다. 셸 설정에 넣을 줄:");
+    match shell {
+        Some(sh) => ui.say(&format!("    {}", sh.visual_line())),
+        None => {
+            for sh in Shell::ALL {
+                ui.say(&format!("    {:<5} {}", sh.name(), sh.visual_line()));
+            }
+        }
+    }
+    ui.say("  VISUAL은 git 커밋 메시지 등 다른 프로그램도 씁니다. Claude Code·Codex에서만 쓰려면 VISUAL 대신 별칭을:");
+    for a in shell.unwrap_or(Shell::Bash).alias_lines() {
+        ui.say(&format!("    {a}"));
+    }
+    ui.say("  (`lmp` 대신 절대 경로를 씁니다: 분자동역학 프로그램 LAMMPS의 실행 파일도 이름이 lmp입니다.)");
+
+    if o.no_shell {
+        ui.say("  셸 설정은 건드리지 않았습니다 (--no-shell).");
+    } else if let Some(sh) = shell {
+        let file = l.shell_file(sh);
+        let text = match fs::read_to_string(file) {
+            Ok(t) => t,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(e) => {
+                ui.say(&format!(
+                    "  {} 파일을 읽지 못했습니다: {e}",
+                    disp(env, file)
+                ));
+                return 1;
+            }
+        };
+        if has_block(&text) {
+            ui.say(&format!(
+                "  {}에 이미 있습니다. 건너뜁니다.",
+                disp(env, file)
+            ));
+        } else {
+            for other in other_visual_lines(&text) {
+                ui.say(&format!(
+                    "  참고: {}에 VISUAL을 정하는 다른 줄이 있습니다: {other}",
+                    disp(env, file)
+                ));
+            }
+            if ui.ask(&format!("  {}에 VISUAL 줄을 추가할까요?", disp(env, file))) {
+                let new = add_block(&text, &sh.block()).unwrap_or(text);
+                match rewrite_keep_mode(file, &new) {
+                    Ok(()) => ui.say("  추가했습니다. 새 터미널부터 적용됩니다 (lmp --uninstall이 이 부분만 지웁니다)."),
+                    Err(e) => {
+                        failed = true;
+                        ui.say(&format!("  추가하지 못했습니다: {e}"));
+                    }
+                }
+            } else {
+                ui.say("  추가하지 않았습니다. 위 줄을 직접 넣으세요.");
+            }
+        }
+    } else {
+        ui.say(
+            "  쓰는 셸을 알 수 없어(SHELL) 설정 파일은 건드리지 않았습니다. 위 줄을 직접 넣으세요.",
+        );
+    }
+
+    ui.say("");
+    if failed {
+        ui.say("일부를 설치하지 못했습니다.");
+        1
+    } else {
+        ui.say("설치를 마쳤습니다. 앱 목록의 Let Me Prompt 아이콘은 설정 창을 엽니다.");
+        0
+    }
+}
+
+fn remove_file_reported(ui: &mut Ui, env: EnvFn, p: &Path, what: &str) -> bool {
+    match fs::remove_file(p) {
+        Ok(()) => {
+            ui.say(&format!("  지움: {} ({what})", disp(env, p)));
+            true
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+        Err(e) => {
+            ui.say(&format!(
+                "  오류: {} 파일을 지우지 못했습니다: {e}",
+                disp(env, p)
+            ));
+            false
+        }
+    }
+}
+
+fn run_uninstall(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
+    ui.say("Let Me Prompt 삭제");
+    let mut ok = true;
+
+    if l.bin.exists() && !is_lmp_binary(&l.bin) {
+        ui.say(&format!(
+            "  {} 파일은 Let Me Prompt가 아니라서 두었습니다.",
+            disp(env, &l.bin)
+        ));
+    } else {
+        ok &= remove_file_reported(ui, env, &l.bin, "실행 파일");
+    }
+    let desktop_ours = fs::read_to_string(&l.desktop)
+        .map(|t| t.contains("StartupWMClass=lmp"))
+        .unwrap_or(true);
+    if desktop_ours {
+        ok &= remove_file_reported(ui, env, &l.desktop, "앱 목록 항목");
+    } else {
+        ui.say(&format!(
+            "  {} 파일은 Let Me Prompt가 설치한 것이 아니라서 두었습니다.",
+            disp(env, &l.desktop)
+        ));
+    }
+    ok &= remove_file_reported(ui, env, &l.icon, "아이콘");
+
+    // INS-3이 넣은 줄 (표식 사이)만.
+    for sh in Shell::ALL {
+        let file = l.shell_file(sh);
+        let Ok(text) = fs::read_to_string(file) else {
+            continue;
+        };
+        if !has_block(&text) {
+            continue;
+        }
+        match remove_block(&text) {
+            Some(new) => {
+                let res = if sh == Shell::Fish && new.trim().is_empty() {
+                    fs::remove_file(file)
+                } else {
+                    rewrite_keep_mode(file, &new)
+                };
+                match res {
+                    Ok(()) => ui.say(&format!("  지움: {}의 VISUAL 줄", disp(env, file))),
+                    Err(e) => {
+                        ok = false;
+                        ui.say(&format!(
+                            "  오류: {} 파일을 고치지 못했습니다: {e}",
+                            disp(env, file)
+                        ));
+                    }
+                }
+            }
+            None => {
+                ok = false;
+                ui.say(&format!(
+                    "  {}의 lmp 표식이 짝이 맞지 않아 건드리지 않았습니다. 직접 지우세요.",
+                    disp(env, file)
+                ));
+            }
+        }
+    }
+
+    if !o.no_gnome {
+        ui.say(&format!(
+            "  GNOME center-new-windows는 그대로 둡니다. 설치할 때 켰다면, 되돌리는 명령: {CENTER_OFF}"
+        ));
+    }
+
+    let dirs: Vec<PathBuf> = purge_dirs(env).into_iter().filter(|d| d.exists()).collect();
+    if o.purge {
+        if dirs.is_empty() {
+            ui.say("  지울 기록·이미지·설정·상태 폴더가 없습니다.");
+        } else {
+            ui.say("  --purge: 다음 폴더를 통째로 지웁니다 (기록·이미지·설정·상태):");
+            for d in &dirs {
+                ui.say(&format!("    {}", disp(env, d)));
+            }
+            if ui.ask("  지울까요?") {
+                for d in &dirs {
+                    match fs::remove_dir_all(d) {
+                        Ok(()) => ui.say(&format!("  지움: {}", disp(env, d))),
+                        Err(e) => {
+                            ok = false;
+                            ui.say(&format!(
+                                "  오류: {} 폴더를 지우지 못했습니다: {e}",
+                                disp(env, d)
+                            ));
+                        }
+                    }
+                }
+            } else {
+                ui.say("  폴더는 지우지 않았습니다.");
+            }
+        }
+    } else if !dirs.is_empty() {
+        ui.say("  기록·이미지·설정은 남겨 두었습니다. 함께 지우려면: lmp --uninstall --purge");
+        for d in &dirs {
+            ui.say(&format!("    {}", disp(env, d)));
+        }
+    }
+
+    ui.say("");
+    if ok {
+        ui.say("삭제를 마쳤습니다. 열려 있는 터미널의 VISUAL 값은 새 터미널부터 바뀝니다.");
+        0
+    } else {
+        ui.say("일부를 지우지 못했습니다.");
+        1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
+        let m: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |k| m.get(k).map(OsString::from)
+    }
+
+    fn a(v: &[&str]) -> Vec<OsString> {
+        v.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn layout_default_and_xdg() {
+        let l = Layout::from_env(&env_of(&[("HOME", "/h")])).unwrap();
+        assert_eq!(l.bin, PathBuf::from("/h/.local/bin/lmp"));
+        assert_eq!(
+            l.desktop,
+            PathBuf::from("/h/.local/share/applications/lmp.desktop")
+        );
+        assert_eq!(
+            l.icon,
+            PathBuf::from("/h/.local/share/icons/hicolor/scalable/apps/lmp.svg")
+        );
+        assert_eq!(l.bashrc, PathBuf::from("/h/.bashrc"));
+        assert_eq!(l.zshrc, PathBuf::from("/h/.zshrc"));
+        assert_eq!(l.fish, PathBuf::from("/h/.config/fish/conf.d/lmp.fish"));
+
+        let l = Layout::from_env(&env_of(&[
+            ("HOME", "/h"),
+            ("XDG_DATA_HOME", "/d"),
+            ("XDG_CONFIG_HOME", "/c"),
+            ("ZDOTDIR", "/z"),
+        ]))
+        .unwrap();
+        assert_eq!(l.bin, PathBuf::from("/h/.local/bin/lmp"));
+        assert_eq!(l.desktop, PathBuf::from("/d/applications/lmp.desktop"));
+        assert_eq!(
+            l.icon,
+            PathBuf::from("/d/icons/hicolor/scalable/apps/lmp.svg")
+        );
+        assert_eq!(l.zshrc, PathBuf::from("/z/.zshrc"));
+        assert_eq!(l.fish, PathBuf::from("/c/fish/conf.d/lmp.fish"));
+
+        // 상대 XDG 값은 무시, HOME 없음은 None.
+        let l = Layout::from_env(&env_of(&[("HOME", "/h"), ("XDG_DATA_HOME", "rel")])).unwrap();
+        assert_eq!(
+            l.desktop,
+            PathBuf::from("/h/.local/share/applications/lmp.desktop")
+        );
+        assert!(Layout::from_env(&env_of(&[])).is_none());
+    }
+
+    #[test]
+    fn purge_dir_list() {
+        let d = purge_dirs(&env_of(&[("HOME", "/h"), ("XDG_CACHE_HOME", "/cache")]));
+        assert_eq!(
+            d,
+            vec![
+                PathBuf::from("/h/.local/share/lmp"),
+                PathBuf::from("/cache/lmp"),
+                PathBuf::from("/h/.config/lmp"),
+                PathBuf::from("/h/.local/state/lmp"),
+            ]
+        );
+    }
+
+    #[test]
+    fn opts() {
+        assert_eq!(
+            parse_opts(&a(&["--install", "-y", "--no-shell"]), false).unwrap(),
+            Opts {
+                yes: true,
+                no_shell: true,
+                ..Default::default()
+            }
+        );
+        assert!(parse_opts(&a(&["--install", "--purge"]), false).is_err());
+        assert!(parse_opts(&a(&["--install", "--bogus"]), false).is_err());
+        assert!(
+            parse_opts(&a(&["--uninstall", "--purge"]), true)
+                .unwrap()
+                .purge
+        );
+        assert!(parse_opts(&a(&["--uninstall", "--install"]), true).is_err());
+    }
+
+    #[test]
+    fn shell_detect() {
+        assert_eq!(
+            Shell::from_env(&env_of(&[("SHELL", "/usr/bin/zsh")])),
+            Some(Shell::Zsh)
+        );
+        assert_eq!(
+            Shell::from_env(&env_of(&[("SHELL", "/bin/bash")])),
+            Some(Shell::Bash)
+        );
+        assert_eq!(
+            Shell::from_env(&env_of(&[("SHELL", "/usr/bin/fish")])),
+            Some(Shell::Fish)
+        );
+        assert_eq!(Shell::from_env(&env_of(&[("SHELL", "/bin/tcsh")])), None);
+        assert_eq!(Shell::from_env(&env_of(&[])), None);
+    }
+
+    /// 절대 경로(D9)와 별칭이 lmp를 다시 부르지 않게.
+    #[test]
+    fn shell_lines_use_absolute_path() {
+        for sh in Shell::ALL {
+            assert!(sh.visual_line().contains("$HOME/.local/bin/lmp"));
+            for a in sh.alias_lines() {
+                assert!(a.contains("$HOME/.local/bin/lmp"));
+            }
+        }
+    }
+
+    #[test]
+    fn block_add_remove_roundtrip() {
+        let b = Shell::Bash.block();
+        for orig in ["", "alias ll='ls -l'\n", "x=1\n\n", "no newline"] {
+            let added = add_block(orig, &b).unwrap();
+            assert!(has_block(&added));
+            assert!(added.contains("export VISUAL=\"$HOME/.local/bin/lmp\"\n"));
+            // 중복 방지.
+            assert_eq!(add_block(&added, &b), None);
+            let removed = remove_block(&added).unwrap();
+            let expect = if orig.is_empty() || orig.ends_with('\n') {
+                orig.to_string()
+            } else {
+                format!("{orig}\n")
+            };
+            assert_eq!(removed, expect, "{orig:?}");
+        }
+    }
+
+    /// 블록 뒤에 사용자가 덧붙인 줄과 블록 밖 VISUAL은 그대로.
+    #[test]
+    fn remove_only_between_markers() {
+        let text = format!("a\nexport VISUAL=vim\n\n{}after\n", Shell::Zsh.block());
+        assert_eq!(other_visual_lines(&text), vec!["export VISUAL=vim"]);
+        assert_eq!(
+            remove_block(&text).unwrap(),
+            "a\nexport VISUAL=vim\nafter\n"
+        );
+        assert_eq!(remove_block("a\n"), None);
+        // 끝 표식이 없으면 건드리지 않는다.
+        assert_eq!(
+            remove_block(&format!("{BLOCK_BEGIN}\nexport VISUAL=x\n")),
+            None
+        );
+        // CRLF 파일.
+        let crlf = format!("a\r\n\r\n{BLOCK_BEGIN}\r\nx\r\n{BLOCK_END}\r\nb\r\n");
+        assert_eq!(remove_block(&crlf).unwrap(), "a\r\nb\r\n");
+        // 두 번 들어간 경우 모두.
+        let twice = format!("{}{}", Shell::Bash.block(), Shell::Bash.block());
+        assert_eq!(remove_block(&twice).unwrap(), "");
+    }
+
+    #[test]
+    fn fish_block() {
+        let b = Shell::Fish.block();
+        assert!(b.contains("set -gx VISUAL \"$HOME/.local/bin/lmp\""));
+        assert_eq!(remove_block(&add_block("", &b).unwrap()).unwrap(), "");
+    }
+
+    #[test]
+    fn desktop_exec_is_absolute() {
+        let d = desktop_contents(Path::new("/home/u/.local/bin/lmp"));
+        assert!(d.contains("\nExec=/home/u/.local/bin/lmp --settings\n"));
+        assert!(d.contains("StartupWMClass=lmp"));
+        assert!(d.contains("Icon=lmp"));
+        assert_eq!(d.matches("Exec=").count(), 1);
+        // 이름 줄 등 나머지는 그대로.
+        for l in DESKTOP_FILE.lines().filter(|l| !l.starts_with("Exec=")) {
+            assert!(d.contains(l));
+        }
+    }
+
+    #[test]
+    fn desktop_exec_quoting() {
+        assert_eq!(desktop_exec_arg(Path::new("/a/b")), "/a/b");
+        assert_eq!(desktop_exec_arg(Path::new("/a b/lmp")), "\"/a b/lmp\"");
+        assert_eq!(desktop_exec_arg(Path::new("/a$b/lmp")), "\"/a\\\\$b/lmp\"");
+        assert_eq!(desktop_exec_arg(Path::new("/100%/lmp")), "/100%%/lmp");
+    }
+
+    #[test]
+    fn gtk_version_compare() {
+        assert!(version_ok((4, 14, 5), MIN_GTK));
+        assert!(version_ok(MIN_GTK, MIN_GTK));
+        assert!(!version_ok((4, 10, 9), (4, 12, 0)));
+        assert!(!version_ok((3, 99, 0), (4, 12, 0)));
+        assert!(version_ok((5, 0, 0), (4, 12, 0)));
+        // 이 기계(빌드 기준)의 GTK는 통과해야 한다.
+        assert!(version_ok(runtime_gtk(), MIN_GTK));
+    }
+
+    #[test]
+    fn gnome_detect() {
+        assert!(is_gnome(&env_of(&[(
+            "XDG_CURRENT_DESKTOP",
+            "ubuntu:GNOME"
+        )])));
+        assert!(is_gnome(&env_of(&[("XDG_CURRENT_DESKTOP", "GNOME")])));
+        assert!(!is_gnome(&env_of(&[("XDG_CURRENT_DESKTOP", "KDE")])));
+        assert!(!is_gnome(&env_of(&[])));
+        assert_eq!(parse_bool_output("true\n"), Some(true));
+        assert_eq!(parse_bool_output("false"), Some(false));
+        assert_eq!(parse_bool_output("No such schema"), None);
+    }
+
+    #[test]
+    fn embedded_marker_in_desktop() {
+        assert!(DESKTOP_FILE.contains(std::str::from_utf8(BINARY_MARKER).unwrap()));
+        assert!(ICON_SVG.starts_with(b"<svg") || ICON_SVG.starts_with(b"<?xml"));
+    }
+
+    #[test]
+    fn atomic_write_mode() {
+        let dir = std::env::temp_dir().join(format!("lmp-inst-test-{}", std::process::id()));
+        let p = dir.join("sub/f");
+        write_atomic(&p, b"hi", 0o755).unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"hi");
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        write_atomic(&p, b"again", 0o644).unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"again");
+        // 임시 파일이 남지 않는다.
+        assert_eq!(fs::read_dir(dir.join("sub")).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
