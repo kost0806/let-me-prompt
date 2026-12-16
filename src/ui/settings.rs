@@ -29,17 +29,11 @@ const WIDTH: i32 = 600;
 const HEIGHT: i32 = 580;
 const SAVED_NOTE: &str = "바꾼 내용은 바로 저장됩니다";
 const KEEP_DAYS_CHOICES: [u32; 5] = [1, 3, 7, 14, 30];
-/// 파일 넣기 크기 한도 고르기 (FILE-4, 바이트).
-const FILE_BYTES_CHOICES: [u64; 6] = [
-    64 * 1024,
-    128 * 1024,
-    256 * 1024,
-    512 * 1024,
-    1024 * 1024,
-    4 * 1024 * 1024,
-];
+/// 파일 넣기 크기 한도 고르기 (FILE-4, 바이트). 가장 큰 값은 그만큼 넣은 뒤에도 입력이 NFR-3을 지키는 값 (D43 ②,
+/// docs/DEV.md 17절 "제한": 512KB·20,000줄을 넣은 뒤 입력 다시 칠하기 p95 11~15ms, 1MB는 16.5ms, 50,000줄은 17~22ms).
+const FILE_BYTES_CHOICES: [u64; 4] = [64 * 1024, 128 * 1024, 256 * 1024, 512 * 1024];
 /// 파일 넣기 줄 수 한도 고르기 (FILE-4).
-const FILE_LINES_CHOICES: [u64; 5] = [1_000, 2_000, 5_000, 10_000, 50_000];
+const FILE_LINES_CHOICES: [u64; 5] = [1_000, 2_000, 5_000, 10_000, 20_000];
 
 pub fn run(args: Args, loaded: Loaded, path: Option<PathBuf>) -> i32 {
     // 설정 창은 하나만: 이미 떠 있으면 그 창을 앞으로 올려 달라고 알리고 바로 끝난다 (GTK 초기화 전).

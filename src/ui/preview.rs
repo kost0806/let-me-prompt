@@ -64,6 +64,10 @@ const NO_BASE: u8 = u8::MAX;
 const NEAR_LINES: usize = 60;
 /// 유휴 시간 한 번에 쓰는 최대 시간 (ms). 다음 키 입력을 이 이상 늦추지 않는다.
 const SWEEP_BUDGET_MS: f64 = 4.0;
+/// 화면에 보이는 줄 하나가 차지하는 최소 높이로 잡는 값 (px). 보이는 줄 범위의 끝을 이것으로 묶는다 ([`Preview::near_lines`]).
+/// 본문 줄은 약 23px, 작은 글꼴(코드·원문 표·기록 미리 보기의 빈 줄)도 10px을 넘는다. 표 격자로 접은 줄은 격자 행 높이만큼
+/// 자리를 차지하고, 그보다 낮은 줄(숨긴 setext 밑줄·이미지 줄)은 한 줄씩이라 이 값이면 넉넉하다.
+const MIN_LINE_PX: i32 = 8;
 
 struct Colors {
     text: gdk::RGBA,
@@ -167,6 +171,9 @@ pub struct Preview {
     font_base: RefCell<Option<Rc<FontBase>>>,
     /// 나머지 줄 칠하기: 다음에 볼 줄 (없으면 할 일 없음).
     sweep: Cell<Option<usize>>,
+    /// 지금 훑기가 문서 맨 위(0)부터다: 끝나면 문서의 모든 블록을 한 번씩 본 것이라 캐시를 정리해도 된다.
+    /// 중간(보이는 곳 아래)부터 시작한 훑기 끝에 정리하면 위쪽에 아직 있는 블록 캐시까지 버린다 (M4 리뷰 12c).
+    sweep_full: Cell<bool>,
     sweep_scheduled: Cell<bool>,
     /// 마지막으로 그린 편집 영역 너비 (바뀌면 블록 크기를 다시 잰다).
     last_width: Cell<i32>,
@@ -183,8 +190,9 @@ pub struct Preview {
     /// 코드 블록 문법 강조 (SYN-1~4): 켜짐(설정), 블록 토큰 캐시.
     syntax_on: bool,
     syntax: RefCell<crate::syntax::Cache>,
-    /// 창이 뜨기 전 첫 칠하기에서 강조할 줄 (나머지는 창이 뜬 뒤, SYN-4). `None` = 모든 줄.
-    syntax_only: Cell<Option<Range<usize>>>,
+    /// 창이 뜨기 전 첫 칠하기에서 강조할 줄 (나머지는 창이 뜬 뒤, SYN-4): 처음 보일 문서 맨 위와 커서 근처.
+    /// `None` = 모든 줄.
+    syntax_only: Cell<Option<[Range<usize>; 2]>>,
     /// 첫 칠하기에서 강조를 미룬 줄이 있다: 창이 뜨면 다시 훑는다.
     syntax_deferred: Cell<bool>,
     me: Weak<Self>,
@@ -291,6 +299,7 @@ impl Preview {
             pad_tags: RefCell::new(HashMap::new()),
             font_base: RefCell::new(None),
             sweep: Cell::new(None),
+            sweep_full: Cell::new(false),
             sweep_scheduled: Cell::new(false),
             last_width: Cell::new(0),
             margin: opts.margin,
@@ -658,21 +667,30 @@ impl Preview {
 
         let mut painted = 0;
         if text_changed {
-            // 구조가 크게 바뀌어도(펜스 열기) 보이는 근처만 지금 칠하고 나머지는 유휴 시간에 (NFR-3).
+            // 구조가 크게 바뀌어도(펜스 열기) 보이는 근처와 커서 근처만 지금 칠하고 나머지는 유휴 시간에 (NFR-3, D43 ②).
+            // 큰 삽입 뒤에는 화면이 커서(넣은 끝)로 스크롤되므로 커서 근처도 지금 칠한다.
             let mapped = self.view.is_mapped();
-            let near = if mapped && !reset {
-                self.near_lines(n)
+            // 커서 근처는 커서(insert 표지) 줄만 본다: 선택이 문서 전체에 걸쳐도 상한을 지킨다 (원문 줄은 아래에서 따로).
+            let (near, cursor) = if mapped && !reset {
+                (
+                    self.near_lines(n),
+                    l0.saturating_sub(NEAR_LINES)..(l0 + NEAR_LINES + 1).min(n),
+                )
             } else {
-                0..n
+                (0..n, 0..0)
             };
-            // 창이 뜨기 전 전체 칠하기 (SYN-4): 문법 강조는 커서 근처만 지금, 나머지는 창이 뜬 뒤 유휴 시간에
-            // (`connect_map` → resweep). 긴 코드 블록 문서에서 첫 프레임을 늦추지 않게.
+            // 창이 뜨기 전 전체 칠하기 (SYN-4): 문법 강조는 처음 보일 곳(문서 맨 위)과 커서 근처만 지금, 나머지는
+            // 창이 뜬 뒤 유휴 시간에 (`connect_map` → resweep). 긴 코드 블록 문서에서 첫 프레임을 늦추지 않게.
             if !mapped && self.syntax_on {
                 let c = l0.min(l1);
-                self.syntax_only
-                    .set(Some(c.saturating_sub(NEAR_LINES)..c + 2 * NEAR_LINES));
+                self.syntax_only.set(Some([
+                    0..2 * NEAR_LINES,
+                    c.saturating_sub(NEAR_LINES)..c + 2 * NEAR_LINES,
+                ]));
             }
-            for line in near.clone() {
+            let extra = cursor.start.max(near.end).min(cursor.end)..cursor.end;
+            let before = cursor.start..cursor.end.min(near.start);
+            for line in before.chain(near.clone()).chain(extra) {
                 painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
             }
             self.syntax_only.set(None);
@@ -681,13 +699,14 @@ impl Preview {
             // 긴 코드 블록 안 입력·펜스 치기마다 블록 전체의 강조 태그를 다시 붙이지 않게.
             if raw != old_raw {
                 for line in raw.clone().chain(old_raw.start.min(n)..old_raw.end.min(n)) {
-                    if line < near.start {
+                    if line < near.start && !cursor.contains(&line) {
                         painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
                     }
                 }
             }
             if near != (0..n) {
                 self.sweep.set(Some(0));
+                self.sweep_full.set(true);
             } else {
                 self.sweep.set(None);
                 self.syntax.borrow_mut().prune();
@@ -708,8 +727,14 @@ impl Preview {
                 }
             }
             if later {
-                let from = self.sweep.get().map_or(below, |p| p.min(below));
-                self.sweep.set(Some(from));
+                match self.sweep.get() {
+                    // 이미 훑는 중: 더 앞에서 다시 (맨 위부터였으면 그대로 맨 위부터인 셈).
+                    Some(p) => self.sweep.set(Some(p.min(below))),
+                    None => {
+                        self.sweep.set(Some(below));
+                        self.sweep_full.set(false);
+                    }
+                }
             }
         }
         inner.raw = raw;
@@ -729,13 +754,20 @@ impl Preview {
     }
 
     /// 보이는 줄 위아래 [`NEAR_LINES`]줄.
+    ///
+    /// 보이는 영역 아래 끝의 줄은 화면 높이에 들어갈 수 있는 줄 수([`MIN_LINE_PX`])로 묶는다. 방금 넣은 줄은 GTK가
+    /// 높이를 재기(검증) 전이라 높이가 0이어서, 큰 삽입 직후 `line_at_y(아래 끝)`이 넣은 줄을 모두 건너뛴 문서 끝 줄을
+    /// 돌려주곤 했다 (4,000줄 넣기의 약 40%에서 범위가 `0..n` → 문서 전체를 동기로 칠함, M4 리뷰 2).
     fn near_lines(&self, n: usize) -> Range<usize> {
         let v = &self.view;
         let vis = v.visible_rect();
         let (top, _) = v.line_at_y(vis.y());
         let (bot, _) = v.line_at_y(vis.y() + vis.height());
-        let a = (top.line().max(0) as usize).saturating_sub(NEAR_LINES);
-        let b = (bot.line().max(0) as usize + NEAR_LINES + 1).min(n);
+        let top = top.line().max(0) as usize;
+        let fit = (vis.height().max(0) / MIN_LINE_PX) as usize + 1;
+        let bot = (bot.line().max(0) as usize).clamp(top, top + fit);
+        let a = top.saturating_sub(NEAR_LINES);
+        let b = (bot + NEAR_LINES + 1).min(n);
         a..b.max(a)
     }
 
@@ -779,17 +811,28 @@ impl Preview {
         let n = inner.analysis.line_count();
         let raw = inner.raw.clone();
         let mut painted = 0;
-        while pos < n {
+        let over = || t0.elapsed().as_secs_f64() * 1000.0 > SWEEP_BUDGET_MS;
+        // 지금 보이는 곳에 아직 칠하지 않은 줄(큰 삽입·전체 바꾸기로 생긴 줄)이 있으면 먼저. 줄 높이가 검증된 뒤라
+        // 보이는 범위가 맞다.
+        if self.view.is_mapped() {
+            for line in self.near_lines(n) {
+                if inner.applied[line].is_none() {
+                    painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
+                    if over() {
+                        break;
+                    }
+                }
+            }
+        }
+        // 예산은 줄마다 본다: 줄 하나는 길어야 수십 µs라 넘어도 조금이다.
+        while pos < n && !over() {
             painted += self.paint_line(&buffer, &mut inner, pos, &raw) as usize;
             pos += 1;
-            if pos % 32 == 0 && t0.elapsed().as_secs_f64() * 1000.0 > SWEEP_BUDGET_MS {
-                break;
-            }
         }
         drop(inner);
         let done = pos >= n;
         self.sweep.set(if done { None } else { Some(pos) });
-        if done {
+        if done && self.sweep_full.replace(false) {
             self.blocks.borrow_mut().prune();
             self.syntax.borrow_mut().prune();
         }
@@ -812,6 +855,7 @@ impl Preview {
     fn resweep(&self) {
         if self.sweep.get().is_none() {
             self.sweep.set(Some(0));
+            self.sweep_full.set(true);
         }
         self.schedule_sweep();
     }
@@ -849,7 +893,9 @@ impl Preview {
         let base = (0..BASE_TAGS as u8)
             .find(|b| *b != prev && *b != next)
             .unwrap_or(0);
-        self.apply_line(buffer, line, &p, base);
+        // 다음 줄이 칠해져 있으면 그 시작에 바탕 태그 경계가 있다 (`remove_all_tags`가 빨리 멈춤, `clear_tags`).
+        let next_painted = inner.applied.get(line + 1).is_none_or(|a| a.is_some());
+        self.apply_line(buffer, line, &p, base, next_painted);
         inner.applied[line] = Some(p);
         inner.bases[line] = base;
         true
@@ -882,7 +928,9 @@ impl Preview {
         };
         // 코드 블록 문법 강조 (SYN-1): 커서가 블록 안(원문)이어도 그대로 칠한다.
         let only = self.syntax_only.take();
-        let now = only.as_ref().is_none_or(|r| r.contains(&line));
+        let now = only
+            .as_ref()
+            .is_none_or(|rs| rs.iter().any(|r| r.contains(&line)));
         self.syntax_only.set(only);
         if let Some((cb, idx, _)) = inner.analysis.code_line(line).filter(|_| self.syntax_on)
             && (now || {
@@ -1144,7 +1192,14 @@ impl Preview {
         crate::logging::log(&format!("태그 {out}"));
     }
 
-    fn apply_line(&self, buffer: &gtk::TextBuffer, line: usize, p: &Painted, base: u8) {
+    fn apply_line(
+        &self,
+        buffer: &gtk::TextBuffer,
+        line: usize,
+        p: &Painted,
+        base: u8,
+        next_painted: bool,
+    ) {
         let li = line as i32;
         let Some(start) = buffer.iter_at_line(li) else {
             return;
@@ -1153,7 +1208,7 @@ impl Preview {
         if !end.forward_line() {
             end = buffer.end_iter();
         }
-        buffer.remove_all_tags(&start, &end);
+        self.clear_tags(buffer, &start, &end, next_painted);
         buffer.apply_tag(&self.base_tags[base as usize], &start, &end);
         let Some(lt) = LineText::get(buffer, li) else {
             return;
@@ -1186,6 +1241,41 @@ impl Preview {
                 t.set_letter_spacing(v * gtk::pango::SCALE);
             });
             buffer.apply_tag(&tag, &at(a), &at(b));
+        }
+    }
+
+    /// 줄의 태그를 모두 뗀다 (버퍼의 태그는 모두 프리뷰 것).
+    ///
+    /// `gtk_text_buffer_remove_all_tags`는 범위 안 태그 경계를 `forward_to_tag_toggle(NULL)`로 찾는데, 태그를 정하지 않은
+    /// 찾기는 B-트리의 태그 요약을 못 써 다음 경계가 나올 때까지 **줄을 하나씩** 넘긴다. 아래가 아직 칠하지 않은 줄뿐이면
+    /// (창이 뜨기 전 첫 칠하기, 큰 삽입으로 생긴 줄) 줄마다 문서 끝까지 훑어 전체가 줄 수의 제곱이 됐다
+    /// (4,000줄 275ms, 16,000줄 4.2초, 40,000줄 26초). 다음 줄이 칠해져 있으면 그 시작에 바탕 태그 경계가 있어 바로 멈추므로
+    /// 그대로 쓰고, 아니면 태그마다 따로 찾는다 (태그를 정한 찾기는 B-트리 요약으로 건너뛴다).
+    fn clear_tags(
+        &self,
+        buffer: &gtk::TextBuffer,
+        start: &gtk::TextIter,
+        end: &gtk::TextIter,
+        next_painted: bool,
+    ) {
+        if next_painted {
+            buffer.remove_all_tags(start, end);
+            return;
+        }
+        let on = start.tags();
+        let pools = [self.height_tags.borrow(), self.pad_tags.borrow()];
+        let all = self
+            .base_tags
+            .iter()
+            .chain(self.tags.values())
+            .chain(self.blank_tag.iter())
+            .chain(std::iter::once(&self.note_tag))
+            .chain(pools.iter().flat_map(|p| p.values()));
+        for t in all {
+            let mut it = *start;
+            if on.contains(t) || (it.forward_to_tag_toggle(Some(t)) && it < *end) {
+                buffer.remove_tag(t, start, end);
+            }
         }
     }
 

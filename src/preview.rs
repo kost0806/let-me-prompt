@@ -451,11 +451,20 @@ impl Builder<'_> {
         let id = self.code.len() as u32;
         for li in lines.clone() {
             let l = self.lines[li];
-            let len = (l.end - l.start) as u32;
-            // 조각이 없는 줄(빈 줄, 접두만 있는 줄)은 내용 없음.
-            let st = c.starts[li - c.lines.start].min(len);
-            self.info[li].code = Some((id, st));
-            self.text[l.start + st as usize..l.end].hash(&mut h);
+            let len = l.end - l.start;
+            // 조각이 없는 줄(빈 줄, 접두만 있는 줄)은 내용 없음. 커밋 메시지 모드의 `#` 주석 줄도 코드가 아니다:
+            // 토크나이저에는 빈 줄로 넘겨 강조 없이 주석 모양을 유지한다 (D43 ①).
+            let mut st = if self.info[li].comment {
+                len
+            } else {
+                (c.starts[li - c.lines.start] as usize).min(len)
+            };
+            // 내용 시작은 원문을 자르는 오프셋이다: 늘 글자 경계로 (주석이 아닌 줄은 원문과 `src`가 같다).
+            while !self.text.is_char_boundary(l.start + st) {
+                st += 1;
+            }
+            self.info[li].code = Some((id, st as u32));
+            self.text[l.start + st..l.end].hash(&mut h);
         }
         self.code.push(CodeBlock {
             lang,
@@ -489,24 +498,16 @@ pub fn analyze(text: &str, mode: FileMode) -> Analysis {
 
 /// [`analyze`]와 같되 줄 경계를 받는다 (GTK 버퍼에서 얻은 것, [`lines_from_lengths`]).
 pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analysis {
-    let mut b = Builder {
-        text,
-        info: vec![LineInfo::default(); lines.len()],
-        lines,
-        units: Vec::new(),
-        tables: Vec::new(),
-        images: Vec::new(),
-        code: Vec::new(),
-        code_open: None,
-    };
-
+    let mut info = vec![LineInfo::default(); lines.len()];
     // INT-11: git 메시지의 `#` 줄은 주석. 같은 길이의 공백으로 바꾼 사본을 파싱해 위치를 유지한다.
+    // 분석은 원문 대신 이 사본(`src`)을 자른다: 파서가 주는 오프셋은 사본의 글자 경계이고, 주석 줄 안에서는
+    // 원문의 글자 가운데일 수 있다 (`"  ```rust\n#글"`, D43 ①). 주석이 아닌 줄은 두 글이 바이트까지 같다.
     let masked;
     let src: &str = if mode == FileMode::GitMessage {
         let mut bytes = text.as_bytes().to_vec();
-        for (li, l) in b.lines.iter().enumerate() {
+        for (li, l) in lines.iter().enumerate() {
             if text[l.start..l.end].starts_with('#') {
-                b.info[li].comment = true;
+                info[li].comment = true;
                 bytes[l.start..l.end].fill(b' ');
             }
         }
@@ -515,6 +516,16 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
         &masked
     } else {
         text
+    };
+    let mut b = Builder {
+        text: src,
+        info,
+        lines,
+        units: Vec::new(),
+        tables: Vec::new(),
+        images: Vec::new(),
+        code: Vec::new(),
+        code_open: None,
     };
 
     let mut stack: Vec<Frame> = Vec::new();
@@ -848,7 +859,6 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
     for i in &mut b.info {
         i.marks.sort_by_key(|m| (m.0, m.1));
     }
-    let _ = b.text;
     Analysis {
         lines: b.lines,
         info: b.info,
@@ -1383,9 +1393,13 @@ mod tests {
 
     /// 코드 블록 강조 (SYN-1): 줄마다 (토큰 글자, 종류). GTK 계층과 같은 경로(code_texts → highlight → syntax_spans).
     fn syn(text: &str, lines: Option<Vec<Line>>) -> Vec<Vec<(String, Tok)>> {
+        syn_mode(text, lines, FileMode::Markdown)
+    }
+
+    fn syn_mode(text: &str, lines: Option<Vec<Line>>, mode: FileMode) -> Vec<Vec<(String, Tok)>> {
         let a = match lines {
-            Some(l) => analyze_with_lines(text, FileMode::Markdown, l),
-            None => analyze(text, FileMode::Markdown),
+            Some(l) => analyze_with_lines(text, mode, l),
+            None => analyze(text, mode),
         };
         let mut per_block = std::collections::HashMap::new();
         for cb in &a.code {
@@ -1840,6 +1854,257 @@ mod tests {
                 .spans
                 .iter()
                 .any(|s| s.style == Style::Heading(1))
+        );
+    }
+
+    /// 커밋 메시지 모드(INT-11)의 `#` 주석 줄이 코드 블록 안에 있을 때 (D43 ①): 패닉 없음, 강조 없음, 주석 모양.
+    /// 파서는 주석 줄을 공백으로 바꾼 사본의 오프셋을 주므로, 원문을 그 오프셋으로 자르면 글자 가운데였다.
+    #[test]
+    fn git_comment_in_code_block() {
+        // 최소 입력: 들여쓴 펜스(2칸) → 내용 줄의 2칸을 떼어 낸 자리 = 원문 `#글`의 `글` 가운데.
+        let t = "  ```rust\n#글";
+        let a = analyze(t, FileMode::GitMessage);
+        let (_, _, st) = a.code_line(1).expect("내용 줄");
+        assert_eq!(st as usize, "#글".len(), "주석 줄은 내용 없음");
+        assert!(syn_mode(t, None, FileMode::GitMessage)[1].is_empty());
+        assert!(
+            a.resolve(1, false)
+                .spans
+                .iter()
+                .any(|s| s.style == Style::Comment)
+        );
+
+        // 주석 줄은 토크나이저에 빈 줄로: 앞뒤 줄 상태(블록 주석)는 이어지고, 주석 줄 자체는 칠하지 않는다.
+        let t = "```rust\n/* 열림\n# 주석 */ fn 가\n닫힘 */ fn x\n```\n";
+        let v = syn_mode(t, None, FileMode::GitMessage);
+        assert!(v[2].is_empty(), "주석 줄에 강조 없음: {:?}", v[2]);
+        assert!(
+            v[3].contains(&("닫힘 */".into(), Tok::Comment)),
+            "{:?}",
+            v[3]
+        );
+        assert!(v[3].contains(&("fn".into(), Tok::Keyword)));
+        let r = analyze(t, FileMode::GitMessage).resolve(2, false);
+        assert!(r.spans.iter().any(|s| s.style == Style::Comment));
+        assert!(!r.spans.iter().any(|s| matches!(s.style, Style::Syn(_))));
+        // 마크다운 모드에서는 `#` 줄도 코드다.
+        assert!(!syn_mode(t, None, FileMode::Markdown)[2].is_empty());
+    }
+
+    /// 리뷰 재현: 한국어 git 템플릿에서 빈 줄에 들여쓴 펜스를 치면 아래 주석 줄 전체가 열린 코드 블록 안.
+    #[test]
+    fn git_korean_template_fence() {
+        let tmpl = "설치 방법 정리\n\n1. 설치\n\n\
+                    # 변경 사항에 대한 커밋 메시지를 입력하십시오. '#' 문자로 시작하는\n\
+                    # 줄은 무시되고, 메시지를 입력하지 않으면 커밋이 중지됩니다.\n\
+                    #\n# 현재 브랜치 main\n# 커밋할 변경 사항:\n#\t수정함:        README.md\n#\n";
+        let typed = [
+            "   ```sh", "   ```", "   ```s", "  ```sh", " ```sh", "```sh", "   ~~~sh", "1. ```sh",
+        ];
+        for typed in typed {
+            let t = tmpl.replacen("1. 설치\n\n", &format!("1. 설치\n{typed}\n"), 1);
+            let a = analyze(&t, FileMode::GitMessage);
+            let v = syn_mode(&t, None, FileMode::GitMessage);
+            for (i, l) in a.lines.iter().enumerate() {
+                let _ = a.resolve(i, true);
+                if t[l.start..l.end].starts_with('#') {
+                    assert!(v[i].is_empty(), "{typed:?}: 주석 줄 {i} 강조 {:?}", v[i]);
+                    assert!(
+                        a.resolve(i, false)
+                            .spans
+                            .iter()
+                            .any(|s| s.style == Style::Comment),
+                        "{typed:?}: 주석 줄 {i}"
+                    );
+                }
+            }
+        }
+        // 주석 아래에 코드가 이어지면 그 줄은 칠한다.
+        let t = "```sh\n# 주석 한글\necho \"가\"\n```\n";
+        let v = syn_mode(t, None, FileMode::GitMessage);
+        assert!(v[1].is_empty());
+        assert!(v[2].contains(&("\"가\"".into(), Tok::Str)), "{:?}", v[2]);
+    }
+
+    /// 무작위 문서 (고정 시드): 분석 + resolve + 강조 경로(code_texts → highlight → syntax_spans)가 두 모드에서
+    /// 패닉 없이 글자 경계·줄 범위 안. 퍼저(오케스트레이터·리뷰어)의 조각을 합쳤다. 고치기 전 커밋 메시지 모드에서 실패.
+    #[test]
+    fn random_docs_both_modes() {
+        struct Rng(u64);
+        impl Rng {
+            fn next(&mut self) -> u64 {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                self.0
+            }
+            fn n(&mut self, m: u64) -> u64 {
+                self.next() % m
+            }
+            fn pick<'a, T>(&mut self, v: &'a [T]) -> &'a T {
+                &v[self.n(v.len() as u64) as usize]
+            }
+        }
+        const FR: &[&str] = &[
+            "#",
+            "# ",
+            "#한",
+            "## ",
+            "가",
+            "한글",
+            "😀",
+            "e\u{301}",
+            "👩\u{200D}💻",
+            " ",
+            "  ",
+            "   ",
+            "    ",
+            "\t",
+            "|",
+            "| a |",
+            "| 가 | 나 |",
+            "|---|",
+            "|:-:|",
+            "-",
+            "- ",
+            "* ",
+            "1. ",
+            "2) ",
+            "- [ ] ",
+            "- [x] ",
+            "> ",
+            ">",
+            "**",
+            "*",
+            "_",
+            "~~",
+            "`",
+            "``",
+            "```",
+            "~~~",
+            "````",
+            "![",
+            "](",
+            ")",
+            "[",
+            "]",
+            "![그림](/tmp/a.png)",
+            "[링크](https://x)",
+            "<https://x>",
+            "<b>",
+            "<!--",
+            "-->",
+            "\\",
+            "---",
+            "===",
+            "&amp;",
+            "&#44032;",
+            "[^1]: ",
+            "```rust",
+            "```sh",
+            "```py",
+            "~~~js",
+            "  ```rust",
+            "   ```sh",
+            "1. ```rust",
+            "> ```py",
+            "- ```sh",
+            "\u{2029}",
+            "\u{0}",
+            "\r",
+            "x",
+            "fn",
+            "{",
+            "}",
+            "\"",
+            "'",
+            "/*",
+            "*/",
+            "//",
+            "<<EOF",
+            "EOF",
+            "$",
+            "${",
+            "r#\"",
+            "'''",
+            "\"\"\"",
+            "0x",
+            "1.5",
+            "SELECT",
+            "Foo",
+            "@@",
+            "+++",
+            "ㄱ",
+            "𝔸",
+            "```diff",
+            "```yaml",
+            "```html",
+            "```css",
+            "```toml",
+            "```c++",
+        ];
+        const EOL: &[&str] = &["\n", "\n", "\n", "\r\n", "\r"];
+        let mut r = Rng(0x5151_aaaa_1234_9876);
+        let mut code_lines = [0usize; 2];
+        for it in 0..20_000 {
+            let mut d = String::new();
+            for _ in 0..1 + r.n(14) {
+                if r.n(3) == 0 {
+                    d.push('#');
+                    if r.n(2) == 0 {
+                        d.push_str(r.pick(&["한글 주석", "변경 사항", " 브랜치", "가"]));
+                    }
+                }
+                for _ in 0..r.n(10) {
+                    d.push_str(r.pick(FR));
+                }
+                d.push_str(r.pick(EOL));
+            }
+            if r.n(4) == 0 {
+                d.pop();
+            }
+            for (mi, mode) in [FileMode::GitMessage, FileMode::Markdown]
+                .into_iter()
+                .enumerate()
+            {
+                let ctx = format!("문서 {it} {mode:?} {d:?}");
+                let a = analyze(&d, mode);
+                let mut per = std::collections::HashMap::new();
+                for cb in &a.code {
+                    let v: Vec<&str> = a.code_texts(cb, &d).collect();
+                    assert_eq!(v.len(), cb.lines.len(), "{ctx}");
+                    per.insert(cb.key, crate::syntax::highlight_lines(cb.lang, v));
+                }
+                for i in 0..a.line_count() {
+                    let l = a.lines[i];
+                    let line = &d[l.start..l.end];
+                    for raw in [false, true] {
+                        for s in a.resolve(i, raw).spans {
+                            assert!(s.start <= s.end, "{ctx}");
+                            assert!(s.end as usize <= l.next - l.start, "{ctx}");
+                        }
+                    }
+                    let Some((cb, idx, st)) = a.code_line(i) else {
+                        continue;
+                    };
+                    code_lines[mi] += 1;
+                    assert!(line.is_char_boundary(st as usize), "{ctx}: 내용 시작 {st}");
+                    let spans = a.syntax_spans(i, &per[&cb.key][idx]);
+                    if mode == FileMode::GitMessage && line.starts_with('#') {
+                        assert!(spans.is_empty(), "{ctx}: 주석 줄 {i} 강조");
+                    }
+                    for s in spans {
+                        assert!(s.start < s.end && s.end as usize <= line.len(), "{ctx}");
+                        assert!(line.is_char_boundary(s.start as usize), "{ctx}");
+                        assert!(line.is_char_boundary(s.end as usize), "{ctx}");
+                    }
+                }
+            }
+        }
+        // 생성기가 코드 블록을 충분히 만드는지 (속 빈 테스트가 되지 않게).
+        assert!(
+            code_lines.iter().all(|&c| c > 5000),
+            "코드 줄 {code_lines:?}"
         );
     }
 
