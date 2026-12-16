@@ -533,6 +533,140 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   포인터 (500,…) → (660,380), (2500,…) → (2580,380). openbox(위쪽 여백 40)에서 주 모니터 작업 영역 y=40 → (660,400). 자동 테스트에는 넣지 않았다.
 - Xvfb 메모: 마지막 클라이언트가 끊기면 서버가 초기화되어 `xdotool mousemove`·`xrandr --setmonitor`가 사라진다. 손으로 실험할 때는 `-noreset`.
 
+### 14. 이미지 (4b단계: IMG-1~7, MD-12)
+
+IMG-8(큰 이미지 줄이기, 프로젝트 폴더 저장)은 P2라 하지 않았다.
+
+#### 파일과 모듈
+
+```
+src/images.rs            순수: 파일 이름·링크 문자열·순번·넣을 글 모양·형식 판별(머리 바이트)·썸네일 크기 계산·용량 표시,
+                         링크 대상 → 로컬 경로(file://·~/·상대 경로), 이미지 폴더 저장·복사(0700/0600), 정리와 보호 목록
+src/preview.rs           (추가) UnitKind::Image, ImageRef, Analysis::image — 이미지만 있는 줄을 블록 대체 단위로
+src/ui/image_decode.rs   디코딩 (작업 스레드): gdk-pixbuf, WebP는 libwebp를 dlopen
+src/ui/image_thumbs.rs   썸네일 상태(대기·준비·없음)와 디코딩 대기열, ImageBlock(BlockView 구현), "이미지를 찾을 수 없음"
+src/ui/image_input.rs    Ctrl+V 가로채기, 끌어다 놓기(GtkDropTarget), 파일 선택 창(GtkFileDialog), 링크 넣기, 안내 문장
+src/ui/hintbar.rs        (추가) 잠깐 알림 flash/end_flash (+ Ctrl+Z 되돌리기 칩)
+examples/clip_offer.rs   테스트용: 클립보드에 글자+그림+파일 목록을 같이 올림 (xclip은 한 형식만)
+examples/drag_source.rs  테스트용: 파일을 끌어 오는 창 (파일 관리자 흉내)
+```
+
+기존 파일에서 고친 곳: `ui/mod.rs`(모듈 선언, `Editor.image_input`, 상단 바 이미지 버튼 반환, `attach_images`,
+`run_checks`에서 정리 시작, `Preview::attach`에 문서 폴더 전달), `ui/preview.rs`(이미지 단위 분기, `Painted.note`,
+`refresh_image`, 첫 그리기 뒤 디코딩 시작), `ui/blocks.rs`(`BlockColors.muted`), `ui/icons.rs`(`Icon::Saved`),
+`theme.rs`(알림 CSS 두 규칙), `lib.rs`.
+
+#### 넣기 (IMG-1·2·3·4·6)
+
+- **붙여넣기 순서** (`ImageInput::on_paste`, TextView `paste-clipboard` 신호를 가로챔): 클립보드 형식에
+  역직렬화 가능한 GType을 더해(`union_deserialize_types`) 본다.
+  1. 파일 목록(`GdkFileList` = `text/uri-list` 등)이 있으면 읽어서 이미지 파일이 하나라도 있으면 복사해 넣는다
+     (이미지가 아닌 파일은 빼고 안내). 이미지가 하나도 없고 글자도 있으면 글자를 붙여 넣는다 (경로 글자).
+     파일 관리자는 경로 글자를 같이 넣는 일이 있어서 파일 목록을 글자보다 먼저 본다 (요구사항에 없던 순서, 결정).
+  2. 글자가 있으면 GTK 기본 붙여넣기 (서식 없음, EDIT-8). 오피스 표 복사(글자+그림)는 글자 (IMG-1).
+  3. 그림(`GdkTexture`)만 있으면 PNG로 저장해 넣는다.
+- **저장**은 `gio::spawn_blocking`(작업 스레드)에서: 그림은 `Texture::save_to_png_bytes` 뒤 `images::save_png`,
+  파일은 `images::copy_in`(내용으로 형식 판별, 확장자는 형식대로 `.png/.jpg/.gif/.webp`, 원본 권한과 상관없이 0600).
+  이름은 `YYYYMMDD-HHMMSS-xxxx.ext`(지역 시각, `getrandom` 16비트), `O_EXCL`로 만들고 겹치면 다른 값으로 다시.
+  폴더는 `paths::image_dir`(`$XDG_CACHE_HOME/lmp/images`), 없으면 0700으로 만들고 권한이 넓으면 0700으로 고친다.
+  복사 대상 형식은 PNG·JPEG·GIF·WebP (그 밖은 "이미지 파일만 넣을 수 있어요" 경고 알림).
+- **넣는 자리**: 요청한 때의 커서(끌어다 놓기는 놓은 자리)에 텍스트 마크를 만들어 두고, 저장이 끝나면 그 자리에
+  넣는다. 썸네일이 보이도록 링크가 한 줄을 차지하게 한다: 커서 앞에 글자가 있으면 앞에 줄바꿈, 뒤에 글자가 있으면 뒤에
+  줄바꿈 (`images::insertion`, 결정). 커서는 링크 끝 → 그 줄은 원문 링크로 보이고 Enter를 치면 썸네일이 된다 (시안 ImagePaste).
+  여러 파일이면 한 줄에 하나씩. 설명은 `이미지 N` (`images::next_number`: 문서 안 이미지 수와 기존 `이미지 N`의 최댓값 중 큰 값 + 1).
+- 링크는 절대 경로. 경로에 공백·괄호·`<>`가 있으면 `<...>`로 감싸고 안의 `<`·`>`·`\`는 역슬래시로 (pulldown-cmark로 되읽어 확인하는 단위 테스트).
+- **실행 취소**: 넣기는 `begin_user_action`/`end_user_action` 하나 → `Ctrl+Z` 한 번에 링크(와 붙인 줄바꿈)만 지워진다.
+  파일은 남는다 (IMG-7 정리 때). 버퍼 `undo` 신호에서 "되돌리기" 알림을 거둔다.
+- **안내 줄** (IMG-6): `HintBar::flash` — 우선순위 오류 > 잠깐 알림 > 경고 > 정보 > 기본. 4초 뒤 `end_flash(세대)`.
+  저장: 파란색 + 체크 아이콘 "이미지를 저장하고 링크를 넣었어요 · W×H · 용량" + `Ctrl+Z` 되돌리기 칩.
+  여러 개면 "이미지 N개를 … · 합계 용량". 거절·실패는 노란색 경고 모양(칩 없음). 로그 "안내 줄 알림: …", 상태 이름 `notice`.
+- **끌어다 놓기**: `GtkDropTarget`(타입 `GdkFileList`, `GdkTexture`, 캡처 단계, 복사). 글자 끌어다 놓기는 GTK 기본 그대로.
+  놓은 자리가 글자 위가 아니면 그 줄 끝 (왼쪽 여백이면 줄 처음). 로그 "놓은 자리: (x, y) → 줄:글자".
+- **이미지 버튼** (IMG-4): `GtkFileDialog::open_multiple`(PNG·JPEG·GIF·WebP 필터, 확인 단추 "넣기"). GTK 4.14는
+  포털을 쓸 수 있으면(샌드박스 안, 또는 `GDK_DEBUG=portals`) xdg-desktop-portal FileChooser를, 아니면 GTK 자체 대화상자를 띄운다.
+  어느 쪽이 뜨는지는 GTK가 정한다 (아래 "확인할 것").
+
+#### 썸네일 (IMG-5, MD-12) — 9절 "블록 대체"의 이미지 종류
+
+- **분석** (`preview.rs`): 문단 안에서 **줄 하나에 이미지 하나만** 있으면(앞뒤 공백만 허용) `UnitKind::Image` 단위(한 줄)가 되고
+  `Unit::block`이 `Analysis::images` 번호다 (`ImageRef { url, alt, key }`, `key` = url·설명 해시). 글 가운데 이미지,
+  인용 줄(`> ![]()`), 리스트 첫 줄(`- ![]()`), 한 줄에 둘, 표 칸, 코드 블록 안은 단위가 아니다 (원문 그대로).
+  `[![a](b)](c)` 같은 링크 안 이미지도 아니다. 원문 상태에서는 `![`와 `](경로)`를 기호 색(`Syntax`)으로 둔다.
+  커서 밖이면 줄 전체 `Hidden` + `Collapse` + `Deco::Block`.
+- **상태** (`ImageThumbs`): 경로마다 `Pending` → `Ready(텍스처)` / `Missing`. 처음 물으면 대기열에 넣는다.
+  디코딩은 **첫 그리기 뒤**(`Preview::paint` 첫 호출에서 LOW 우선순위 idle로 `start`) 하나씩 `gio::spawn_blocking`으로 한다
+  (메인 루프의 async 반복 하나가 대기열을 비운다). 그릴 때 보이는 이미지 줄은 `promote`로 대기열 맨 앞에.
+  끝나면 `on_ready(경로)` → `Preview::refresh_image`가 그 경로를 쓰는 이미지 줄만 `applied`를 비우고 다시 칠한다.
+  로그 "썸네일 디코딩 시작", "썸네일: 경로 W×H 형식 (ms)", "썸네일 없음: 경로 (이유)", "썸네일 반영: …".
+- **경로**: `images::local_path` — 절대 경로, `file://`(퍼센트 인코딩 풀기), `~/`, 상대 경로는 편집 중인 파일의 폴더 기준
+  (파이프 모드면 작업 폴더). `http:`·`data:` 등 스킴이 있으면 썸네일을 만들지 않는다(원문 링크만, 안내도 없음).
+  이미지 폴더 밖 경로도 읽기만 한다.
+- **디코딩** (`image_decode::decode`): 형식은 머리 바이트로 판별. gdk-pixbuf `file_info`로 크기를 보고 필요하면
+  `from_file_at_scale`로 바로 줄여 읽는다(JPEG는 축소 디코딩이 빠르다). EXIF 방향 적용. 크기는 높이 108 × 화면 배율(최대 3)까지.
+  - Ubuntu 24.04 gdk-pixbuf 2.42.10: PNG·JPEG 내장, GIF 로더 있음(첫 프레임). **WebP 로더는 기본 설치에 없다**
+    (`webp-pixbuf-loader` 꾸러미). 그래서 로더가 읽지 못하는 WebP는 `libwebp.so.7`을 `dlopen`해 `WebPDecodeRGBA`로 읽는다.
+    libwebp7은 GTK4(libtiff6)가 이미 끌어오므로 새 의존성이 아니다. 움직이는 WebP는 이 경로로는 못 읽는다("찾을 수 없음").
+    로더가 있으면 첫 프레임.
+  - 결과 텍스처는 `gdk::Texture::for_pixbuf`(작업 스레드에서 만들어 넘김, Texture는 Send).
+- **표시물** (`ImageBlock`): 그림 = `images::thumb_size(원본, 쓸 너비 − 2, 108)`(비율 유지, 키우지 않음) + 테두리 1px
+  (`table_border` 색, 시안 `#d9d9de`) + 모서리 6px(`push_rounded_clip` + `append_scaled_texture` 삼선형 필터) + 바탕 `table_head_bg`.
+  위·아래 여백 6/4px → 줄 자리 높이 = 그림 높이 + 2 + 10 (1280×720이면 120px). 그림 오른쪽 10px에 아래 맞춤 설명
+  "설명 · W×H"(본문 × 11/14, 보조 색, 자리가 60px 미만이면 생략). `hit` = (0, 0) → 누르면 그 줄 처음으로 커서(MD-R6), 줄은 원문이 된다.
+  캐시: (내용 값, 쓸 너비) → 표시물. 테마가 바뀌면 비운다. 창 너비가 바뀌면 다시 훑는다(넓은 그림).
+- **찾을 수 없음**: 파일이 없거나 못 읽으면 커서 밖에서도 원문 결과(`resolve(줄, true)`)로 칠하고, 줄에 `lmp-img-note`
+  태그(아래 여백 18px)를 붙여 그 자리에 "이미지를 찾을 수 없음"(11px 보조 색)을 쓴다. 커서 줄이어도 쓴다. 디코딩 중(`Pending`)에는
+  원문 링크만 (안내 없음). 없던 파일은 3초가 지난 뒤 그 줄을 다시 칠할 때 다시 확인한다(그사이 깜박이지 않게 "없음" 유지).
+- 버퍼는 건드리지 않는다 (U+FFFC 없음, 저장 바이트 그대로: 통합 테스트 `image_thumbnail`이 닫은 뒤 바이트 비교).
+
+#### 정리 (IMG-7)
+
+- 첫 프레임 뒤 `run_checks`(LOW idle)에서 `std::thread`로 `images::cleanup_with_protection`. 로그 "이미지 정리 (보관 N일): …".
+- 대상: 이미지 폴더의 **lmp가 만든 이름**(`YYYYMMDD-HHMMSS-xxxx.png|jpg|gif|webp`, `is_our_file_name`)인 일반 파일 중
+  수정 시각이 `images.keep_days`(기본 7일)보다 오래된 것. 다른 이름·폴더·심볼릭 링크는 건드리지 않는다 (결정).
+- 보호: ① 고정한 기록(`HistoryStore::list` → `pinned` → `read`)의 원문에서 뽑은 이미지 링크 + 메타데이터 `images`
+  (`pinned_history_images`, 기록 상대 경로는 그 기록 원래 파일의 폴더 기준), ② 지금 문서(정리 시작 때의 버퍼)가 참조하는 이미지.
+  이미지 폴더 안 이름으로 비교한다(`names_in_dir`). `history.rs`는 고치지 않았다.
+- 붙여넣은 뒤 `Ctrl+Z`로 링크를 지운 이미지는 그 실행에서는 최근 파일이라 남고, 보관 기간이 지난 뒤 다음 실행에서 지워진다.
+
+#### 테스트
+
+- 단위: `images::tests`(이름·링크·되읽기·순번·넣을 글·썸네일 크기·용량·형식·경로·정리 규칙·권한·고정 기록 보호),
+  `preview::tests::image_line_block`, `ui::image_decode::tests`(PNG 축소·JPEG·GIF·WebP·이미지 아님), `ui::image_input::tests`.
+- 통합 (`tests/integration.sh`, 9개): `image_paste`(xclip 그림 → 파일 이름·0700/0600·픽셀 같음·링크·안내 줄·4초 뒤 기본·순번 2),
+  `image_paste_text_first`(clip_offer 글자+그림 → 글자), `image_paste_uri_list`(한글·공백 경로 JPEG 복사, 이미지가 아닌 파일 거절),
+  `image_undo`, `image_thumbnail`(태그로 썸네일/원문 전환, 자리 높이, 첫 프레임 뒤 디코딩, 클릭 → 1:0, 바이트 그대로),
+  `image_missing`(없는 파일·깨진 파일 → 원문 + 안내, 나중에 생기면 썸네일), `image_cleanup`(오래된 것 삭제, 고정 기록·현재 문서·최근·
+  다른 이름은 남김, 보관 30일 설정), `image_button_dialog`(GTK 자체 파일 선택 창에 경로를 붙여 넣어 고름), `image_drop`(drag_source 창에서 XDND로 끌어다 놓기).
+  필요한 것: `xclip`, ImageMagick `convert`, python3 + PIL, `cargo build --release --example clip_offer --example drag_source`.
+- 성능: `PERF_IMAGES=30 tests/perf.sh`, `PERF_IMAGES=30 PERF_LINES=300 tests/perf.sh` (아래 표).
+
+- 측정 (이 컨테이너: Xvfb, GPU 없음, `GSK_RENDERER=cairo`, release; 다른 작업과 CPU를 나눠 써서 흔들림이 크다).
+  "키→프레임" 중앙 / p95 / 최대 ms · "다시 칠하기" p95 ms. 이미지는 1280×720 PNG(ImageMagick plasma, 압축이 잘 안 되는 그림).
+
+  | 동작 | 2,000줄 (이미지 없음) | 2,030줄 + 이미지 줄 30개 | 330줄 + 이미지 줄 30개 (화면마다 썸네일 2~3개) |
+  |---|---|---|---|
+  | 글자 입력 50회 | 12.3 / 17.4 / 19.3 · 3.1 | 9.4 / 17.3 / 19.9 · 6.4 | 8.9 / 16.8 / 17.9 · 1.0 |
+  | 백스페이스 30회 | 11.0 / 19.8 / 27.4 · 2.7 | 10.7 / 18.0 / 18.4 · 6.4 | 9.8 / 17.6 / 17.6 · 0.9 |
+  | 줄 이동 ↓↑ 30회 | 11.1 / 18.1 / 19.2 · 0.3 | 11.3 / 17.6 / 17.6 · 0.2 | 8.2 / 17.5 / 18.9 · 0.2 |
+  | Enter 10회 | 9.1 / 16.2 / 16.2 · 6.7 | 11.8 / 18.7 / 18.7 · 3.3 | 10.0 / 17.3 / 17.3 · 0.8 |
+  | 펜스 열고 닫기 | 10.6 / 15.3 / 15.3 · 4.5 | 6.3 / 7.5 / 7.5 · 4.8 | 8.4 / 10.2 / 10.2 · 1.6 |
+  | 이미지 드나들기 ↓ / ↑ 60회 (썸네일 ↔ 원문) | | 11.2 / 17.7 / 19.7 · 0.3, 9.2 / 18.6 / 19.5 · 0.3 | 9.9 / 18.0 / 18.7 · 0.2, 9.9 / 18.1 / 19.9 · 0.3 |
+
+  썸네일 디코딩(작업 스레드, 첫 프레임 뒤): 30개 합 1.3~1.7초, 하나 최대 48~81ms (이 그림이 PNG로 무거움. 스크린샷은 보통 5~15ms).
+  그동안 입력은 막히지 않는다 (위 표는 디코딩이 끝난 뒤 잰 값). 처음 칠하기(2,000줄)는 이미지 30개가 있어도 약 100~106ms로 같다.
+  시작 시간 (작은 문서 + 이미지 줄 하나, cairo, 4b 전 빌드와 번갈아 10번, main 기준 첫 프레임): 4b 전 105~167ms(중앙 126) /
+  4b 108~164ms(중앙 116). 차이는 흔들림 안이다. 디코딩·정리는 첫 프레임 뒤 로그에 찍힌다 (통합 테스트가 순서를 확인).
+
+#### 알려진 한계·확인할 것
+
+- 원문 링크의 경로는 기호 색 하나로 보인다 (시안은 경로를 본문보다 조금 옅은 `#3d3d45`로 따로 칠함).
+- 창보다 긴 원문 링크는 줄바꿈된다 (EDIT-5). 시안은 한 줄에서 잘라 보인다.
+- 움직이는 GIF·WebP는 첫 프레임만, 움직이는 WebP는 로더가 없으면 "찾을 수 없음".
+- 디코딩 중인 썸네일은 원문 링크로 보였다가 끝나면 바뀐다 (보통 수십 ms, 큰 PNG는 더). 바뀔 때 아래 줄이 밀린다.
+- 실기기(GNOME Wayland)에서 볼 것: 브라우저 "이미지 복사"·GNOME 스크린샷·오피스 표 복사 때 들어오는 형식(V7, 로그 "붙여넣기 형식"),
+  Nautilus 파일 복사/끌어다 놓기, 이미지 버튼이 포털 파일 선택 창을 쓰는지, HiDPI(배율 2)에서 썸네일 선명도, `webp-pixbuf-loader` 유무.
+- 에이전트가 `~/.cache` 밖 읽기를 막는지(V6)는 확인하지 않았다 (IMG-8 판단 자료).
+
 ## 시작 시간 (NFR-2, 참고치)
 
 이 컨테이너(GPU 없음, Xvfb, llvmpipe)에서 release 빌드, 로그의 "첫 프레임" 값(`after-paint` 첫 번째까지, exec 기준은 /proc 10ms 단위):
