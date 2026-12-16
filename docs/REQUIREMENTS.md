@@ -282,7 +282,7 @@ Claude Code, Codex CLI 같은 터미널 에이전트의 **외부 에디터(`$VIS
 
 **배포 경로** (D27)
 1. 소스 설치: `cargo install --git https://github.com/kost0806/popup-editor --locked` 후 `lmp --install`. Rust와 `libgtk-4-dev`(빌드용 헤더)가 필요하다.
-2. 미리 빌드한 실행 파일: GitHub Actions가 태그마다 x86_64 실행 파일을 GitHub Releases에 올린다 (aarch64는 여력이 되면). 받아서 `chmod +x lmp && ./lmp --install`. 실행에는 시스템 GTK4만 있으면 된다 (GNOME 배포판엔 기본 설치).
+2. 미리 빌드한 실행 파일: GitHub Actions가 태그마다 x86_64 실행 파일을 GitHub Releases에 올린다 (aarch64는 여력이 되면). 받아서 `chmod +x lmp-x86_64-linux && ./lmp-x86_64-linux --install`. 실행에는 시스템 GTK4만 있으면 된다 (GNOME 배포판엔 기본 설치).
 3. 나중에 검토: crates.io(`cargo install lmp`), `.deb`(cargo-deb), AUR.
 
 ---
@@ -429,6 +429,7 @@ M0에서 ibus-hangul로 아래 시나리오를 반드시 검증한다.
 | D26 | 그 밖의 세부: 한글 글꼴 없음 경고는 영어 문구를 앞에 둔다(글꼴이 없으면 한글이 □로 보임). 파일을 못 읽어 편집이 막힌 상태(INT-3 ①)에서는 `Shift+Esc`도 종료 코드 1. 제목 3~6 크기는 §4.7 표대로. | 오케스트레이터 결정. |
 | D27 | 설치는 `lmp --install`(사용자 폴더에 설치, root 불필요)로 하고, 배포는 소스 설치와 GitHub Releases 실행 파일 두 가지로 시작한다. Flatpak·Snap·AppImage는 쓰지 않는다. | 오케스트레이터 결정. Flatpak·Snap은 샌드박스 때문에 CLI가 넘긴 임시 파일 경로를 자유롭게 읽고 쓰기 어렵고, 실행 래퍼가 시작 시간(NFR-2)을 늘린다. AppImage는 실행 때 마운트 비용이 들고, GTK를 같이 묶으면 무거워지며 시스템 입력기 설정과 어긋날 수 있다. 외부 공개(Releases 공개, crates.io 등록)는 할 때마다 사용자 확인을 받는다. |
 | D28 | 표 세부: 창보다 넓은 표는 가로 스크롤 없이 열을 줄이고 셀 안에서 줄바꿈한다 (EDIT-5 원칙). 표 인식은 GFM 규칙 그대로 따른다 (리스트 바로 뒤에 빈 줄 없이 쓴 표는 표가 아니고, 표 바로 다음 줄은 빈 줄이 없으면 표 행이 된다). 격자 안 글자는 선택할 수 없고 누르면 원문이 된다. TBL-4(정렬 명령)는 실행할 단축키가 정해질 때까지 미룬다. | 오케스트레이터 결정. |
+| D29 | 설치 세부: 최소 GTK 4.14(실제로 부르는 가장 새 함수는 4.12의 것, 빌드·시험 기준 4.14), 미리 빌드한 실행 파일은 glibc 2.34 이상. `~/.local/bin/lmp`에 lmp가 아닌 파일(LAMMPS 등)이 있으면 덮어쓰지 않는다. `--install`·`--uninstall`은 화면이 없어도 된다(SSH로 설치 가능; gsettings 질문만 건너뜀). `--yes`는 center-new-windows 켜기까지 포함하고, 셸 설정 추가 질문의 기본값은 아니요. 설치 모드에서 모르는 옵션은 오류(코드 2). 화면이 없을 때: 파이프 모드(INT-10)는 대체 에디터로 넘기지 않고 오류로 끝낸다(에디터 화면이 출력으로 섞이므로). 이때 오류 한 줄은 INT-8의 예외. 대체 에디터가 다시 lmp를 부르는 반복을 감지하면 `vi`를 바로 실행한다. 릴리스는 GitHub Release 초안으로 올리고 공개는 사람이 한다. 파일 이름 `lmp-x86_64-linux`. | 오케스트레이터 결정 (5단계 보고 검토). |
 
 ---
 
