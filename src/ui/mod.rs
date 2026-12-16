@@ -480,12 +480,8 @@ impl Editor {
         keyval: gdk::Key,
         mods: gdk::ModifierType,
     ) -> glib::Propagation {
-        let m = mods
-            & (gdk::ModifierType::CONTROL_MASK
-                | gdk::ModifierType::ALT_MASK
-                | gdk::ModifierType::SHIFT_MASK
-                | gdk::ModifierType::SUPER_MASK
-                | gdk::ModifierType::META_MASK);
+        // X11에서 Alt에 함께 붙는 Meta는 버린다 (D32, keys::effective_mods).
+        let m = keys::effective_mods(mods);
         let up = matches!(keyval, gdk::Key::Up | gdk::Key::KP_Up);
         let down = matches!(keyval, gdk::Key::Down | gdk::Key::KP_Down);
         if self.panel_open.get() {
