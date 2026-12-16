@@ -12,6 +12,9 @@
 set -u
 # 바깥 XDG 설정(GitHub 러너는 XDG_CONFIG_HOME 등을 미리 정해 둠)이 테스트의 HOME 대신 쓰이지 않게 비운다.
 unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CONFIG_DIRS 2>/dev/null || true
+# 시험은 GitHub에 접속하지 않는다: 편집 창 자동 확인(UPD-5)을 끄고, 업데이트 시험은 가짜 서버(LMP_UPDATE_URL)만 쓴다.
+export LMP_UPDATE_CHECK=0
+unset LMP_UPDATE_URL 2>/dev/null || true
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${LMP_BIN:-$ROOT/target/release/lmp}"
@@ -22,7 +25,9 @@ if [[ ! -x "$BIN" ]]; then
 fi
 
 WORK="$(mktemp -d /tmp/lmp-ins.XXXXXX)"
-trap '[[ -n "${KEEP:-}" ]] || rm -rf "$WORK"' EXIT
+# shellcheck source=tests/fake_releases.sh
+. "$ROOT/tests/fake_releases.sh"
+trap 'fr_stop_all; [[ -n "${KEEP:-}" ]] || rm -rf "$WORK"' EXIT
 export LC_ALL=C.UTF-8
 
 PASS=0
@@ -54,7 +59,7 @@ EOF
 lmp_env() {
   ${TEXEC:-} env -i PATH="${TPATH:-$T/fake:/usr/bin:/bin}" HOME="$T/home" SHELL="${TSHELL:-/bin/bash}" \
     LC_ALL=C.UTF-8 ${TDISPLAY-DISPLAY=:99} XDG_CURRENT_DESKTOP="${TDESKTOP:-ubuntu:GNOME}" \
-    "${EXTRA[@]}" "$@"
+    LMP_UPDATE_CHECK="$LMP_UPDATE_CHECK" "${EXTRA[@]}" "$@"
 }
 EXTRA=()
 run_lmp() {
@@ -318,7 +323,7 @@ t_purge() {
 t_help_version() {
   new_case help
   run_lmp --help; expect_rc 0 || return 1
-  for o in --install --uninstall --yes --no-shell --no-gnome --purge LMP_FALLBACK_EDITOR; do
+  for o in --install --uninstall --yes --no-shell --no-gnome --purge LMP_FALLBACK_EDITOR update --check --rollback LMP_UPDATE_CHECK; do
     expect_out "$o" || return 1
   done
   run_lmp --version; expect_rc 0 || return 1
@@ -442,9 +447,301 @@ t_headless_install() {
   ! grep -qF '화면이 없어' "$T/out" || fail "--no-gnome인데 알림"
 }
 
+# --- 업데이트 (UPD-1~4, D37) -------------------------------------------------------
+# 모두 가짜 서버(tests/fake_releases.py, 127.0.0.1)만 쓴다. 가짜 새 버전은 셸 스크립트(fr_asset)라 --version이 9.9.9.
+
+REC="home/.local/share/lmp/install.toml"
+PREV="home/.local/share/lmp/lmp.prev"
+CUR_VER="$("$BIN" --version | sed 's/^lmp //')"
+
+# upd_case <이름> [방식]: 설치해 두고 설치 기록의 방식을 바꾼다 (기본 release: 이 빌드는 소스 빌드라 기록이 cargo).
+# PATH는 가짜 명령 + curl만: 러너에 있는 진짜 gh(GitHub에 접속)·cargo가 끼지 않게 한다.
+upd_case() {
+  new_case "$1"
+  mkdir -p "$T/sys"; ln -s "$(command -v curl)" "$T/sys/curl"
+  TPATH="$T/fake:$T/sys"
+  EXTRA=(); run_lmp --install --yes --no-shell --no-gnome </dev/null
+  expect_rc 0 || return 1
+  sed -i "s/^method = .*/method = \"${2:-release}\"/" "$T/$REC"
+  fr_start "$T/srv" || return 1
+  EXTRA=("LMP_UPDATE_URL=$FR_URL/latest")
+}
+
+no_tmp_left() { [[ -z "$(find "$T/home" -name '*.lmp-tmp.*')" ]] || fail "임시 파일 남음: $(find "$T/home" -name '*.lmp-tmp.*')"; }
+
+# UPD-2: --install이 설치 기록을 남기고, --uninstall이 지운다. 기록이 없거나 모르는 키가 있어도 동작 (UPD-6).
+t_install_record() {
+  new_case install_record
+  run_lmp --install --yes --no-shell --no-gnome </dev/null; expect_rc 0 || return 1
+  grep -qx 'method = "cargo"  # release | cargo' "$T/$REC" || fail "방식: $(cat "$T/$REC")" || return 1
+  grep -qx "version = \"$CUR_VER\"" "$T/$REC" || fail "버전: $(cat "$T/$REC")" || return 1
+  grep -qx "path = \"$T/home/.local/bin/lmp\"" "$T/$REC" || fail "경로: $(cat "$T/$REC")" || return 1
+  [[ "$(mode_of "$T/home/.local/share/lmp")" == 700 ]] || fail "폴더 권한 $(mode_of "$T/home/.local/share/lmp")" || return 1
+  expect_out "설치 기록" || return 1
+  # 모르는 키가 있는 기록, 기록 없음: 둘 다 확인은 된다 (시험 서버: 최신).
+  fr_start "$T/srv" || return 1
+  fr_asset "$T/new" "$CUR_VER"; fr_release "$CUR_VER" "$T/new"
+  printf 'future_key = 1\nmethod = "release"\n[later]\nx = "y"\n' >"$T/$REC"
+  EXTRA=("LMP_UPDATE_URL=$FR_URL/latest"); run_lmp update </dev/null
+  expect_rc 0 || return 1
+  expect_out "GitHub Releases 실행 파일 (설치 기록" || return 1
+  mv "$T/$REC" "$T/rec.bak"
+  run_lmp update --check </dev/null; expect_rc 0 || return 1
+  expect_out "설치 기록이 없어 짐작" || return 1
+  run_lmp --install --yes --no-shell --no-gnome </dev/null; expect_rc 0 || return 1
+  echo old >"$T/$PREV"
+  EXTRA=(); run_lmp --uninstall </dev/null; expect_rc 0 || return 1
+  [[ ! -e "$T/$REC" && ! -e "$T/$PREV" ]] || fail "설치 기록·이전 실행 파일이 남음" || return 1
+  [[ ! -e "$T/home/.local/share/lmp" ]] || fail "빈 데이터 폴더가 남음"
+}
+
+# 이미 최신: 바꾸지 않고 0. --check도 0. 화면 없이(SSH) 동작. 요청 머리글 (UPD-3).
+t_update_latest() {
+  upd_case update_latest || return 1
+  fr_asset "$T/new" "$CUR_VER"; fr_release "$CUR_VER" "$T/new"
+  cp "$T/$LBIN" "$T/before"
+  TDISPLAY="" run_lmp update --yes </dev/null
+  expect_rc 0 || return 1
+  expect_out "이미 최신입니다" || return 1
+  cmp -s "$T/before" "$T/$LBIN" || fail "실행 파일이 바뀜" || return 1
+  [[ ! -e "$T/$PREV" ]] || fail "lmp.prev를 만듦" || return 1
+  [[ "$(fr_requests /dl/lmp-x86_64-linux)" == 0 ]] || fail "최신인데 받음" || return 1
+  grep -qF "GET /latest ua=lmp/$CUR_VER accept=application/vnd.github+json" "$T/srv/requests.log" \
+    || fail "요청 머리글: $(cat "$T/srv/requests.log")" || return 1
+  TDISPLAY="" run_lmp --update --check </dev/null; expect_rc 0 || return 1
+  expect_out "이미 최신입니다" || return 1
+  [[ ! -s "$T/err" ]] || fail "stderr: $(head -3 "$T/err")"
+}
+
+# 새 버전: 받기 → sha256 → --version → lmp.prev → 교체 → 새 실행 파일로 --install --refresh. --check는 알리기만.
+t_update_replace() {
+  upd_case update_replace || return 1
+  fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
+  run_lmp update --check </dev/null; expect_rc 0 || return 1
+  expect_out "새 버전 9.9.9가 있어요" || return 1
+  cmp -s "$BIN" "$T/$LBIN" || fail "--check가 바꿈" || return 1
+  local ino; ino=$(stat -c %i "$T/$LBIN")
+  run_lmp update --yes </dev/null
+  expect_rc 0 || return 1
+  cmp -s "$T/new" "$T/$LBIN" || fail "새 실행 파일이 아님" || return 1
+  [[ "$(mode_of "$T/$LBIN")" == 755 ]] || fail "권한 $(mode_of "$T/$LBIN")" || return 1
+  [[ "$(stat -c %i "$T/$LBIN")" != "$ino" ]] || fail "rename이 아님 (inode 같음)" || return 1
+  cmp -s "$BIN" "$T/$PREV" || fail "lmp.prev가 이전 실행 파일이 아님" || return 1
+  [[ "$(mode_of "$T/$PREV")" == 700 ]] || fail "lmp.prev 권한 $(mode_of "$T/$PREV")" || return 1
+  expect_out "sha256 확인" || return 1
+  expect_out "gh가 없어 건너뜀" || return 1
+  expect_out "$CUR_VER → 9.9.9로 바꿨습니다" || return 1
+  grep -qF -- "--install --refresh" "$T/home/fake-lmp.log" || fail "새 실행 파일로 갱신하지 않음: $(cat "$T/home/fake-lmp.log")" || return 1
+  grep -qF -- "/.local/bin/.lmp.lmp-tmp." "$T/home/fake-lmp.log" || fail "임시 파일로 --version 확인 안 함" || return 1
+  no_tmp_left || return 1
+  # 셸 설정·gsettings는 건드리지 않는다.
+  [[ ! -e "$T/home/.bashrc" ]] || fail "셸 설정을 만듦" || return 1
+  [[ ! -s "$T/gsettings.log" ]] || fail "gsettings를 부름" || return 1
+  [[ ! -s "$T/err" ]] || fail "stderr: $(head -3 "$T/err")"
+}
+
+# sha256이 맞지 않으면 바꾸지 않는다.
+t_update_sha_mismatch() {
+  upd_case update_sha_mismatch || return 1
+  fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
+  printf '%064d  lmp-x86_64-linux\n' 0 >"$T/srv/asset.sha256"
+  run_lmp update --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "sha256이 맞지 않습니다" || return 1
+  cmp -s "$BIN" "$T/$LBIN" || fail "바뀜" || return 1
+  [[ ! -e "$T/$PREV" ]] || fail "lmp.prev를 만듦" || return 1
+  no_tmp_left
+}
+
+# 받은 실행 파일의 --version이 실패하거나 버전이 다르면 바꾸지 않는다.
+t_update_version_fail() {
+  upd_case update_version_fail || return 1
+  fr_asset "$T/new" 9.9.9 1; fr_release 9.9.9 "$T/new"
+  run_lmp update --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "실행되지 않습니다" || return 1
+  cmp -s "$BIN" "$T/$LBIN" || fail "바뀜 (실패)" || return 1
+  no_tmp_left || return 1
+  fr_asset "$T/new" 9.9.8; fr_release 9.9.9 "$T/new"
+  run_lmp update --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "버전이 9.9.8입니다" || return 1
+  cmp -s "$BIN" "$T/$LBIN" || fail "바뀜 (버전 다름)" || return 1
+  [[ ! -e "$T/$PREV" ]] || fail "lmp.prev를 만듦" || return 1
+  no_tmp_left
+}
+
+# 공개 릴리스 없음(404): 1, 그대로.
+t_update_no_release() {
+  upd_case update_no_release || return 1
+  run_lmp update --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "공개된 릴리스가 아직 없습니다" || return 1
+  run_lmp update --check </dev/null; expect_rc 1 || return 1
+  cmp -s "$BIN" "$T/$LBIN" || fail "바뀜"
+}
+
+# 리다이렉트가 허용 밖 호스트면 따라가지 않는다. 시험 주소도 loopback http만.
+t_update_redirect() {
+  upd_case update_redirect || return 1
+  fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
+  fr_route /dl/lmp-x86_64-linux '{"status": 302, "location": "https://evil.example.com/lmp"}'
+  run_lmp update --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "허용하지 않는 주소입니다: https://evil.example.com/lmp" || return 1
+  cmp -s "$BIN" "$T/$LBIN" || fail "바뀜" || return 1
+  # 허용된 곳(loopback) 안의 리다이렉트는 따라간다.
+  fr_route /dl/lmp-x86_64-linux '{"status": 302, "location": "/dl/real"}'
+  fr_route /dl/real '{"file": "asset"}'
+  run_lmp update --yes </dev/null
+  expect_rc 0 || return 1
+  cmp -s "$T/new" "$T/$LBIN" || fail "리다이렉트를 따라 받지 않음" || return 1
+  EXTRA=("LMP_UPDATE_URL=http://example.com/latest"); run_lmp update --check </dev/null
+  expect_rc 1 || return 1
+  expect_out "허용하지 않는 주소입니다: http://example.com/latest" || return 1
+  EXTRA=("LMP_UPDATE_URL=http://127.0.0.2:1/latest"); run_lmp update --check </dev/null
+  expect_rc 1
+}
+
+# --rollback: lmp.prev로 되돌리고(바꾼 것은 다시 lmp.prev로), 진짜 lmp로 .desktop을 다시 쓴다.
+t_update_rollback() {
+  upd_case update_rollback || return 1
+  run_lmp update --rollback --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "되돌릴 이전 실행 파일이 없습니다" || return 1
+  fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
+  run_lmp update --yes </dev/null; expect_rc 0 || return 1
+  mv "$T/$DESK" "$T/desktop.bak"
+  # 묻는데 표준 입력이 터미널이 아니면 아니요.
+  run_lmp update --rollback </dev/null
+  expect_rc 1 || return 1
+  expect_out "묻지 않음" || return 1
+  cmp -s "$T/new" "$T/$LBIN" || fail "묻지 않고 되돌림" || return 1
+  run_lmp update --rollback --yes </dev/null
+  expect_rc 0 || return 1
+  expect_out "9.9.9 → $CUR_VER로 되돌렸습니다" || return 1
+  cmp -s "$BIN" "$T/$LBIN" || fail "되돌리지 않음" || return 1
+  cmp -s "$T/new" "$T/$PREV" || fail "바꾼 것이 lmp.prev로 남지 않음" || return 1
+  [[ "$(mode_of "$T/$LBIN")" == 755 ]] || fail "권한" || return 1
+  grep -qx "Exec=$T/home/.local/bin/lmp --settings" "$T/$DESK" || fail ".desktop을 다시 쓰지 않음" || return 1
+  no_tmp_left
+}
+
+# D29: ~/.local/bin/lmp가 lmp가 아니면 받지도 바꾸지도 되돌리지도 않는다.
+t_update_foreign() {
+  upd_case update_foreign || return 1
+  fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
+  printf '#!/bin/sh\necho ran >>"$HOME/lammps-ran"\necho LAMMPS\n' >"$T/$LBIN"; cp "$T/$LBIN" "$T/lammps"
+  run_lmp update --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "LAMMPS" || return 1
+  [[ ! -e "$T/home/lammps-ran" ]] || fail "LAMMPS를 실행함 (--version)" || return 1
+  cmp -s "$T/lammps" "$T/$LBIN" || fail "LAMMPS를 덮어씀" || return 1
+  [[ "$(fr_requests /dl/lmp-x86_64-linux)" == 0 ]] || fail "받기까지 함" || return 1
+  cp "$T/new" "$T/$PREV"
+  run_lmp update --rollback --yes </dev/null
+  expect_rc 1 || return 1
+  cmp -s "$T/lammps" "$T/$LBIN" || fail "되돌리기가 LAMMPS를 덮어씀"
+}
+
+# D37: 인자가 update 하나이고 현재 폴더에 update 파일이 있으면 그 파일을 편집 (화면이 없으니 대체 에디터로 확인).
+t_update_d37() {
+  new_case update_d37
+  make_editor "$T/fake/vi"; : >"$T/editor.log"
+  mkdir -p "$T/cwd"; echo x >"$T/cwd/update"
+  (cd "$T/cwd" && TDISPLAY="" EXTRA=() && run_lmp update </dev/null; echo "$RC" >"$T/rc")
+  [[ "$(cat "$T/rc")" == 0 ]] || fail "종료 코드 $(cat "$T/rc")" || return 1
+  grep -qx "arg=update" "$T/editor.log" || fail "편집하지 않음: $(cat "$T/editor.log")" || return 1
+  # --update, 인자가 더 있으면 업데이트 명령 (시험 주소가 잘못이라 바로 실패하지만 편집은 아님).
+  : >"$T/editor.log"
+  (cd "$T/cwd" && TDISPLAY="" EXTRA=("LMP_UPDATE_URL=http://example.com/x") && run_lmp --update --check </dev/null; echo "$RC" >"$T/rc")
+  [[ "$(cat "$T/rc")" == 1 && ! -s "$T/editor.log" ]] || fail "--update가 편집으로 감" || return 1
+  (cd "$T/cwd" && TDISPLAY="" EXTRA=("LMP_UPDATE_URL=http://example.com/x") && run_lmp update --check </dev/null; echo "$RC" >"$T/rc")
+  [[ "$(cat "$T/rc")" == 1 && ! -s "$T/editor.log" ]] || fail "update --check가 편집으로 감" || return 1
+  # 파일이 없으면 update 하나도 업데이트 명령. 잘못된 옵션은 2.
+  (cd "$T" && TDISPLAY="" EXTRA=("LMP_UPDATE_URL=http://example.com/x") && run_lmp update </dev/null; echo "$RC" >"$T/rc")
+  [[ "$(cat "$T/rc")" == 1 && ! -s "$T/editor.log" ]] || fail "파일이 없는데 편집" || return 1
+  EXTRA=(); run_lmp update --bogus </dev/null; expect_rc 2 || return 1
+  grep -qF -- "--bogus" "$T/err" || fail "오류 문구 없음" || return 1
+  run_lmp update --check --rollback </dev/null; expect_rc 2
+}
+
+# 소스 설치: cargo install --git … --tag v<최신> --locked --force 뒤 ~/.local/bin/lmp를 새 것으로. cargo가 없으면 안내.
+t_update_cargo() {
+  upd_case update_cargo cargo || return 1
+  fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
+  run_lmp update --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "cargo를 찾을 수 없습니다" || return 1
+  cat >"$T/fake/cargo" <<EOS
+#!/bin/sh
+echo "\$*" >>"$T/cargo.log"
+/bin/mkdir -p "\$HOME/.cargo/bin" && /bin/cp "$T/new" "\$HOME/.cargo/bin/lmp"
+EOS
+  chmod +x "$T/fake/cargo"
+  run_lmp update --yes </dev/null
+  expect_rc 0 || return 1
+  grep -qx "install --git https://github.com/kost0806/popup-editor --tag v9.9.9 --locked --force" "$T/cargo.log" \
+    || fail "cargo 인자: $(cat "$T/cargo.log")" || return 1
+  cmp -s "$T/new" "$T/$LBIN" || fail "설치한 lmp를 바꾸지 않음" || return 1
+  cmp -s "$BIN" "$T/$PREV" || fail "lmp.prev 없음" || return 1
+  [[ "$(fr_requests /dl/lmp-x86_64-linux)" == 0 ]] || fail "소스 설치인데 실행 파일을 받음"
+}
+
+# 표준 입력이 터미널이 아니고 --yes가 없으면 묻지 않고 바꾸지 않는다 (1).
+t_update_noninteractive() {
+  upd_case update_noninteractive || return 1
+  fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
+  printf 'y\n' | lmp_env "$BIN" update >"$T/out" 2>"$T/err"; RC=$?
+  expect_rc 1 || return 1
+  expect_out "묻지 않음" || return 1
+  expect_out "lmp update --yes" || return 1
+  cmp -s "$BIN" "$T/$LBIN" || fail "바뀜"
+}
+
+# curl이 없으면 wget으로 (리다이렉트 검사 포함). 둘 다 없으면 안내.
+t_update_wget() {
+  command -v wget >/dev/null || { echo "  (wget 없음: 건너뜀)"; return 77; }
+  upd_case update_wget || return 1
+  fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
+  mkdir -p "$T/onlywget"; ln -s "$(command -v wget)" "$T/onlywget/wget"
+  fr_route /dl/lmp-x86_64-linux '{"status": 302, "location": "https://evil.example.com/lmp"}'
+  TPATH="$T/onlywget" run_lmp update --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "허용하지 않는 주소입니다" || return 1
+  fr_release 9.9.9 "$T/new"
+  TPATH="$T/onlywget" run_lmp update --yes </dev/null
+  expect_rc 0 || return 1
+  cmp -s "$T/new" "$T/$LBIN" || fail "wget으로 바꾸지 못함" || return 1
+  mkdir -p "$T/nonet"
+  TPATH="$T/nonet" run_lmp update --check </dev/null
+  expect_rc 1 || return 1
+  expect_out "curl 또는 wget이 필요합니다"
+}
+
+# gh가 있으면 빌드 출처 증명을 확인하고, 실패하면 바꾸지 않는다 (가짜 gh).
+t_update_attestation() {
+  upd_case update_attestation || return 1
+  fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
+  printf '#!/bin/sh\necho "$*" >>"%s/gh.log"\necho "verification failed: no attestations" >&2\nexit 1\n' "$T" >"$T/fake/gh"
+  chmod +x "$T/fake/gh"
+  run_lmp update --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "빌드 출처 증명을 확인하지 못했습니다" || return 1
+  cmp -s "$BIN" "$T/$LBIN" || fail "증명 실패인데 바꿈" || return 1
+  grep -qE "^attestation verify .*/lmp-x86_64-linux --repo kost0806/popup-editor$" "$T/gh.log" || fail "gh 인자: $(cat "$T/gh.log")" || return 1
+  printf '#!/bin/sh\nexit 0\n' >"$T/fake/gh"
+  run_lmp update --yes </dev/null
+  expect_rc 0 || return 1
+  expect_out "빌드 출처 증명: 확인함" || return 1
+  cmp -s "$T/new" "$T/$LBIN" || fail "바꾸지 않음"
+}
+
 ALL=(install_yes install_twice noninteractive interactive no_shell_no_gnome gnome_paths zsh_fish_xdg
   shell_rc_symlink foreign_binary uninstall purge help_version fallback_exec fallback_vi fallback_loop headless_modes
-  headless_install)
+  headless_install
+  install_record update_latest update_replace update_sha_mismatch update_version_fail update_no_release update_redirect
+  update_rollback update_foreign update_d37 update_cargo update_noninteractive update_wget update_attestation)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")
@@ -452,6 +749,7 @@ CASES=("$@")
 SKIP=0
 for c in "${CASES[@]}"; do
   out=$("t_$c" 2>&1); rc=$?
+  fr_stop_all
   if [[ $rc -eq 0 ]]; then
     PASS=$((PASS + 1)); echo "ok   $c"
     [[ -n "$out" ]] && echo "$out"

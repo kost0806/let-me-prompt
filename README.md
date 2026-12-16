@@ -135,6 +135,7 @@ lmp 파일.md                  # 편집 (보통은 Claude Code·Codex가 Ctrl+G�
 lmp                          # 빈 창. 저장하고 닫으면 내용을 표준 출력으로
 lmp --theme dark 파일.md     # 테마 강제 (light|dark|system)
 lmp --settings               # 설정 창
+lmp update                   # 새 버전으로 바꾸기 (아래 "업데이트")
 lmp --help                   # 도움말
 ```
 
@@ -163,10 +164,44 @@ C·C++, Java, SQL, HTML·CSS, diff)에 따라 키워드·문자열·주석·숫�
 저장·닫기·기록·파일 넣기 단축키는 설정 창에서 바꿀 수 있습니다. 편집 중에는 터미널에 아무것도 출력하지 않습니다
 (에이전트 화면이 깨지지 않게). 디버그 로그가 필요하면 `LMP_LOG=/tmp/lmp.log`를 지정하세요.
 
+## 업데이트
+
+```sh
+lmp update                   # 새 버전이 있으면 받아서 바꾼다 (묻고 바꿈, --yes면 묻지 않음)
+lmp update --check           # 확인만
+lmp update --rollback        # 바로 전 버전으로 되돌린다
+```
+
+- 설치한 방식에 맞게 바꿉니다. 미리 빌드한 실행 파일로 설치했으면 GitHub Releases의 최신 공개 릴리스에서
+  `lmp-x86_64-linux`를 받고, 소스로 설치했으면 `cargo install --git … --tag <최신 태그> --locked --force`를 실행합니다.
+  `lmp --install`이 `~/.local/share/lmp/install.toml`에 설치 방식을 남겨 둡니다 (없으면 실행 파일 위치로 짐작하고 근거를 알려 줌).
+- `curl`(없으면 `wget`)이 필요합니다. 받는 곳은 `api.github.com`·`github.com`·GitHub 파일 서버뿐이고 HTTPS만 씁니다.
+- 받은 파일은 같은 릴리스의 sha256(전송 중 손상 확인)과 맞춰 보고, `--version`으로 한 번 실행해 본 뒤에만 바꿉니다.
+  `gh`(GitHub CLI)가 있으면 빌드 출처 증명(`gh attestation verify`)도 확인하고, 없으면 건너뛰었다고 알려 줍니다.
+- 이전 실행 파일은 `~/.local/share/lmp/lmp.prev`에 남깁니다. 이미 떠 있는 창은 닫을 때까지 이전 버전으로 동작합니다.
+  설정·기록·이미지는 그대로 씁니다. 셸 설정과 GNOME 설정은 건드리지 않습니다.
+- 현재 폴더에 `update`라는 파일이 있으면 `lmp update`는 그 파일을 편집합니다. 이때는 `lmp --update`를 쓰세요.
+- 화면이 없는 곳(SSH)에서도 됩니다.
+
+### 새 버전 알림 끄기
+
+편집 창은 다 뜬 뒤 하루 한 번 GitHub에 최신 버전을 물어보고, 새 버전이 있으면 아래 안내 줄에
+"새 버전 x.y.z가 있어요 · `lmp update`"를 보여 줍니다 (같은 버전은 하루 한 번까지). 보내는 것은 HTTP 요청
+(`User-Agent: lmp/버전`)뿐이고, 실패해도 화면에는 아무것도 나오지 않습니다. 끄려면:
+
+- 설정 창 → 일반 → 업데이트 → "새 버전 확인" 끄기, 또는 `~/.config/lmp/config.toml`에
+
+  ```toml
+  [update]
+  check = false
+  ```
+
+- 한때만 끄려면 환경 변수 `LMP_UPDATE_CHECK=0`.
+
 ## 삭제
 
 ```sh
-lmp --uninstall              # 실행 파일, 앱 목록 항목, 아이콘, 셸 설정에 넣은 줄
+lmp --uninstall              # 실행 파일, 앱 목록 항목, 아이콘, 셸 설정에 넣은 줄, 설치 기록·업데이트 전 실행 파일
 lmp --uninstall --purge      # 위 + 기록·이미지·설정·상태 폴더 (목록을 보여 주고 확인)
 ```
 

@@ -42,6 +42,8 @@ pub struct Opts {
     pub no_shell: bool,
     pub no_gnome: bool,
     pub purge: bool,
+    /// 숨은 비대화형 모드 (`lmp update`가 교체 뒤 새 실행 파일로 부른다, UPD-4): `.desktop`·아이콘·설치 기록만 다시 쓴다.
+    pub refresh: bool,
 }
 
 /// 설치·삭제 모드 옵션. 이 모드에서는 모르는 옵션을 오류로 본다 (편집 모드와 달리 사람이 직접 친다).
@@ -56,6 +58,7 @@ pub fn parse_opts(args: &[OsString], uninstall: bool) -> Result<Opts, String> {
             "--no-shell" => o.no_shell = true,
             "--no-gnome" => o.no_gnome = true,
             "--purge" if uninstall => o.purge = true,
+            "--refresh" if !uninstall => o.refresh = true,
             "--purge" => return Err("--purge는 --uninstall과 함께 씁니다".into()),
             _ => return Err(format!("알 수 없는 인자: {s} (lmp --help 참고)")),
         }
@@ -332,7 +335,7 @@ fn gsettings(args: &[&str]) -> Result<String, String> {
 /// 같은 폴더의 임시 파일에 쓰고 rename (원자적).
 /// 임시 파일은 새로 만들 때만 연다 (O_EXCL·O_NOFOLLOW, 처음엔 0600, 다 쓴 뒤 `mode`): 미리 놓아 둔
 /// 파일·링크를 따라 쓰지 않는다 (D36).
-fn write_atomic(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let dir = path
         .parent()
@@ -402,11 +405,16 @@ fn rewrite_keep_mode(path: &Path, text: &str) -> io::Result<()> {
     }
 }
 
-fn is_lmp_binary(path: &Path) -> bool {
-    fs::read(path).is_ok_and(|b| b.windows(BINARY_MARKER.len()).any(|w| w == BINARY_MARKER))
+pub(crate) fn is_lmp_binary(path: &Path) -> bool {
+    fs::read(path).is_ok_and(|b| is_lmp_bytes(&b))
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+/// 실행 파일 내용에 lmp 표식이 있는가 (D29의 판별, `lmp update`도 쓴다).
+pub(crate) fn is_lmp_bytes(b: &[u8]) -> bool {
+    b.windows(BINARY_MARKER.len()).any(|w| w == BINARY_MARKER)
+}
+
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     match (fs::canonicalize(a), fs::canonicalize(b)) {
         (Ok(x), Ok(y)) => x == y,
         _ => false,
@@ -415,20 +423,20 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 // --- 대화 ---------------------------------------------------------------------------
 
-struct Ui<'a> {
-    out: &'a mut dyn Write,
-    input: &'a mut dyn BufRead,
-    interactive: bool,
-    yes: bool,
+pub(crate) struct Ui<'a> {
+    pub(crate) out: &'a mut dyn Write,
+    pub(crate) input: &'a mut dyn BufRead,
+    pub(crate) interactive: bool,
+    pub(crate) yes: bool,
 }
 
 impl Ui<'_> {
-    fn say(&mut self, s: &str) {
+    pub(crate) fn say(&mut self, s: &str) {
         let _ = writeln!(self.out, "{s}");
     }
 
     /// y/N 질문 (기본 아니요). `--yes`면 예, 터미널이 아니면 묻지 않고 아니요.
-    fn ask(&mut self, q: &str) -> bool {
+    pub(crate) fn ask(&mut self, q: &str) -> bool {
         if self.yes {
             self.say(&format!("{q} [y/N] y (--yes)"));
             return true;
@@ -453,7 +461,7 @@ impl Ui<'_> {
     }
 }
 
-fn stdin_is_tty() -> bool {
+pub(crate) fn stdin_is_tty() -> bool {
     // SAFETY: isatty는 fd만 본다.
     unsafe { libc::isatty(0) == 1 }
 }
@@ -484,6 +492,8 @@ pub fn main(args: &[OsString], uninstall: bool) -> i32 {
     };
     if uninstall {
         run_uninstall(&mut ui, &env, &layout, &opts)
+    } else if opts.refresh {
+        run_refresh(&mut ui, &env, &layout)
     } else {
         run_install(&mut ui, &env, &layout, &opts)
     }
@@ -546,25 +556,9 @@ fn run_install(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
     }
 
     // 앱 목록 항목과 아이콘 (WIN-8).
-    for (path, data, what) in [
-        (
-            &l.desktop,
-            desktop_contents(&l.bin).into_bytes(),
-            "앱 목록 항목",
-        ),
-        (&l.icon, ICON_SVG.to_vec(), "아이콘"),
-    ] {
-        match write_atomic(path, &data, 0o644) {
-            Ok(()) => ui.say(&format!("  {what}: {}", disp(env, path))),
-            Err(e) => {
-                failed = true;
-                ui.say(&format!(
-                    "  오류: {what} 파일을 쓰지 못했습니다 ({}): {e}",
-                    disp(env, path)
-                ));
-            }
-        }
-    }
+    failed |= !write_desktop_icon(ui, env, l);
+    // UPD-2: 설치 방식·버전·경로 (lmp update가 읽는다). 못 써도 설치는 된 것이라 알리기만.
+    write_record(ui, env, l);
 
     // PATH 안내 (VISUAL은 절대 경로라 PATH와 상관없다).
     let bin_dir = l.bin.parent().unwrap_or(Path::new("/"));
@@ -690,6 +684,64 @@ fn run_install(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
     }
 }
 
+/// `.desktop`·아이콘을 이 실행 파일에 든 것으로 쓴다. 모두 썼으면 `true`.
+pub(crate) fn write_desktop_icon(ui: &mut Ui, env: EnvFn, l: &Layout) -> bool {
+    let mut ok = true;
+    for (path, data, what) in [
+        (
+            &l.desktop,
+            desktop_contents(&l.bin).into_bytes(),
+            "앱 목록 항목",
+        ),
+        (&l.icon, ICON_SVG.to_vec(), "아이콘"),
+    ] {
+        match write_atomic(path, &data, 0o644) {
+            Ok(()) => ui.say(&format!("  {what}: {}", disp(env, path))),
+            Err(e) => {
+                ok = false;
+                ui.say(&format!(
+                    "  오류: {what} 파일을 쓰지 못했습니다 ({}): {e}",
+                    disp(env, path)
+                ));
+            }
+        }
+    }
+    ok
+}
+
+/// UPD-2: `$XDG_DATA_HOME/lmp/install.toml`에 이 실행 파일의 빌드 방식·버전·설치 경로.
+fn write_record(ui: &mut Ui, env: EnvFn, l: &Layout) {
+    use crate::update;
+    let Some(p) = update::record_path(env) else {
+        return;
+    };
+    let method = update::build_method();
+    let text = update::record_contents(method, env!("CARGO_PKG_VERSION"), &l.bin);
+    match update::write_private(&p, text.as_bytes(), 0o644) {
+        Ok(()) => ui.say(&format!(
+            "  설치 기록: {} (방식 {}, lmp update가 씁니다)",
+            disp(env, &p),
+            method.as_str()
+        )),
+        Err(e) => ui.say(&format!(
+            "  참고: 설치 기록을 남기지 못했습니다 ({}): {e}",
+            disp(env, &p)
+        )),
+    }
+}
+
+/// `lmp --install --refresh` (숨은 비대화형 모드, UPD-4): `lmp update`가 교체한 새 실행 파일로 부른다.
+/// `.desktop`·아이콘·설치 기록만 다시 쓴다. 실행 파일 복사·셸 설정·gsettings는 건드리지 않는다.
+fn run_refresh(ui: &mut Ui, env: EnvFn, l: &Layout) -> i32 {
+    ui.say(&format!(
+        "Let Me Prompt {} 앱 목록 항목·아이콘 갱신",
+        env!("CARGO_PKG_VERSION")
+    ));
+    let ok = write_desktop_icon(ui, env, l);
+    write_record(ui, env, l);
+    if ok { 0 } else { 1 }
+}
+
 fn remove_file_reported(ui: &mut Ui, env: EnvFn, p: &Path, what: &str) -> bool {
     match fs::remove_file(p) {
         Ok(()) => {
@@ -731,6 +783,17 @@ fn run_uninstall(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
         ));
     }
     ok &= remove_file_reported(ui, env, &l.icon, "아이콘");
+    // UPD-2·4: 설치 기록과 되돌리기용 이전 실행 파일 (기록·설정과 달리 설치가 만든 것).
+    if let Some(p) = crate::update::record_path(env) {
+        ok &= remove_file_reported(ui, env, &p, "설치 기록");
+    }
+    if let Some(p) = crate::update::prev_path(env) {
+        ok &= remove_file_reported(ui, env, &p, "업데이트 전 실행 파일");
+    }
+    // 그 둘만 있던 폴더면 비었으니 지운다 (기록이 있으면 비어 있지 않아 그대로).
+    if let Some(d) = crate::paths::data_dir(env) {
+        let _ = fs::remove_dir(d);
+    }
 
     // INS-3이 넣은 줄 (표식 사이)만.
     for sh in Shell::ALL {

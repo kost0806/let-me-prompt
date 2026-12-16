@@ -41,6 +41,8 @@
 //! insert = "content"      # content | path  (FILE-3)
 //! max_bytes = 262144      # 넣을 파일 크기 한도 (FILE-4)
 //! max_lines = 5000
+//! [update]
+//! check = true          # 편집 창이 하루 한 번 새 버전 확인 (UPD-5)
 //! ```
 
 use std::fs::{self, OpenOptions};
@@ -138,6 +140,8 @@ pub struct Config {
     /// 파일 넣기 크기 한도 (FILE-4).
     pub file_max_bytes: u64,
     pub file_max_lines: usize,
+    /// 편집 창의 하루 한 번 업데이트 확인 (UPD-5, D38). 기본 켬.
+    pub update_check: bool,
 }
 
 impl Default for Config {
@@ -160,6 +164,7 @@ impl Default for Config {
             file_insert: InsertMode::Content,
             file_max_bytes: crate::files::DEFAULT_MAX_BYTES,
             file_max_lines: crate::files::DEFAULT_MAX_LINES,
+            update_check: true,
         }
     }
 }
@@ -184,6 +189,7 @@ pub enum Field {
     FileInsert,
     FileMaxBytes,
     FileMaxLines,
+    UpdateCheck,
 }
 
 impl Field {
@@ -206,6 +212,7 @@ impl Field {
             Field::FileInsert => ("files", "insert"),
             Field::FileMaxBytes => ("files", "max_bytes"),
             Field::FileMaxLines => ("files", "max_lines"),
+            Field::UpdateCheck => ("update", "check"),
         }
     }
 }
@@ -407,6 +414,12 @@ pub fn parse(src: &str) -> Loaded {
                 .map(|i| i as usize)
             },
         ),
+        update_check: r.get(
+            Field::UpdateCheck,
+            d.update_check,
+            "true 또는 false",
+            |v| v.as_bool(),
+        ),
     };
     for a in Action::ALL {
         let field = Field::Shortcut(a);
@@ -519,6 +532,7 @@ impl Config {
             Field::FileInsert => Value::from(self.file_insert.as_str()),
             Field::FileMaxBytes => Value::from(self.file_max_bytes as i64),
             Field::FileMaxLines => Value::from(self.file_max_lines as i64),
+            Field::UpdateCheck => Value::from(self.update_check),
         }
     }
 }
@@ -677,6 +691,8 @@ keep_days = 30
 insert = "path"
 max_bytes = 4096
 max_lines = 100
+[update]
+check = false
 "#;
         let l = parse(src);
         assert!(l.warnings.is_empty(), "{:?}", l.warnings);
@@ -694,6 +710,7 @@ max_lines = 100
         assert_eq!((c.history_limit, c.image_keep_days), (50, 30));
         assert_eq!(c.file_insert, InsertMode::Path);
         assert_eq!((c.file_max_bytes, c.file_max_lines), (4096, 100));
+        assert!(!c.update_check);
     }
 
     #[test]
@@ -851,6 +868,7 @@ open_history = "Ctrl+Banana"
             file_insert: InsertMode::Path,
             file_max_bytes: 65536,
             file_max_lines: 1000,
+            update_check: false,
             ..Config::default()
         };
         c.shortcuts.insert_file = Shortcut::parse("Alt+O").unwrap();
@@ -876,6 +894,7 @@ open_history = "Ctrl+Banana"
             Field::FileInsert,
             Field::FileMaxBytes,
             Field::FileMaxLines,
+            Field::UpdateCheck,
         ];
         let mut s = String::new();
         for f in fields {

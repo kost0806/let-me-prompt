@@ -21,6 +21,7 @@ pub mod markdown;
 pub mod paths;
 pub mod preview;
 pub mod session;
+pub mod sha256;
 pub mod shortcut;
 pub mod single;
 pub mod stdio;
@@ -30,6 +31,8 @@ pub mod table;
 pub mod theme;
 pub mod timeutil;
 pub mod ui;
+pub mod update;
+pub mod update_cli;
 
 use std::time::Instant;
 
