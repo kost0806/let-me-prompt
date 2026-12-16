@@ -1,9 +1,11 @@
 //! 하단 안내 줄 (WIN-7, EXIT-8, EXIT-10, CFG-4, WIN-11, §4.7 안내 줄 상태).
 //!
-//! 상태는 여럿이 동시에 걸릴 수 있다. 보이는 것은 우선순위가 가장 높은 하나:
-//! 오류(빨강) > 잠깐 알림(IMG-6 "이미지를 저장했어요" 등, 몇 초 뒤 사라짐) > 기록 패널(회색, HIST-5) > 경고(노랑) > 정보(파랑) > 기본(회색).
-//! 저장 실패 오류([다시 시도])는 패널 위에서도 보여야 해서 맨 위다. 잠깐 알림은 방금 한 동작의 결과라 패널 안내보다 위에 잠깐 보이고,
-//! 사라지면 그 아래 상태(패널이 열려 있으면 패널 안내)로 돌아간다.
+//! 상태는 여럿이 동시에 걸릴 수 있다. 보이는 것은 우선순위가 가장 높은 하나 (D36, [`pick_state`]):
+//! 잠깐 알림(IMG-6 "이미지를 저장했어요" 등, 몇 초 뒤 사라짐) > 오류(빨강) > 기록 패널(회색, HIST-5) > 경고(노랑) > 정보(파랑) > 기본(회색).
+//! 잠깐 알림은 방금 한 동작의 결과라 오류 위에도 잠깐 보이고, 사라지면 그 아래 상태(오류가 걸려 있으면 오류)로 돌아간다.
+//! 저장 실패 오류([다시 시도])는 패널 위에서도 보여야 해서 패널보다 위다. 저장 실패 오류는 다시 시도나 닫기 저장이
+//! 성공하면 내린다 ([`HintBar::clear_error`]).
+//! 기록 패널이 열린 동안은 잠깐 알림의 `Ctrl+Z 되돌리기` 칩을 숨긴다 (그때 `Ctrl+Z`는 검색 칸으로 간다, D33).
 
 use std::cell::{Cell, RefCell};
 
@@ -272,6 +274,13 @@ impl HintBar {
         self.refresh();
     }
 
+    /// 오류 상태를 내린다 (저장 실패 뒤 다시 시도·닫기 저장이 성공했을 때, D36).
+    pub fn clear_error(&self) {
+        if self.error.borrow_mut().take().is_some() {
+            self.refresh();
+        }
+    }
+
     /// 경고 상태(노란색)를 더한다. 여러 개면 먼저 온 것을 보인다.
     pub fn add_warning(&self, message: &str) {
         self.warnings.borrow_mut().push(message.to_string());
@@ -328,19 +337,13 @@ impl HintBar {
 
     /// 지금 보이는 상태 이름 (로그·테스트용).
     pub fn state_name(&self) -> &'static str {
-        if self.error.borrow().is_some() {
-            "error"
-        } else if self.flash.borrow().is_some() {
-            "notice"
-        } else if self.panel.borrow().is_some() {
-            "panel"
-        } else if !self.warnings.borrow().is_empty() {
-            "warning"
-        } else if self.info.borrow().is_some() {
-            "info"
-        } else {
-            "default"
-        }
+        pick_state(
+            self.flash.borrow().is_some(),
+            self.error.borrow().is_some(),
+            self.panel.borrow().is_some(),
+            !self.warnings.borrow().is_empty(),
+            self.info.borrow().is_some(),
+        )
     }
 
     fn refresh(&self) {
@@ -390,11 +393,55 @@ impl HintBar {
                     self.flash_warn.set_visible(!done);
                     self.flash_label.set_text(&f.message);
                     self.flash_label.set_tooltip_text(Some(&f.message));
-                    self.flash_undo.set_visible(f.undo);
+                    // 패널이 열린 동안 Ctrl+Z는 검색 칸으로 가므로 되돌리기 칩을 보이지 않는다.
+                    self.flash_undo
+                        .set_visible(f.undo && self.panel.borrow().is_none());
                 }
             }
             _ => {}
         }
         crate::logging::log(&format!("안내 줄 상태: {state}"));
+    }
+}
+
+/// 보이는 상태 (D36): 잠깐 알림 > 오류 > 기록 패널 > 경고 > 정보 > 기본.
+pub fn pick_state(
+    flash: bool,
+    error: bool,
+    panel: bool,
+    warning: bool,
+    info: bool,
+) -> &'static str {
+    if flash {
+        "notice"
+    } else if error {
+        "error"
+    } else if panel {
+        "panel"
+    } else if warning {
+        "warning"
+    } else if info {
+        "info"
+    } else {
+        "default"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_state;
+
+    #[test]
+    fn priority() {
+        // 잠깐 알림은 오류 위에 잠깐 보이고 (L4), 사라지면 오류로 돌아간다.
+        assert_eq!(pick_state(true, true, true, true, true), "notice");
+        assert_eq!(pick_state(false, true, true, true, true), "error");
+        assert_eq!(pick_state(false, false, true, true, true), "panel");
+        assert_eq!(pick_state(false, false, false, true, true), "warning");
+        assert_eq!(pick_state(false, false, false, false, true), "info");
+        assert_eq!(pick_state(false, false, false, false, false), "default");
+        // 오류를 내리면 그 아래 상태.
+        assert_eq!(pick_state(false, false, false, true, false), "warning");
+        assert_eq!(pick_state(true, false, true, false, false), "notice");
     }
 }

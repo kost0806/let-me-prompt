@@ -15,6 +15,12 @@ pub struct EditState {
     pub preedit: RefCell<String>,
     /// 프로그램이 버퍼를 바꾸는 중 (보조 동작이 다시 걸리지 않게).
     pub suppress: Cell<bool>,
+    /// 프로그램이 넣는 중이지만 보조 동작은 그대로 두는 넣기 (이미지 링크). [`Self::commits`]에 세지 않는다.
+    pub programmatic: Cell<bool>,
+    /// 입력기가 확정해(commit) 버퍼에 넣은 횟수. 프로그램이 넣은 것(`suppress`·`programmatic`)은 세지 않는다.
+    /// GtkTextView는 입력기 commit 신호를 받으면 커서 자리에 글자를 넣으므로 그 넣기를 센다.
+    /// 조합 중 닫을 때 입력기가 확정했는지(EXIT-9)를 글 전체 비교가 아니라 이것으로 본다 (그사이 이미지 링크가 들어와도 헷갈리지 않게).
+    pub commits: Cell<u64>,
     /// 설정: 리스트 자동 이어쓰기 (EDIT-7, SET-4).
     pub list_continuation: bool,
     /// 설정: Tab 들여쓰기 단위 (EDIT-6, SET-4).
@@ -26,6 +32,8 @@ impl EditState {
         Rc::new(Self {
             preedit: RefCell::new(String::new()),
             suppress: Cell::new(false),
+            programmatic: Cell::new(false),
+            commits: Cell::new(0),
             list_continuation,
             indent,
         })
@@ -40,6 +48,15 @@ pub fn attach(view: &gtk::TextView, state: &Rc<EditState>) {
         let state = state.clone();
         view.connect_preedit_changed(move |_, s| {
             *state.preedit.borrow_mut() = s.to_owned();
+        });
+    }
+    {
+        let state = state.clone();
+        view.buffer().connect_local("insert-text", false, move |_| {
+            if !state.suppress.get() && !state.programmatic.get() {
+                state.commits.set(state.commits.get().wrapping_add(1));
+            }
+            None
         });
     }
     if state.list_continuation {

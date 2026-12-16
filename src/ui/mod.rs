@@ -48,6 +48,10 @@ use self::icons::Icon;
 
 /// 조합 중 저장 종료할 때 입력기의 확정을 기다리는 최대 시간 (EXIT-9).
 const PREEDIT_COMMIT_WAIT: Duration = Duration::from_millis(150);
+/// 닫을 때 진행 중인 이미지 저장을 기다리는 최대 시간 (D33).
+const IMAGE_SAVE_WAIT: Duration = Duration::from_secs(2);
+/// 저장하고 닫으려는데 이미지 저장이 2초 안에 끝나지 않았을 때 (D33). 창은 닫지 않는다.
+const IMAGE_SAVING_NOTICE: &str = "이미지를 저장하는 중이에요. 잠시 뒤 다시 닫아 주세요.";
 /// 편집 뒤 이만큼 입력이 없으면 복구 초안을 갱신한다 (D30).
 const DRAFT_IDLE: Duration = Duration::from_secs(2);
 /// CFG-4 경고 문장. 이 경고가 뜨는 상황에서는 한글이 네모(□)로 보이므로 읽을 수 있는 영어를 앞에 둔다.
@@ -147,7 +151,7 @@ struct Editor {
     session: Rc<RefCell<Session>>,
     exit: Rc<Cell<i32>>,
     state: Rc<EditState>,
-    /// 닫기 처리 중 (조합 확정 대기 등). 중복 요청을 무시한다.
+    /// 닫기 처리 중 (조합 확정·이미지 저장 대기). 중복 요청을 무시한다 (신호는 기억, 버리고 닫기는 바로).
     busy: Cell<bool>,
     /// 종료가 정해졌다. 이제 창을 정말 닫는다.
     finished: Cell<bool>,
@@ -303,7 +307,7 @@ impl Editor {
         });
         behavior::attach(&view, &state);
         let image_input =
-            image_input::ImageInput::attach(&view, paths::image_dir(&paths::real_env));
+            image_input::ImageInput::attach(&view, paths::image_dir(&paths::real_env), &state);
 
         let ed = Rc::new(Editor {
             app: app.clone(),
@@ -612,15 +616,17 @@ impl Editor {
         // 편집 영역에서 조합 중이었으면 먼저 확정한다 (패널에 가려진 채 조합이 남지 않게).
         if self.state.composing() {
             let pending = self.state.preedit.borrow().clone();
-            let before = self.text();
+            let commits = self.state.commits.get();
             self.view.reset_im_context();
-            self.insert_if_not_committed(&before, &pending);
+            self.insert_if_not_committed(commits, &pending);
         }
         let (store, enabled) = {
             let s = self.session.borrow();
             (s.history().cloned(), s.history_enabled())
         };
         self.panel_open.set(true);
+        // 패널이 열린 동안 끝난 이미지 작업은 패널이 닫힐 때 넣는다 (D33: 숨은 문서에 몰래 넣지 않음).
+        self.image_input.set_hold(true);
         let panel = self.panel();
         panel.open(store, enabled, self.view.is_editable());
         self.stack.set_visible_child_name("history");
@@ -652,11 +658,17 @@ impl Editor {
         self.hint.set_panel(None, &sc);
         self.view.grab_focus();
         crate::logging::log("기록 패널 닫기");
+        self.image_input.set_hold(false);
     }
 
     /// HIST-4: 기록 내용을 커서 위치에 넣거나 문서 전체를 바꾼다. 실행 취소 한 번으로 되돌아가게
     /// 사용자 동작 하나로 묶는다. 넣고 나면 패널을 닫고 편집으로 돌아간다.
     fn reuse(self: &Rc<Self>, how: Reuse, text: &str) {
+        if self.view.is_editable() {
+            // D33: 기록 넣기·바꾸기로 문서가 바뀌면 진행 중·쌓아 둔 이미지 작업은 링크를 넣지 않는다.
+            // 패널을 닫을 때 쌓아 둔 것을 넣으므로 그 전에 세대를 올린다.
+            self.image_input.bump_generation();
+        }
         self.close_history();
         if !self.view.is_editable() {
             return;
@@ -748,6 +760,7 @@ impl Editor {
         n.pos = p;
         n.last_set = text.clone();
         drop(nav);
+        self.image_input.bump_generation(); // D33
         self.replace_text(Reuse::ReplaceAll, &text);
         let b = self.view.buffer();
         b.place_cursor(&b.end_iter());
@@ -799,6 +812,12 @@ impl Editor {
         }
         // D30: 주인 없이 남은 복구 초안을 기록으로 옮긴다 (초안 폴더 하나 읽기, 보통 비어 있음).
         let store = self.session.borrow().history().cloned();
+        // D33: 이미지 정리가 복구 초안(남은 것 전부)과 이제 복구할 기록이 참조하는 이미지를 지우지 않게,
+        // 옮기기 전에 초안을 읽어 둔다. 정리는 복구 뒤에 시작한다 (아래 start_image_cleanup).
+        let drafts = store
+            .as_ref()
+            .map(|s| crate::draft::read_all(s.dir()))
+            .unwrap_or_default();
         if let Some(store) = store {
             let n = crate::draft::recover(&store);
             if n > 0 {
@@ -811,7 +830,7 @@ impl Editor {
                 *self.recovered_notice.borrow_mut() = Some(msg);
             }
         }
-        self.start_image_cleanup();
+        self.start_image_cleanup(drafts);
         if checks::should_check_center(&WidgetExt::display(&self.window)) {
             let st = checks::center_new_windows();
             crate::logging::log(&format!("center-new-windows: {st:?}"));
@@ -890,8 +909,8 @@ impl Editor {
     }
 
     /// IMG-7: 첫 프레임 뒤, 작업 스레드에서 보관 기간이 지난 이미지를 지운다.
-    /// 고정한 기록과 지금 문서가 참조하는 이미지는 남긴다.
-    fn start_image_cleanup(&self) {
+    /// 고정한 기록과 지금 문서, 복구 초안·방금 복구한 기록(`drafts`, D33)이 참조하는 이미지는 남긴다.
+    fn start_image_cleanup(&self, drafts: Vec<(Option<std::path::PathBuf>, String)>) {
         let Some(dir) = paths::image_dir(&paths::real_env) else {
             return;
         };
@@ -909,6 +928,15 @@ impl Editor {
         let home = std::env::var_os("HOME")
             .map(std::path::PathBuf::from)
             .filter(|p| p.is_absolute());
+        let extra: Vec<crate::images::ProtectedText> = drafts
+            .into_iter()
+            .map(|(file, text)| crate::images::ProtectedText {
+                text,
+                base: file
+                    .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                    .filter(|d| !d.as_os_str().is_empty()),
+            })
+            .collect();
         let spawned = std::thread::Builder::new()
             .name("lmp-image-cleanup".into())
             .spawn(move || {
@@ -920,6 +948,7 @@ impl Editor {
                     &text,
                     doc_dir.as_deref(),
                     home.as_deref(),
+                    &extra,
                 );
                 crate::logging::log(&format!(
                     "이미지 정리 (보관 {keep}일): {r:?} ({:.1}ms)",
@@ -1028,65 +1057,127 @@ impl Editor {
         });
     }
 
-    /// 닫기 요청. 조합 중이면 먼저 확정한다 (EXIT-9).
+    /// 닫기 요청. 조합 중이면 먼저 확정하고 (EXIT-9), 진행 중인 이미지 저장을 최대 2초 기다린다 (D33).
+    ///
+    /// - 조합 확정: 저장 닫기는 최대 150ms 기다린다. 신호는 기다리지 않는다.
+    /// - 이미지 저장: 저장 닫기·신호 모두 최대 2초. 넘으면 저장 닫기(`Ctrl+Enter`·창 닫기)는 닫지 않고 머물며 알리고,
+    ///   신호 종료는 그대로 진행하고 빠진 링크를 로그에 남긴다. 버리고 닫기는 기다리지 않는다 (기다리는 중에도 바로).
+    /// - 기록 패널이 열린 채 닫으면 패널 때문에 쌓아 둔 이미지 링크를 넣고 저장한다.
     fn request_close(self: &Rc<Self>, req: CloseRequest) {
         if self.finished.get() {
             return;
         }
         if self.busy.get() {
-            // 조합 확정을 기다리는 중 (최대 150ms). 신호는 버리지 않는다 (INT-3 ②, EXIT-6):
-            // 기다림을 끝내고 신호 종료로 처리하게 표시한다. 다른 요청은 이미 닫는 중이라 무시한다.
-            if req == CloseRequest::Signal {
-                crate::logging::log("조합 확정 대기 중 신호: 대기를 끝내고 신호 종료로");
-                self.signal_pending.set(true);
+            // 기다리는 중. 신호는 버리지 않는다 (INT-3 ②, EXIT-6): 조합 확정 대기를 끝내고 신호 종료로 처리하게 표시한다.
+            // 버리고 닫기는 기다릴 것이 없어 바로 처리한다. 다른 요청은 이미 닫는 중이라 무시한다.
+            match req {
+                CloseRequest::Signal => {
+                    crate::logging::log(
+                        "조합 확정 대기 중 신호 (이미지 저장 대기 포함): 조합 대기를 끝내고 신호 종료로",
+                    );
+                    self.signal_pending.set(true);
+                }
+                CloseRequest::Discard => {
+                    crate::logging::log("닫기 대기 중 버리고 닫기");
+                    self.busy.set(false);
+                    self.finish(req);
+                }
+                _ => {}
             }
             return;
         }
-        if req == CloseRequest::Discard || !self.state.composing() || !self.view.is_editable() {
+        if req == CloseRequest::Discard {
             self.finish(req);
             return;
         }
         // 조합 중인 글자를 입력기에 확정시키고(reset), 확정이 버퍼에 들어올 때까지 잠깐 기다린다.
         // 입력기가 확정하지 않고 지워 버리면 추적해 둔 조합 문자열을 직접 넣는다.
-        let pending = self.state.preedit.borrow().clone();
-        let before = self.text();
-        crate::logging::log(&format!("조합 중 닫기: {pending:?} 확정 시도"));
-        self.view.reset_im_context();
-        if req == CloseRequest::Signal || req == CloseRequest::Panic {
-            // 신호 처리는 기다리지 않는다.
-            self.insert_if_not_committed(&before, &pending);
+        let mut preedit: Option<(u64, String)> = None;
+        if self.state.composing() && self.view.is_editable() {
+            let pending = self.state.preedit.borrow().clone();
+            let commits = self.state.commits.get();
+            crate::logging::log(&format!("조합 중 닫기: {pending:?} 확정 시도"));
+            self.view.reset_im_context();
+            if req == CloseRequest::Signal || req == CloseRequest::Panic {
+                // 신호 처리는 조합 확정을 기다리지 않는다.
+                self.insert_if_not_committed(commits, &pending);
+            } else {
+                preedit = Some((commits, pending));
+            }
+        }
+        if req == CloseRequest::Panic || (preedit.is_none() && self.image_input.pending() == 0) {
+            self.image_input.flush();
             self.finish(req);
             return;
         }
+        if self.image_input.pending() > 0 {
+            crate::logging::log(&format!(
+                "닫기 {req:?}: 이미지 {}개 저장을 기다림",
+                self.image_input.pending()
+            ));
+        }
         self.busy.set(true);
         let start = Instant::now();
+        let preedit = RefCell::new(preedit);
         let w = Rc::downgrade(self);
         glib::timeout_add_local(Duration::from_millis(10), move || {
             let Some(ed) = w.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            let committed = ed.text() != before;
-            let signal = ed.signal_pending.get();
-            if (committed && !ed.state.composing())
-                || signal
-                || start.elapsed() >= PREEDIT_COMMIT_WAIT
-            {
-                ed.insert_if_not_committed(&before, &pending);
-                ed.busy.set(false);
-                ed.finish(if signal { CloseRequest::Signal } else { req });
-                return glib::ControlFlow::Break;
+            if ed.finished.get() || !ed.busy.get() {
+                return glib::ControlFlow::Break; // 그사이 버리고 닫음
             }
-            glib::ControlFlow::Continue
+            let signal = ed.signal_pending.get();
+            let req = if signal { CloseRequest::Signal } else { req };
+            {
+                let mut p = preedit.borrow_mut();
+                if let Some((commits, pending)) = p.as_ref() {
+                    // 확정 판정은 입력기가 확정해 넣었는가로 본다 (글 비교가 아니라: 그사이 이미지 링크가 들어올 수 있음).
+                    let committed = ed.state.commits.get() != *commits;
+                    if (committed && !ed.state.composing())
+                        || signal
+                        || start.elapsed() >= PREEDIT_COMMIT_WAIT
+                    {
+                        ed.insert_if_not_committed(*commits, pending);
+                        *p = None;
+                    } else {
+                        return glib::ControlFlow::Continue;
+                    }
+                }
+            }
+            let waiting = ed.image_input.pending();
+            if waiting > 0 && start.elapsed() < IMAGE_SAVE_WAIT {
+                return glib::ControlFlow::Continue;
+            }
+            ed.busy.set(false);
+            if waiting > 0 {
+                if req == CloseRequest::Signal {
+                    crate::logging::log(&format!(
+                        "신호 종료: 이미지 {waiting}개 저장이 {}초 안에 끝나지 않아 그 링크 없이 저장",
+                        IMAGE_SAVE_WAIT.as_secs()
+                    ));
+                } else {
+                    crate::logging::log(&format!(
+                        "닫기 {req:?}: 이미지 {waiting}개 저장이 끝나지 않아 닫지 않음"
+                    ));
+                    ed.flash_warning(IMAGE_SAVING_NOTICE);
+                    return glib::ControlFlow::Break;
+                }
+            }
+            ed.image_input.flush();
+            ed.finish(req);
+            glib::ControlFlow::Break
         });
     }
 
-    fn insert_if_not_committed(&self, before: &str, pending: &str) {
+    /// 조합 중 닫을 때: 입력기가 `commits` 뒤로 확정해 넣지 않았으면 조합 문자열을 직접 넣는다.
+    fn insert_if_not_committed(&self, commits: u64, pending: &str) {
         if is_unicode_entry_preedit(pending) {
             // D32: GTK 기본 입력기의 유니코드 입력(Ctrl+Shift+U) 중 문자열 `u1234`는 글자가 아니라 입력 과정이다.
             crate::logging::log(&format!("유니코드 입력 중 문자열 {pending:?}은 넣지 않음"));
             return;
         }
-        if !pending.is_empty() && self.text() == before {
+        if !pending.is_empty() && self.state.commits.get() == commits {
             crate::logging::log("입력기가 확정하지 않아 조합 문자열을 직접 넣음");
             let b = self.view.buffer();
             b.insert_at_cursor(pending);
@@ -1102,6 +1193,8 @@ impl Editor {
         crate::logging::log(&format!("닫기 {req:?} → {outcome:?}"));
         match outcome {
             CloseOutcome::Exit(code) => {
+                // D36: 저장 실패 오류는 다시 시도·닫기 저장이 성공하면 내린다.
+                self.hint.clear_error();
                 self.remember_size();
                 self.exit.set(code);
                 self.finished.set(true);

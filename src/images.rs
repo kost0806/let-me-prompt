@@ -47,22 +47,55 @@ impl Format {
     }
 }
 
-/// 파일 머리를 읽어 형식을 판별한다. 읽지 못하거나 모르는 형식이면 `None`.
-pub fn sniff_file(path: &Path) -> Option<Format> {
-    let mut f = File::open(path).ok()?;
-    if !f.metadata().ok()?.is_file() {
-        return None;
+/// 이미지 후보 파일을 연다. 일반 파일(심볼릭 링크면 그 대상)만 받는다.
+///
+/// 클립보드 파일 목록·끌어다 놓기는 아무 경로나 줄 수 있다. FIFO·장치를 그냥 열면 `open`이나 `read`가
+/// 영원히 막히므로(작업 스레드·메인 스레드가 멈춤) 먼저 `symlink_metadata`로 보고, `O_NONBLOCK`으로 열어
+/// 연 핸들의 `fstat`이 일반 파일이고 미리 본 파일과 같은지(장치·inode) 확인한다. 판별과 복사는 이 핸들
+/// 하나로 한다 (경로를 다시 열지 않음 → 그사이 경로가 바뀌어도 판별한 그 파일을 복사).
+/// 일반 파일이 아니면 `InvalidData`.
+fn open_regular(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::MetadataExt;
+    let not_file = || io::Error::new(io::ErrorKind::InvalidData, "일반 파일이 아님");
+    let lm = fs::symlink_metadata(path)?;
+    let m = if lm.file_type().is_symlink() {
+        fs::metadata(path)?
+    } else {
+        lm
+    };
+    if !m.is_file() {
+        return Err(not_file());
     }
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOCTTY)
+        .open(path)?;
+    let fm = f.metadata()?;
+    if !fm.is_file() || fm.dev() != m.dev() || fm.ino() != m.ino() {
+        return Err(not_file());
+    }
+    Ok(f)
+}
+
+/// 연 파일의 머리를 읽어 형식을 판별한다.
+fn sniff_open(f: &mut File) -> io::Result<Option<Format>> {
     let mut head = [0u8; 16];
     let mut n = 0;
     while n < head.len() {
         match f.read(&mut head[n..]) {
             Ok(0) => break,
             Ok(k) => n += k,
-            Err(_) => return None,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
         }
     }
-    Format::sniff(&head[..n])
+    Ok(Format::sniff(&head[..n]))
+}
+
+/// 파일 머리를 읽어 형식을 판별한다. 읽지 못하거나, 일반 파일이 아니거나(FIFO 등), 모르는 형식이면 `None`.
+pub fn sniff_file(path: &Path) -> Option<Format> {
+    let mut f = open_regular(path).ok()?;
+    sniff_open(&mut f).ok()?
 }
 
 /// 지역 시각 (파일 이름용).
@@ -125,7 +158,10 @@ pub fn is_our_file_name(name: &str) -> bool {
     let hex = b[16..20]
         .iter()
         .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c));
-    let ext = &name[20..];
+    // 바이트 20 앞까지는 위에서 ASCII인지 본다. 비ASCII 이름에서 글자 중간을 자르지 않게 `get`으로.
+    let Some(ext) = name.get(20..) else {
+        return false;
+    };
     digits(0..8)
         && b[8] == b'-'
         && digits(9..15)
@@ -431,9 +467,11 @@ pub fn save_png(dir: &Path, png: &[u8]) -> io::Result<PathBuf> {
 /// IMG-3: 이미지 파일을 이미지 폴더로 **복사**한다 (원본을 옮기거나 지워도 링크가 깨지지 않게).
 /// 형식은 내용으로 판별하고 확장자는 형식에 맞춘다. 이미지가 아니면 `InvalidData`.
 pub fn copy_in(dir: &Path, src: &Path) -> io::Result<(PathBuf, Format, u64)> {
-    let fmt = sniff_file(src)
+    use std::io::{Seek, SeekFrom};
+    let mut input = open_regular(src)?;
+    let fmt = sniff_open(&mut input)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "이미지 파일이 아님"))?;
-    let mut input = File::open(src)?;
+    input.seek(SeekFrom::Start(0))?;
     let mut n = 0;
     let path = create_new(dir, fmt.ext(), |f| {
         n = io::copy(&mut input, f)?;
@@ -538,7 +576,15 @@ pub fn cleanup(
     Ok(rep)
 }
 
-/// IMG-7 정리 전체 (작업 스레드에서 부른다): 보호 목록 = 고정한 기록이 참조하는 이미지 + 지금 문서가 참조하는 이미지.
+/// 보호할 글 하나: 원문과 상대 경로의 기준 폴더 (복구 초안·방금 복구한 기록, D33).
+#[derive(Debug, Clone)]
+pub struct ProtectedText {
+    pub text: String,
+    pub base: Option<PathBuf>,
+}
+
+/// IMG-7 정리 전체 (작업 스레드에서 부른다): 보호 목록 = 고정한 기록이 참조하는 이미지 + 지금 문서가 참조하는 이미지
+/// + `extra`(복구 초안 전부와 이번 실행에서 복구한 기록, D33)가 참조하는 이미지.
 pub fn cleanup_with_protection(
     dir: &Path,
     keep_days: u32,
@@ -546,10 +592,14 @@ pub fn cleanup_with_protection(
     current_text: &str,
     doc_dir: Option<&Path>,
     home: Option<&Path>,
+    extra: &[ProtectedText],
 ) -> io::Result<CleanupReport> {
     let mut paths = referenced_files(current_text, doc_dir, home);
     if let Some(h) = history {
         paths.extend(pinned_history_images(h, home));
+    }
+    for t in extra {
+        paths.extend(referenced_files(&t.text, t.base.as_deref(), home));
     }
     let protected = names_in_dir(dir, &paths);
     cleanup(dir, keep_days, &protected, SystemTime::now())
@@ -927,6 +977,106 @@ mod tests {
                 PathBuf::from("/w/rel.png")
             ]
         );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn non_ascii_name_does_not_panic() {
+        // 바이트 20이 한글 글자 중간 (L5): 자르기 전에 판정해 패닉 없이 거짓.
+        assert!(!is_our_file_name("20261216-120000-ab가.png"));
+        assert!(!is_our_file_name("20261216-120000-abc가.png"));
+        assert!(!is_our_file_name("20261216-120000-abcd가"));
+        assert!(!is_our_file_name("가나다라마바사아자차카.png"));
+        assert!(is_our_file_name("20261216-120000-abcd.png"));
+    }
+
+    #[test]
+    fn fifo_and_symlink_inputs() {
+        use std::os::unix::fs::symlink;
+        let root = tmpdir("fifo");
+        let dir = root.join("images");
+        fs::create_dir_all(&root).unwrap();
+        // FIFO: 막히지 않고 바로 거절 (L11). 쓰는 쪽이 없는 FIFO를 그냥 열면 영원히 기다린다.
+        let fifo = root.join("pipe.png");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: 경로 문자열은 NUL로 끝난다.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let t = std::time::Instant::now();
+        assert_eq!(sniff_file(&fifo), None);
+        assert_eq!(
+            copy_in(&dir, &fifo).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        // FIFO를 가리키는 심볼릭 링크도.
+        let to_fifo = root.join("to-fifo.png");
+        symlink(&fifo, &to_fifo).unwrap();
+        assert_eq!(sniff_file(&to_fifo), None);
+        assert_eq!(
+            copy_in(&dir, &to_fifo).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(t.elapsed() < Duration::from_secs(2));
+        // 폴더·장치도 거절.
+        assert_eq!(sniff_file(&root), None);
+        assert_eq!(sniff_file(Path::new("/dev/null")), None);
+        // 일반 이미지 파일을 가리키는 심볼릭 링크는 그 파일 (전과 같음), 내용은 대상 파일의 것.
+        let real = root.join("real.png");
+        fs::write(&real, b"\x89PNG\r\n\x1a\nbody").unwrap();
+        let link = root.join("link.png");
+        symlink(&real, &link).unwrap();
+        assert_eq!(sniff_file(&link), Some(Format::Png));
+        let (p, fmt, n) = copy_in(&dir, &link).unwrap();
+        assert_eq!((fmt, n), (Format::Png, 12));
+        assert_eq!(fs::read(&p).unwrap(), b"\x89PNG\r\n\x1a\nbody");
+        assert!(!fs::symlink_metadata(&p).unwrap().file_type().is_symlink());
+        // 끊어진 링크는 NotFound (붙여넣기에서 "이미지가 아님"으로 셈).
+        let dangling = root.join("dangling.png");
+        symlink(root.join("없음.png"), &dangling).unwrap();
+        assert_eq!(sniff_file(&dangling), None);
+        assert_eq!(
+            copy_in(&dir, &dangling).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn extra_protected_texts() {
+        // 복구 초안·방금 복구한 기록이 참조하는 이미지는 지우지 않는다 (D33, L1).
+        let root = tmpdir("extra");
+        let dir = root.join("images");
+        ensure_dir(&dir).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(10 * 86_400);
+        for n in [
+            "20261101-000000-0001.png",
+            "20261101-000000-0002.png",
+            "20261101-000000-0003.png",
+        ] {
+            let p = dir.join(n);
+            fs::write(&p, b"x").unwrap();
+            File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        let extra = vec![
+            ProtectedText {
+                text: format!("초안 ![a]({}/20261101-000000-0001.png)", dir.display()),
+                base: None,
+            },
+            // 상대 경로는 초안의 원본 파일 폴더 기준.
+            ProtectedText {
+                text: "![b](images/20261101-000000-0002.png)".into(),
+                base: Some(root.clone()),
+            },
+        ];
+        let r = cleanup_with_protection(&dir, 7, None, "", None, None, &extra).unwrap();
+        assert_eq!((r.removed, r.kept_protected), (1, 2));
+        assert!(dir.join("20261101-000000-0001.png").exists());
+        assert!(dir.join("20261101-000000-0002.png").exists());
+        assert!(!dir.join("20261101-000000-0003.png").exists());
         fs::remove_dir_all(&root).unwrap();
     }
 }
