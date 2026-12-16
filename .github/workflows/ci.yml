@@ -48,7 +48,7 @@ jobs:
             xvfb xdotool x11-utils imagemagick fonts-noto-cjk python3-pil xclip zsh fish
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked --release
+      - run: cargo build --locked --release --bins --examples   # 통합 테스트가 examples(clip_offer·drag_source)를 씀
       - name: 최소 GTK 버전 확인 (INS-5)
         run: tests/gtk_min_version.py target/release/lmp
       - name: 설치·대체 에디터 (INS-1~6)
