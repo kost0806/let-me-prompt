@@ -535,8 +535,14 @@ fn run_install(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
         ));
     }
 
-    // INS-2: GNOME center-new-windows.
-    if !o.no_gnome && is_gnome(env) {
+    // INS-2: GNOME center-new-windows. D29: 화면이 없으면(SSH 등) 세션 D-Bus가 없을 수 있어
+    // gsettings를 묻지도 실행하지도 않고 한 줄만 알린다.
+    if !o.no_gnome && !crate::fallback::has_display(env) {
+        ui.say("");
+        ui.say(&format!(
+            "화면이 없어(WAYLAND_DISPLAY·DISPLAY 없음) GNOME 창 배치 확인을 건너뜁니다. GNOME이면 그래픽 세션에서: {CENTER_ON}"
+        ));
+    } else if !o.no_gnome && is_gnome(env) {
         ui.say("");
         ui.say("GNOME 창 배치 (org.gnome.mutter center-new-windows)");
         match gsettings(&["get", "org.gnome.mutter", "center-new-windows"]) {

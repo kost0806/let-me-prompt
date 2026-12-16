@@ -3,7 +3,7 @@
 요구사항은 [`REQUIREMENTS.md`](REQUIREMENTS.md)(v0.7)가 기준이다. 이 문서는 구현 방법과 설계 결정을 적는다.
 다음 단계 개발자는 이 문서와 요구사항만 보고 이어서 작업할 수 있어야 한다.
 
-## 현재 상태 (4a단계까지)
+## 현재 상태 (4a단계까지 + 수정 단계 F1)
 
 M1 MVP 중 1a(창·종료·저장·기록)와 1b(라이브 프리뷰, 이미지 제외), 2단계(설정 파일·설정 창·안내 줄 상태·X11 배치),
 3단계(표 격자·원문 칸 맞춤, 1b 남은 결함, 설정 창 하나만), 4a단계(기록 패널)가 들어 있다.
@@ -13,6 +13,8 @@ M1 MVP 중 1a(창·종료·저장·기록)와 1b(라이브 프리뷰, 이미지 
 - 종료: `Ctrl+Enter`·창 닫기·✕ = 저장 후 종료, `Shift+Esc` = 버리고 종료, `Esc` = 아무 동작 없음, 신호 저장 종료, 저장 실패 시 오류 안내 + [다시 시도]
 - 기본 편집: GtkTextView 기본 기능 + 리스트 이어쓰기(EDIT-7) + Tab 들여쓰기(EDIT-6)
 - 기록 남기기(HIST-1)와 기록 저장소(목록·읽기·고정·정리 API까지)
+- 수정 단계 F1 (저장·프로세스 견고성): 쓰는 도중 실패 대비(D31, 2절), 복구 초안(D30, 6a절), 견고성 세부(D32: 기록 정리·이름 겹침·폴더 fsync,
+  지워진 원본 다시 만들기, 닫힌 fd, `--theme` 값, 유니코드 입력 문자열), 파이프 모드 다시 시도·확정 대기 중 신호·설정 창 소켓(리뷰 1), 화면 없는 설치(D29)
 - 라이브 프리뷰 (1b): MD-1~7, MD-9, MD-10, MD-R1~R6, git 메시지 주석 줄(INT-11 표시 부분). 아래 "라이브 프리뷰" 절.
 - 설정 (2단계): `config.toml`(CFG-1/2), 설정 창 `lmp --settings`(SET-1~8), 한글 글꼴 없음 경고(CFG-4), `center-new-windows` 안내(WIN-11),
   X11 배치(WIN-1 X11, WIN-2), 마지막 크기 기억(WIN-9). 아래 10~13절.
@@ -57,6 +59,7 @@ lmp --settings                        # 설정 창 (SET-1)
 
 - 디버그 로그: `LMP_LOG=/tmp/lmp.log lmp 파일.md`. 로그는 그 파일에만 쓴다. 첫 프레임까지 걸린 시간도 여기 찍힌다.
 - 알 수 없는 옵션은 무시한다. 값을 받는 옵션은 `--theme`뿐이다 (모르는 `--foo bar`의 `bar`는 파일로 본다. `--foo=bar`는 무시).
+  `--theme` 뒤가 올바른 값(light·dark·system)이 아니면 다음 인자를 먹지 않는다 (D32: `lmp --theme /tmp/p.md`는 그 파일을 편집. `cli::mode`도 같게).
   `--` 뒤는 모두 위치 인자다. `+12` 같은 vi식 줄 번호는 무시한다.
 - 디버그 스위치(테스트·문서용): `LMP_CHECK_CENTER=1`(GNOME Wayland가 아니어도 center-new-windows 확인),
   `LMP_SETTINGS_PAGE=edit|storage`(설정 창 첫 페이지).
@@ -73,12 +76,13 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (147개, 성능 참고 1개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (168개, 성능 참고 1개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (84개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개 포함)
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (92개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·F1 8개 포함)
+KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
 
@@ -97,6 +101,13 @@ cargo test --release -- --ignored --nocapture bench   # 분석 모듈만 (순수
   기본 렌더러는 `GSK_RENDERER=cairo`(빠름)이고, 환경 변수로 바꿀 수 있다 (`GSK_RENDERER=ngl tests/integration.sh`).
 - 저장 실패 테스트는 root로 돌리면 `setpriv`로 `nobody` 권한으로 실행해 쓰기 권한 없음을 만든다 (root는 0444 파일도 쓸 수 있으므로).
 - 각 테스트는 `/tmp/lmp-it.*` 아래 별도 `HOME`·`XDG_DATA_HOME`을 쓰고 끝나면 지운다.
+- **F1 테스트** (D30~D32): `draft_*`는 2초 무입력 뒤 `drafts/`에 초안이 생기는지(그래서 `sleep 2.8~3`), `kill -KILL` 뒤 다음 실행이
+  기록(`closed_by` `crashed`)으로 옮기고 안내 줄이 경고 상태인지, 두 창이 서로의 초안을 가져가지 않는지 본다.
+  `write_fail_rollback`은 `ulimit -f 64` + `trap "" XFSZ` 래퍼로 실행해 64KB를 넘는 쓰기를 EFBIG로 만들고(70KB 문서는 Alt+↑로 넣음),
+  덮는 도중 실패 → 원본 바이트로 되돌림을 확인한다 (root 불필요). `diskfull_untouched`는 root일 때만 16KB tmpfs를 마운트해
+  공간 확보(fallocate) 실패 → 원본을 건드리지 않음을 본다 (root가 아니면 건너뛰고 통과로 셈, 끝나면 umount).
+  `std_fds_closed`는 `0<&- 1>&- 2>&-`로 띄우고 `/proc/<pid>/fd/0~2`가 `/dev/null`(또는 로그)인지 본다.
+  `preedit_signal_during_wait`는 쓰기 권한 없는 파일에서 조합 중 `Ctrl+Enter` 직후 SIGTERM → 종료 코드 2.
 - IME(ibus-hangul)는 이 테스트로 검증되지 않는다. 조합 상태는 GTK 기본 입력기의 유니코드 입력(`Ctrl+Shift+U`)으로만 흉내 낸다 (아래 "조합 중 닫기").
 - **통합 테스트 좌표** (라이브 프리뷰 클릭 테스트): 창 기준(`xdotool mousemove --window`)으로 본문 글자는 x=26부터,
   14px 줄의 세로 가운데는 y ≈ 77 + 23.5 × 줄 번호 (Xvfb, 창 관리자 없음, Noto Sans CJK KR). 글꼴·여백·줄 높이를 바꾸면 다시 잴 것.
@@ -121,9 +132,10 @@ src/
   lib.rs         run(): 표준 입출력 차단 → 인자 해석 → 설정 읽기 → ui::run 또는 ui::settings::run. 종료 코드 상수
   -- 순수 로직 (GTK 없음, 단위 테스트) --
   args.rs        명령줄 해석 (INT-1, INT-9)
-  document.rs    파일 읽기·디코딩·인코딩·제자리 저장 (INT-4~7)
+  document.rs    파일 읽기·디코딩·인코딩·제자리 저장, 공간 확보·되돌리기 (INT-4~7, D31)
   session.rs     닫기 규칙과 종료 코드 결정, 저장 → 기록 순서 (INT-3, EXIT-*, HIST-1)
-  history.rs     기록 저장소 (HIST-1/2/6/7, D20)
+  history.rs     기록 저장소 (HIST-1/2/6/7, D20, D32)
+  draft.rs       비정상 종료 대비 복구 초안: 쓰기·주인 확인(/proc)·다음 실행에서 기록으로 옮기기 (D30)
   history_index.rs 기록 패널 순수 로직: 제목·정렬·검색·시각 문구·메타 줄 (HIST-3)
   paths.rs       XDG 경로 (기록·설정·이미지·상태)
   config.rs      config.toml 읽기(기본값·경고)와 주석 보존 쓰기 (CFG-1/2)
@@ -135,7 +147,7 @@ src/
   single.rs      설정 창 하나만: 잠금 파일 + unix 소켓 (SET-1)
   editing.rs     리스트 이어쓰기·내어쓰기 규칙 (EDIT-6/7)
   theme.rs       색 토큰(§4.7), 글꼴(설정값), GTK CSS 생성 (편집 창 + 설정 창)
-  stdio.rs       fd 1·2를 /dev/null(또는 로그)로 (INT-8)
+  stdio.rs       닫힌 fd 0·1·2 채우기(D32), fd 1·2를 /dev/null(또는 로그)로 (INT-8)
   logging.rs     LMP_LOG 로그
   timeutil.rs    UTC 시각 형식 (외부 크레이트 없이)
   -- GTK 계층 (얇게) --
@@ -189,12 +201,30 @@ data/lmp.desktop, data/lmp.svg   WIN-8
 텍스트가 아닌 표시물(체크박스·글머리표·배경·구분선)은 `snapshot_layer`에 그린다. 표 격자·썸네일을 붙이는 방법은
 아래 9절 "블록 대체". child anchor(U+FFFC)는 쓰지 않는다.
 
-### 2. 저장 방식 (INT-4)
+### 2. 저장 방식 (INT-4, D31, D32)
 
-`document::write_in_place`: `open(O_WRONLY|O_CREAT)`(자르지 않음) → 앞에서부터 `write_all` → `set_len` → `fsync`.
+`document::write_in_place`: `open(O_WRONLY)`(자르지 않음, 심볼릭 링크는 따라감) → **공간 확보** → 앞에서부터 `pwrite` → `set_len` → `fsync`.
 새 파일을 만들어 `rename`하지 않으므로 inode·권한·소유자·하드 링크·심볼릭 링크가 유지된다.
-권한 오류는 `open`에서 나므로 원본을 건드리기 전에 실패한다. 쓰다가 디스크가 차면 원본이 일부 덮인 채 남을 수 있는데,
-그때도 내용은 기록(EXIT-10)에 남는다.
+권한 오류는 `open`에서 나므로 원본을 건드리기 전에 실패한다.
+
+- **공간 확보 (D31)**: `fallocate(fd, FALLOC_FL_KEEP_SIZE, 0, 새 길이)`. 크기(= 원본 내용)는 그대로 두고 블록만 잡는다.
+  실패하면(ENOSPC·EDQUOT 등) 원본을 건드리지 않고 저장 실패(`FileState::Untouched`). `posix_fallocate`가 아니라 `fallocate(2)`를
+  바로 부르는 이유: glibc의 `posix_fallocate`는 파일 시스템이 지원하지 않으면 블록마다 바이트를 써서 흉내 내는데, 그러면 원본을 건드린다.
+  `EOPNOTSUPP`·`ENOSYS`·`EINVAL`·`ESPIPE`·`ENODEV`(지원하지 않는 파일 시스템·파일 종류)는 확보 없이 진행한다 (로그 "공간 확보를 지원하지 않음").
+- **덮는 도중 실패 (D31)**: write·set_len·fsync 중 하나가 실패하면 **시작할 때 읽은 원본 바이트**(`Document::original`)를 같은 fd에
+  다시 쓰고 길이·fsync까지 한다 (`RolledBack`). 되돌리기에도 실패하면 `Damaged`. 실패 경로는 `Overwrite` trait의 가짜 구현으로 단위 테스트한다.
+  - `Session::original_damaged`: `Damaged`면 참, 저장 성공·되돌리기 성공이면 거짓, `Untouched`면 그 전 값 그대로.
+  - 손상 상태에서: 안내 줄 오류 문장에 "원본 파일이 손상됐을 수 있어요."가 들어가고, 경고(`session::DAMAGED_WARNING`)도 걸어 둔다
+    (오류가 우선이라 보이는 것은 오류 문장). 기록 항목 메타에 `"original_damaged":true`.
+  - 손상 상태에서 `Shift+Esc`: 원본 바이트로 한 번 더 되돌려 보고(`Document::restore_original`), 되면 0, 안 되면 **종료 코드 2**
+    (`exit_code::ORIGINAL_DAMAGED`). 손상 상태의 저장은 "내용이 처음과 같으면 쓰지 않음"을 건너뛰고 늘 쓴다.
+  - 원본 바이트는 시작 때 읽은 것이다. 편집 중 다른 프로그램이 파일을 바꿨다면 되돌리기는 시작 때 내용으로 돌아간다 (어차피 저장으로 덮을 참이었음).
+  - 한계: 복사 시 쓰기(btrfs 등) 파일 시스템에서는 확보한 블록이 덮어쓰기 공간을 보장하지 않는다 (이때는 되돌리기 경로에 기댄다).
+- **파일이 없을 때 (D32)**: 시작 때 없던 새 파일(INT-7)이거나 편집 중 지워졌으면 `O_CREAT|O_EXCL|O_NOFOLLOW`(`create_new`)로 만든다.
+  편집 중 지워진 파일을 다시 만들 때는 0600, 새 파일은 0666(umask 적용). 그 자리에 끊긴 심볼릭 링크가 있으면 만들지 않고 실패한다.
+  그사이 누가 만들었으면(EEXIST) 그 파일을 연다. 새로 만든 파일에 쓰다 실패하면 지운다 (= 되돌리기).
+- 확인: 통합 테스트 `write_fail_rollback`(파일 크기 한도로 덮는 도중 실패 → 원본 그대로), `diskfull_untouched`(root, 작은 tmpfs:
+  리뷰 2 `diskfull_discard.sh` 재현. 고치기 전에는 원본 앞부분이 `NEWTEXT123`으로 덮인 채 `Shift+Esc`가 0으로 끝났다).
 
 ### 3. 종료 코드 (INT-3)
 
@@ -203,6 +233,7 @@ data/lmp.desktop, data/lmp.svg   WIN-8
 | 0 | 저장 종료, 버리고 종료, 신호 받고 저장 성공 |
 | 1 | 시작할 때 파일을 읽지 못한 상태에서 닫음 (신호 포함) — 파일 그대로, 기록 없음 |
 | 2 | 신호로 종료하는데 저장 실패 — 내용은 기록에 남김 |
+| 2 | 덮다가 실패하고 되돌리기도 실패한 뒤 버리고 닫음 (D31) — 원본이 손상됐을 수 있음, 내용은 기록에 |
 
 사용자가 닫다가 저장에 실패하면 종료하지 않는다 (EXIT-10): 내용을 바로 기록에 남기고, 안내 줄을 빨간 오류 상태
 ("저장하지 못했어요 (쓰기 권한 없음). 내용은 기록에 남겨 두었어요." + [다시 시도])로 바꾼다. [다시 시도]와 `Ctrl+Enter`·✕는 같은 경로다.
@@ -216,6 +247,12 @@ data/lmp.desktop, data/lmp.svg   WIN-8
   id가 없으니 D-Bus 이름도 잡지 않아 두 번째 실행이 첫 실행에 넘기고 끝나는 일이 없다 (통합 테스트 `two_instances`).
 - GTK에는 인자를 넘기지 않는다 (`run_with_args(&["lmp"])`). 인자는 `args.rs`가 직접 해석한다.
 - fork·데몬화 없음. 창이 닫히고 메인 루프가 끝나야 프로세스가 끝난다. 종료 코드는 `Rc<Cell<i32>>`에 담았다가 `process::exit`.
+- **닫힌 표준 fd (D32)**: `main` 맨 앞의 `stdio::ensure_std_fds`가 fd 0·1·2 중 닫힌 것을 `/dev/null`(O_RDWR)로 채운다.
+  닫힌 채면 나중에 여는 파일(원본·기록·로그)이 그 번호를 받아 라이브러리 경고가 그 안에 들어갈 수 있다. 참고: Rust 표준 라이브러리도
+  리눅스에서 시작할 때 같은 일을 하므로(`sanitize_standard_fds`) 지금은 이중 장치다 (구현 세부에 기대지 않으려고 둠). 통합 테스트 `std_fds_closed`.
+- **파이프 모드 출력 (INT-10)**: `session::StdoutSink`가 실제로 내보낸 바이트를 기억한다. 쓰다가 실패하면 [다시 시도]는 같은 내용이면
+  남은 부분부터 **실제로 다시 쓴다** (예전에는 출력 파일을 버려서 다시 시도가 아무것도 쓰지 않고 성공으로 보고했다). 내보낸 앞부분과
+  다른 내용이면 이어 쓸 수 없으므로 오류로 둔다 (뒤에 덧붙이기만 했으면 이어 씀).
 - **표준 출력·에러 차단**: `main` 첫 줄에서 fd 1을 복제해 두고(파이프 모드용), fd 1·2를 `/dev/null`(또는 `LMP_LOG` 파일)로 `dup2`한다.
   GTK·GLib·Mesa가 직접 쓰는 경고(`Gtk-WARNING`, `libEGL warning` 등)까지 막는다. 통합 테스트가 매번 stdout/stderr가 비었는지 본다.
 - 참고: 세션 버스가 없는 X11에서 GtkApplication이 `dbus-launch`로 버스를 띄우려다 실패하는 경고를 남긴다 (로그에만 보임). GNOME에서는 해당 없음.
@@ -233,6 +270,12 @@ data/lmp.desktop, data/lmp.svg   WIN-8
   ibus-hangul(GNOME Wayland는 text-input-v3)에서 reset이 확정인지 버림인지, 확정이 비동기로 늦게 오는지는 **이 컨테이너에서 확인하지 못했다.**
   확정이 150ms 안에 버퍼에 들어오면 직접 넣지 않는다 ("버퍼가 바뀌었으면 넣지 않음"). 150ms 뒤에 오는 확정은 이미 종료했으므로 반영되지 않는다.
   실제 기계에서 §6.2 시나리오 4로 확인할 것.
+- **유니코드 입력 문자열 (D32)**: GTK 기본 입력기(GtkIMContextSimple)의 `Ctrl+Shift+U` 중 조합 문자열 `u` + 16진수(`^u[0-9a-fA-F]*$`)는
+  글자가 아니라 입력 과정이라 닫을 때(기록 패널을 열 때도) 직접 넣지 않는다 (`is_unicode_entry_preedit`, 로그 "유니코드 입력 중 문자열 …은 넣지 않음").
+  그래서 통합 테스트로는 "조합 문자열을 직접 넣는" 대체 경로를 더 확인할 수 없다 (`preedit_on_close`는 이제 넣지 않음을 확인). 다른 입력기가
+  `u`+16진수 모양의 조합 문자열을 보이는 경우(로마자 그대로 보이는 입력기에서 `ua`, `u1` 등)도 넣지 않게 되는 것이 남은 위험이다.
+- **확정 대기 중 신호 (INT-3 ②)**: 150ms 기다리는 동안(`busy`) 온 SIGTERM/SIGINT/SIGHUP은 버리지 않고 `signal_pending`에 표시한다.
+  기다림 타이머(10ms 간격)가 다음 차례에 기다림을 끝내고 **신호 종료**로 처리한다 (저장 실패면 창을 남기지 않고 코드 2). 통합 테스트 `preedit_signal_during_wait`.
 - 패닉(NFR-8): 패닉 훅이 버퍼 문자열로 `Session::close(Panic)`을 시도하고(원본 저장 + 기록), 끝나면 훅 안에서 바로
   `process::exit`한다. 패닉은 대개 GTK 콜백(C 경계) 안에서 나서 풀려 나가지 못하고 abort(134)되기 때문이다.
   종료 코드는 신호 종료와 같은 규칙(INT-3 ②): 원본 저장 성공 0, 실패 2(내용은 기록에), 파일을 못 읽은 상태 1.
@@ -259,13 +302,39 @@ data/lmp.desktop, data/lmp.svg   WIN-8
 - 생략: 빈 내용(BOM 뗀 뒤 공백뿐), 가장 최근 항목과 바이트가 같은 내용.
 - 순서: 원본 저장 → 기록 (HIST-1). 저장 실패면 실패 직후 기록.
 - 정리 (HIST-7): 기록을 남길 때마다 고정하지 않은 항목 중 최신 200개(`history::DEFAULT_LIMIT`)만 남긴다. 머리줄이 깨진 파일은 지우지 않고 건너뛴다.
-  1시간 넘은 임시 파일은 지운다.
+  1시간 넘은 임시 파일은 지운다. **방금 쓴 항목은 지우지 않는다** (D32, `prune_keeping`): 시계가 뒤로 가서(또는 복구 초안처럼 지난 시각으로 남겨서)
+  새 항목 id가 가장 오래된 것이 돼도 남기고, 한도 안의 한 자리로 세어 나머지에서 오래된 것부터 지운다.
+- 이름 겹침·내구성 (D32): 임시 파일(`O_EXCL|O_NOFOLLOW`)을 쓴 뒤 `renameat2(RENAME_NOREPLACE)`(syscall 직접, 지원하지 않으면 `link`+`unlink`)로
+  옮겨 같은 이름이 있으면 덮지 않고 새 무작위 id로 다시 쓴다. 옮긴 뒤(메타만 다시 쓸 때도) 폴더를 fsync한다.
+- `closed_by`에 `crashed`(화면 "비정상 종료", D30), `trigger`에 `recovered`가 더해졌다. 메타 `original_damaged`(D31)는 참일 때만 쓴다
+  (`#[serde(default)]`라 예전 항목도 읽힘. 이 값들을 모르는 예전 실행 파일은 그 항목을 건너뛴다).
 - API: `HistoryStore::list()`(고정 먼저, 그다음 최신순, 머리줄만 읽음), `read(id)`, `read_all()`(패널용, 본문까지), `set_pinned(id, bool)`,
   `set_closed_by(id, ClosedBy)`, `remove(id)`, `prune()`. 메타데이터만 바꿀 때는 `.<id>.meta.tmp`(0600)에 써서 `rename`하고 `fsync`한다.
 - **D20**: 저장에 실패해 남긴 항목은 `Session::failed_record`(id, 그때 바이트)로 기억한다. 그 뒤 [다시 시도]·`Ctrl+Enter`로 저장에 성공했고
   저장한 바이트가 같으면 새 항목을 남기지 않고 그 항목의 `closed_by`를 `saved`로 고친다. 그사이 글을 고쳤으면 실패 항목은 그대로 두고
   새 항목을 `saved`로 남긴다 (실패 항목의 내용은 실제로 저장되지 않았으므로). 기록을 꺼 두었어도 같다 (실패는 D11로 남아 있으므로).
 - `HOME`을 못 정하면 기록 없이 저장만 한다.
+
+### 6a. 복구 초안 (D30)
+
+- `draft.rs`. 위치 `<기록 폴더>/drafts/`(0700), 창마다 파일 하나 `<pid>-<시작 시각>.draft`(0600). 형식은 기록 항목과 같은 모양:
+  첫 줄 JSON `{"format":1,"owner":{"pid":..,"start_ticks":..,"boot_id":".."},"file_path":"..","updated_ms":..,"bytes":..}`, 그 뒤 저장할 바이트 그대로
+  (BOM·CRLF 변환 뒤, 즉 저장했다면 파일에 쓸 바이트).
+- 쓰기: 버퍼 `changed`마다 2초 타이머를 다시 맞추고(`ui::Editor::schedule_draft`), 끝나면 `Session::update_draft`. 마지막 초안과 바이트가 같고
+  파일이 있으면 건너뛴다. 공백뿐이면 초안을 지운다. `.<이름>.tmp`에 쓰고 `rename`. **fsync는 하지 않는다** (대비 대상이 프로세스가 죽는 경우라
+  커널 캐시로 충분하고, 편집 중 디스크를 기다리지 않게. 전원이 나가면 마지막 초안이 없을 수 있음).
+  기록 설정이 꺼져 있으면 쓰지 않는다 (`set_history_enabled(false)`가 초안 쓰기를 없앰). 파일을 못 읽어 편집을 막은 상태도 쓰지 않는다.
+- 지우기: `Session::close`가 종료(`Exit`)를 정하면 언제나 지운다 = 저장·버리기·신호·패닉 비상 저장·읽기 실패 닫기. 저장 실패로 창이 남는 동안(EXIT-10)은 둔다.
+  닫은 뒤에는 다시 쓰지 않는다.
+- 주인 확인: `/proc/<pid>/stat`의 상태와 22번째 값(프로세스 시작 시각, 부팅 뒤 클록 틱)이 초안과 같고 좀비(`Z`)가 아니며, 부팅 id
+  (`/proc/sys/kernel/random/boot_id`)도 같아야 살아 있는 주인이다 (pid 재사용·재부팅 대비). `/proc`가 없으면 `kill(pid, 0)`로만 본다.
+- 복구: 첫 프레임 뒤 확인(`run_checks`, 12절)에서 `draft::recover`. 주인이 없는 초안을 `.<이름>.claim-<내 pid>`로 이름을 바꿔 차지한 뒤
+  (동시에 뜬 다른 창과 겹치지 않게) 기록 항목으로 남긴다: `closed_by` `crashed`, `trigger` `recovered`, 닫은 시각 = 초안의 `updated_ms`.
+  기록이 꺼져 있어도 옮긴다 (D11과 같은 취지). 빈 내용·바로 앞 기록과 같은 내용이면 기록은 생략하고 초안만 지운다. 기록에 실패하면 원래 이름으로 돌려 둔다.
+  옮기다 죽은 프로세스의 차지 파일은 다음 실행이 원래 이름으로 돌리고, 1시간 넘은 임시 파일은 지운다.
+- 안내: 하나라도 옮겼으면 안내 줄 경고 상태에 "비정상 종료된 글을 기록에 복구했어요 (Ctrl+R)"(설정 단축키). 기록 패널을 열면 내린다
+  (`HintBar::remove_warning`). 초안은 옮기며 지웠으므로 다음 실행에서는 다시 뜨지 않는다. 우선순위는 12절 그대로 (오류 > 기록 패널 > 경고 > …).
+- 설정 창 "모두 지우기"는 `drafts/`도 지운다 (다음 갱신 때 다시 만들어짐).
 
 ### 7. 창과 테마 (WIN-3/6/7, CFG-3)
 
@@ -554,20 +623,25 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   - 잡으면 주인: 남은 `settings.sock`이 있으면 지우고(죽은 프로세스가 남긴 것, 로그 "남은 설정 창 소켓을 지움") 새로 `bind`·`listen`한다.
     GLib 메인 루프에서 소켓을 보다가(`unix_fd_add_local`) `present [토큰]\n`을 받으면 창을 앞으로 올리고 `ok\n`을 답한다.
     Wayland에서 토큰이 오면 `set_startup_id(토큰)` 뒤 `present()` (xdg-activation으로 포커스 허락).
+    받은 연결 읽기는 메인 루프를 오래 막지 않는다: `accept` 한 번에 모두 합쳐 100ms 안에서만 읽고(연결마다 남은 시간을 읽기 시간 제한으로),
+    8개까지, 줄은 256바이트까지 (연결만 하고 보내지 않는 상대가 있어도 창이 멈추지 않음, 단위 테스트 `silent_client_does_not_block_accept`).
   - 못 잡으면 이미 떠 있다: 소켓에 연결해(최대 2초 재시도) `present`를 보내고 답을 받으면 종료 코드 0으로 바로 끝난다 (창을 만들지 않음).
   - 잠금은 프로세스가 끝나면 커널이 푼다 (kill -9여도). 정상 종료·SIGTERM/SIGINT/SIGHUP이면 소켓 파일도 지운다.
-  - 디렉터리를 쓸 수 없는 등 오류면 막지 않고 창을 띄운다.
+  - 폴더가 내 것이 아니거나, 심볼릭 링크거나, 권한이 정확히 0700이 아니면 고치지 않고 소켓 기능을 쓰지 않는다 (로그만 남기고 그냥 띄움.
+    다른 사람이 소켓·잠금 파일을 바꿔치기할 수 있으므로). 디렉터리를 쓸 수 없는 등 다른 오류도 막지 않고 창을 띄운다.
   - app_id·WM_CLASS는 그대로 `lmp`, 편집 창은 이 장치를 쓰지 않으므로 여러 개 뜬다 (INT-2). 통합 테스트 `settings_single`, `settings_button_once`.
 
 ### 12. 안내 줄 상태와 시작 뒤 확인 (CFG-4, WIN-11)
 
 - `ui/hintbar.rs`: 우선순위 오류 > 경고(노랑) > 정보(파랑, 두 줄: 문구 + 명령 + [명령 복사]) > 기본(단축키 칩). 칩 글자는 설정의 단축키.
+  경고는 쌓이고 먼저 온 것을 보인다. `remove_warning`으로 내릴 수 있다 (복구 안내, 6a절).
 - 첫 프레임의 `after-paint` 뒤 낮은 우선순위 idle에서 `run_checks` (실측 1ms 미만, 첫 프레임을 늦추지 않는다):
   1. 한글 글꼴: 본문 글꼴 fontset에서 '가'를 가진 글꼴이 있는지 (`ui/checks.rs`). 없으면 경고.
      **경고 문구에 영어를 앞에 둔 이유**: 한글 글꼴이 없으면 한글 문구가 두부(□)로 보이기 때문이다.
   2. 설정 파일 경고 (위 10번).
-  3. GNOME Wayland(`XDG_CURRENT_DESKTOP`에 GNOME)에서만 `center-new-windows`를 보고 꺼져 있으면 정보 상태.
-- 디버그 스위치 `LMP_CHECK_CENTER=1`: GNOME Wayland가 아니어도 3을 한다 (테스트용).
+  3. 복구 초안 옮기기 (6a절, D30). 하나라도 옮겼으면 경고.
+  4. GNOME Wayland(`XDG_CURRENT_DESKTOP`에 GNOME)에서만 `center-new-windows`를 보고 꺼져 있으면 정보 상태.
+- 디버그 스위치 `LMP_CHECK_CENTER=1`: GNOME Wayland가 아니어도 4를 한다 (테스트용).
 
 ### 13. X11 배치 (WIN-1 X11, WIN-2, §6.3)
 
@@ -707,14 +781,16 @@ tests/gtk_min_version.py 실행 파일이 부르는 GTK·GLib·Pango 함수의 �
   자기 pid나 부모 pid가 `LMP_FALLBACK_PID`와 같거나 깊이가 4 이상이면, 설정한 에디터 대신 `vi`를 exec한다.
   vi 안에서 `:!git commit`처럼 정상적으로 한 단계 더 들어간 경우는 pid가 달라 설정한 에디터를 그대로 쓴다.
 - 파일 없는 파이프 모드(INT-10)는 화면이 없으면 오류(코드 1): 대체 에디터의 화면이 표준 출력으로 나가 버리므로.
-- `--settings`·`--install`은 화면이 없으면 stderr 한 줄 + 코드 1. `--uninstall`·`--help`·`--version`은 그대로 동작.
+- `--settings`는 화면이 없으면 stderr 한 줄 + 코드 1. `--install`·`--uninstall`·`--help`·`--version`은 그대로 동작 (D29: SSH로 설치).
+  화면이 없으면 설치는 GNOME `center-new-windows` 확인(gsettings 질문·실행)만 건너뛰고 한 줄 알린다 (세션 D-Bus가 없을 수 있어서.
+  `XDG_CURRENT_DESKTOP`과 상관없이, `--no-gnome`이면 알림도 없음). 통합 테스트 `headless_install`.
 - 편집 모드 출력 금지(INT-8)의 예외: 이 경로의 오류 문구는 화면이 없을 때만 나온다 (창을 띄울 수 없으니 알릴 곳이 터미널뿐).
 
 ### 테스트
 
 ```sh
 cargo build --release
-tests/install.sh                  # 15개. 대화형 질문은 util-linux `script`로 의사 터미널을 만들어 확인
+tests/install.sh                  # 16개. 대화형 질문은 util-linux `script`로 의사 터미널을 만들어 확인
 tests/install.sh fallback_exec    # 일부만, KEEP=1이면 임시 폴더를 남김
 tests/gtk_min_version.py -v       # 버전별 함수 목록
 actionlint .github/workflows/*.yml

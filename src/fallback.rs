@@ -10,7 +10,8 @@
 //!   대체 에디터가 다시 lmp를 부르면 (그 lmp의 pid나 부모 pid가 표식과 같거나, 깊이가 한도를 넘으면)
 //!   설정한 에디터 대신 `vi`를 바로 실행한다. vi 안에서 `:!git commit` 처럼 정상적으로 한 단계 더 들어간 경우는
 //!   pid가 달라 설정한 에디터를 그대로 쓴다.
-//! - `--settings`·`--install`은 화면이 없으면 짧은 오류를 내고 1로 끝난다.
+//! - `--settings`는 화면이 없으면 짧은 오류를 내고 1로 끝난다. `--install`·`--uninstall`은 화면이 없어도
+//!   그대로 진행한다 (D29: SSH로 설치. GNOME 창 배치 확인만 설치 쪽에서 건너뜀).
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -86,14 +87,10 @@ pub fn decide(env: EnvFn, args: &[OsString], pid: u32, ppid: u32) -> Action {
         return Action::Continue;
     }
     match crate::cli::mode(args) {
-        Mode::Help | Mode::Version | Mode::Uninstall => Action::Continue,
+        // D29: 설치·삭제는 화면이 없어도 된다 (gsettings 확인만 install.rs가 건너뜀).
+        Mode::Help | Mode::Version | Mode::Install | Mode::Uninstall => Action::Continue,
         Mode::Settings => Action::Fail(
             "lmp: 화면이 없어 설정 창을 열 수 없습니다 (WAYLAND_DISPLAY·DISPLAY가 비어 있음)"
-                .into(),
-        ),
-        Mode::Install => Action::Fail(
-            "lmp: 화면이 없어 설치하지 않습니다 (WAYLAND_DISPLAY·DISPLAY가 비어 있음). \
-             그래픽 세션의 터미널에서 실행하세요."
                 .into(),
         ),
         Mode::Edit => {
@@ -255,10 +252,7 @@ mod tests {
             decide(&e, &a(&["--settings"]), 1, 0),
             Action::Fail(_)
         ));
-        assert!(matches!(
-            decide(&e, &a(&["--install"]), 1, 0),
-            Action::Fail(_)
-        ));
+        assert_eq!(decide(&e, &a(&["--install"]), 1, 0), Action::Continue);
         assert!(matches!(decide(&e, &a(&[]), 1, 0), Action::Fail(_)));
         assert_eq!(decide(&e, &a(&["--uninstall"]), 1, 0), Action::Continue);
         assert_eq!(decide(&e, &a(&["--help"]), 1, 0), Action::Continue);

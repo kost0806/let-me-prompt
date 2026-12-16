@@ -7,6 +7,7 @@ pub mod args;
 pub mod cli;
 pub mod config;
 pub mod document;
+pub mod draft;
 pub mod editing;
 pub mod fallback;
 pub mod history;
@@ -36,6 +37,8 @@ pub mod exit_code {
     pub const LOAD_FAILED: i32 = 1;
     /// 신호로 종료하는데 저장에 실패함 (내용은 기록에 남김).
     pub const SIGNAL_SAVE_FAILED: i32 = 2;
+    /// 저장하다 실패했고 원본으로 되돌리지도 못한 채 버리고 닫음 (D31). 원본이 손상됐을 수 있다.
+    pub const ORIGINAL_DAMAGED: i32 = 2;
 }
 
 /// 프로그램 전체 진입점. 종료 코드를 돌려준다.

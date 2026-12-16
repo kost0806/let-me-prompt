@@ -223,6 +223,12 @@ impl HintBar {
         self.refresh();
     }
 
+    /// 그 경고를 내린다 (한 번만 보일 안내를 본 뒤, D30).
+    pub fn remove_warning(&self, message: &str) {
+        self.warnings.borrow_mut().retain(|m| m != message);
+        self.refresh();
+    }
+
     /// 정보 상태(파란색, 2줄).
     pub fn show_info(&self, message: &str, command: &str) {
         *self.info.borrow_mut() = Some((message.to_string(), command.to_string()));

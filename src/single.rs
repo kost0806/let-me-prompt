@@ -8,7 +8,7 @@
 //!   편집 창은 이 장치를 쓰지 않으므로 지금처럼 여러 개 뜬다.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -46,6 +46,10 @@ const LOCK: &str = "settings.lock";
 const SOCK: &str = "settings.sock";
 /// 잠금을 가진 프로세스가 아직 소켓을 열기 전일 수 있다: 이만큼 다시 시도한다.
 const CONNECT_WAIT: Duration = Duration::from_secs(2);
+/// [`Server::accept`] 한 번이 메인 루프를 막을 수 있는 최대 시간.
+const ACCEPT_BUDGET: Duration = Duration::from_millis(100);
+/// [`Server::accept`] 한 번에 받는 최대 연결 수.
+const ACCEPT_MAX: usize = 8;
 
 fn private_dir(dir: &Path) -> io::Result<()> {
     match fs::DirBuilder::new()
@@ -57,13 +61,28 @@ fn private_dir(dir: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e),
     }
-    let m = fs::symlink_metadata(dir)?;
+    check_private(&fs::symlink_metadata(dir)?, dir)
+}
+
+/// 폴더가 내 것이고 0700인가 (심볼릭 링크 아님). 아니면 소켓 기능을 쓰지 않는다:
+/// 다른 사람이 만들어 둔 폴더나 열린 폴더라면 소켓·잠금 파일을 바꿔치기할 수 있으므로 고치지 않고 거절한다.
+fn check_private(m: &fs::Metadata, dir: &Path) -> io::Result<()> {
     // SAFETY: geteuid는 실패하지 않는 조회.
     let me = unsafe { libc::geteuid() };
     if !m.is_dir() || m.uid() != me {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!("{}: 내 폴더가 아님", dir.display()),
+        ));
+    }
+    if m.mode() & 0o777 != 0o700 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{}: 권한이 0700이 아님 ({:o})",
+                dir.display(),
+                m.mode() & 0o777
+            ),
         ));
     }
     Ok(())
@@ -148,13 +167,25 @@ impl Server {
     }
 
     /// 기다리던 연결을 모두 받아 요청을 읽고 `ok`로 답한다.
+    /// 메인 루프에서 부르므로 오래 막히지 않는다: 연결마다 남은 시간 안에서만 읽고(모두 합쳐
+    /// [`ACCEPT_BUDGET`]), 한 번에 [`ACCEPT_MAX`]개까지만 받는다. 줄은 256바이트까지만 읽는다.
     pub fn accept(&self) -> Vec<Present> {
+        let deadline = Instant::now() + ACCEPT_BUDGET;
         let mut out = Vec::new();
-        while let Ok((s, _)) = self.listener.accept() {
+        for _ in 0..ACCEPT_MAX {
+            let Ok((s, _)) = self.listener.accept() else {
+                break;
+            };
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                // 시간을 다 썼다: 답하지 않고 닫는다 (보낸 쪽은 오류를 보고 스스로 창을 띄운다).
+                continue;
+            }
             let _ = s.set_nonblocking(false);
-            let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
+            let _ = s.set_read_timeout(Some(left));
+            let _ = s.set_write_timeout(Some(left));
             let mut line = String::new();
-            if BufReader::new(&s).read_line(&mut line).is_err() {
+            if BufReader::new((&s).take(256)).read_line(&mut line).is_err() {
                 continue;
             }
             let mut words = line.split_whitespace();
@@ -257,6 +288,56 @@ mod tests {
         }
         assert!(t.join().unwrap());
         assert_eq!(got, vec![Present { token: None }]);
+        let _ = fs::remove_dir_all(d.parent().unwrap());
+    }
+
+    #[test]
+    fn refuses_loose_or_foreign_dir() {
+        // 0700이 아니면 소켓 기능을 쓰지 않는다 (고치지도 않음).
+        let d = tmp("loose").join("lmp");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o755)
+            .create(&d)
+            .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let e = claim(&d, None).err().expect("거절해야 함");
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!d.join(LOCK).exists());
+        assert_eq!(fs::metadata(&d).unwrap().mode() & 0o777, 0o755);
+        // 심볼릭 링크도 거절.
+        let real = tmp("real");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&real)
+            .unwrap();
+        let link = tmp("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(claim(&link, None).is_err());
+        let _ = fs::remove_dir_all(d.parent().unwrap());
+        let _ = fs::remove_dir_all(&real);
+        let _ = fs::remove_file(&link);
+    }
+
+    #[test]
+    fn silent_client_does_not_block_accept() {
+        // 연결만 하고 아무것도 보내지 않는 상대가 있어도 accept는 짧게 끝난다.
+        let d = tmp("silent").join("lmp");
+        let Claim::Owner(server) = claim(&d, None).unwrap() else {
+            panic!("주인이어야 함")
+        };
+        let _silent = UnixStream::connect(d.join(SOCK)).unwrap();
+        let t = Instant::now();
+        assert!(server.accept().is_empty());
+        assert!(
+            t.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            t.elapsed()
+        );
         let _ = fs::remove_dir_all(d.parent().unwrap());
     }
 

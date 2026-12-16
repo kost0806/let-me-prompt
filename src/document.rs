@@ -6,8 +6,10 @@
 //! 저장할 때는 [`encode`]가 BOM을 되붙이고, 원본이 CRLF 전용이었으면 새로 친 단독
 //! `\n`만 `\r\n`으로 바꾼다. 그래서 사용자가 건드리지 않은 바이트는 그대로 남는다 (INT-5, INT-6).
 
-use std::fs::OpenOptions;
-use std::io::{self, Write};
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 pub const BOM: &[u8] = b"\xEF\xBB\xBF";
@@ -166,12 +168,38 @@ impl Document {
 
     /// 저장한다. 내용이 처음과 같고 파일이 아직 있으면 쓰지 않는다 (수정 시각도 안 바뀜).
     /// 돌려주는 값: 실제로 썼는가.
-    pub fn save(&self, bytes: &[u8]) -> io::Result<bool> {
+    pub fn save(&self, bytes: &[u8]) -> Result<bool, SaveError> {
         if self.existed && bytes == self.original.as_slice() && self.path.exists() {
             return Ok(false);
         }
-        write_in_place(&self.path, bytes)?;
+        self.write(bytes)?;
         Ok(true)
+    }
+
+    /// 내용이 같아도 쓴다 (D31: 앞선 저장이 원본을 손상시킨 채 끝났을 때).
+    pub fn write(&self, bytes: &[u8]) -> Result<(), SaveError> {
+        write_in_place(&self.path, bytes, self.rollback())
+    }
+
+    /// 덮다가 실패했을 때 되돌릴 바이트 (D31): 시작할 때 읽은 원본. 새 파일(INT-7)이면 없음.
+    fn rollback(&self) -> Option<&[u8]> {
+        self.existed.then_some(self.original.as_slice())
+    }
+
+    /// 원본 바이트를 다시 쓴다 (D31: 되돌리기에 실패한 뒤 버리고 닫을 때 한 번 더 시도).
+    /// 시작할 때 없던 파일이면 지운다.
+    pub fn restore_original(&self) -> Result<(), SaveError> {
+        if !self.existed {
+            return match std::fs::remove_file(&self.path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(SaveError {
+                    error: e,
+                    state: FileState::Damaged,
+                }),
+            };
+        }
+        write_in_place(&self.path, &self.original, self.rollback())
     }
 
     /// 상단 바에 보여줄 파일 이름.
@@ -190,19 +218,160 @@ fn io_err(e: io::Error) -> LoadError {
     }
 }
 
+/// 저장에 실패한 뒤 파일 상태 (D31).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileState {
+    /// 원본을 건드리기 전에 실패했다 (열기·공간 확보 실패).
+    Untouched,
+    /// 덮다가 실패했지만 원본 바이트로 되돌렸다 (새로 만든 파일이면 지웠다).
+    RolledBack,
+    /// 덮다가 실패했고 되돌리기에도 실패했다: 파일이 일부만 덮인 채일 수 있다.
+    Damaged,
+}
+
+/// 저장 실패.
+#[derive(Debug)]
+pub struct SaveError {
+    pub error: io::Error,
+    pub state: FileState,
+}
+
+impl From<io::Error> for SaveError {
+    fn from(error: io::Error) -> Self {
+        SaveError {
+            error,
+            state: FileState::Untouched,
+        }
+    }
+}
+
+/// 제자리 덮어쓰기에 쓰는 파일 조작. 실패 경로를 단위 테스트하려고 trait으로 둔다.
+trait Overwrite {
+    /// 앞에서부터 `len` 바이트만큼 디스크 공간을 확보한다 (크기는 바꾸지 않음).
+    fn reserve(&self, len: u64) -> io::Result<()>;
+    fn write_at(&self, buf: &[u8], off: u64) -> io::Result<()>;
+    fn set_len(&self, len: u64) -> io::Result<()>;
+    fn sync(&self) -> io::Result<()>;
+}
+
+impl Overwrite for File {
+    fn reserve(&self, len: u64) -> io::Result<()> {
+        if len == 0 {
+            return Ok(());
+        }
+        // posix_fallocate 대신 fallocate(2)를 바로 부른다: glibc의 posix_fallocate는 파일 시스템이
+        // 지원하지 않으면 블록마다 바이트를 써서 흉내 내는데, 그러면 원본을 건드리게 된다.
+        // KEEP_SIZE: 크기(=원본 내용)는 그대로 두고 블록만 잡는다.
+        // SAFETY: 열린 fd에 대한 시스템 호출.
+        let r = unsafe {
+            libc::fallocate(
+                self.as_raw_fd(),
+                libc::FALLOC_FL_KEEP_SIZE,
+                0,
+                len.min(i64::MAX as u64) as libc::off_t,
+            )
+        };
+        if r == 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        match e.raw_os_error() {
+            // 지원하지 않는 파일 시스템·파일 종류: 확보 없이 진행한다 (되돌리기 경로는 그대로).
+            Some(libc::EOPNOTSUPP | libc::ENOSYS | libc::EINVAL | libc::ESPIPE | libc::ENODEV) => {
+                crate::logging::log(&format!("공간 확보를 지원하지 않음, 그냥 씀: {e}"));
+                Ok(())
+            }
+            _ => Err(e),
+        }
+    }
+    fn write_at(&self, buf: &[u8], off: u64) -> io::Result<()> {
+        self.write_all_at(buf, off)
+    }
+    fn set_len(&self, len: u64) -> io::Result<()> {
+        File::set_len(self, len)
+    }
+    fn sync(&self) -> io::Result<()> {
+        self.sync_all()
+    }
+}
+
+/// 공간 확보 → 덮기 → 길이 맞추기 → fsync. 덮는 도중 실패하면 `rollback`으로 되돌린다 (D31).
+/// `rollback`이 `None`이면(새로 만든 파일) 되돌리지 않고 [`FileState::Damaged`]를 준다 (부르는 쪽이 지움).
+fn overwrite(f: &impl Overwrite, bytes: &[u8], rollback: Option<&[u8]>) -> Result<(), SaveError> {
+    // 확보에 실패하면 원본을 건드리지 않고 실패한다.
+    f.reserve(bytes.len() as u64)?;
+    let r = f
+        .write_at(bytes, 0)
+        .and_then(|()| f.set_len(bytes.len() as u64))
+        .and_then(|()| f.sync());
+    let Err(error) = r else { return Ok(()) };
+    crate::logging::log(&format!("덮는 도중 실패: {error}"));
+    let state = match rollback {
+        Some(orig) => {
+            let back = f
+                .write_at(orig, 0)
+                .and_then(|()| f.set_len(orig.len() as u64))
+                .and_then(|()| f.sync());
+            crate::logging::log(&format!("원본으로 되돌리기: {back:?}"));
+            if back.is_ok() {
+                FileState::RolledBack
+            } else {
+                FileState::Damaged
+            }
+        }
+        None => FileState::Damaged,
+    };
+    Err(SaveError { error, state })
+}
+
 /// 같은 경로에 제자리 덮어쓰기 (INT-4). 새 파일을 만들어 바꿔치기하지 않으므로
 /// inode·권한·소유자·하드 링크·심볼릭 링크가 그대로다.
-/// 먼저 열어 보고(권한 오류는 여기서 원본을 건드리기 전에 난다) 앞에서부터 쓴 뒤 길이를 맞춘다.
-pub fn write_in_place(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)?;
-    f.write_all(bytes)?;
-    f.set_len(bytes.len() as u64)?;
-    f.sync_all()?;
-    Ok(())
+/// 먼저 열어 보고(권한 오류는 여기서 원본을 건드리기 전에 난다), 새 길이만큼 공간을 확보한 뒤(D31)
+/// 앞에서부터 쓰고 길이를 맞춘다. 덮다가 실패하면 `rollback` 바이트로 되돌린다.
+///
+/// 파일이 없으면(INT-7 새 파일, 또는 편집 중 지워짐) 심볼릭 링크를 따라가지 않고 새로 만든다 (D32).
+/// 편집 중 지워진 파일(`rollback`이 있음)은 0600으로 만든다. 만들다가 실패하면 만든 파일을 지운다.
+pub fn write_in_place(path: &Path, bytes: &[u8], rollback: Option<&[u8]>) -> Result<(), SaveError> {
+    let open_existing = || {
+        OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_CLOEXEC)
+            .open(path)
+    };
+    let (f, created) = match open_existing() {
+        Ok(f) => (f, false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let mode = if rollback.is_some() { 0o600 } else { 0o666 };
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(mode)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(path)
+            {
+                Ok(f) => (f, true),
+                // 그사이 누가 만들었다: 그 파일을 연다.
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (open_existing()?, false),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(e) => return Err(e.into()),
+    };
+    if created {
+        crate::logging::log("파일이 없어 새로 만듦");
+    }
+    match overwrite(&f, bytes, if created { None } else { rollback }) {
+        Ok(()) => Ok(()),
+        Err(mut e) if created => {
+            // 새로 만든 파일은 지우는 것이 되돌리기다.
+            e.state = match std::fs::remove_file(path) {
+                Ok(()) => FileState::RolledBack,
+                Err(_) => FileState::Damaged,
+            };
+            Err(e)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// 저장 실패 이유 (안내 줄 표시용).
@@ -335,6 +504,124 @@ mod tests {
         std::fs::remove_file(&p).unwrap();
         assert!(doc.save(&bytes).unwrap());
         assert_eq!(std::fs::read(&p).unwrap(), b"x\r\n");
+    }
+
+    /// 실패를 고를 수 있는 가짜 파일 (D31 실패 경로).
+    struct Fake {
+        data: std::cell::RefCell<Vec<u8>>,
+        /// 이 동작 이름에서 실패: "reserve", "write", "set_len", "sync". 되돌리기 중에도 실패하려면 `fail_again`.
+        fail: &'static str,
+        fail_again: bool,
+        failed: std::cell::Cell<u32>,
+    }
+
+    impl Fake {
+        fn new(orig: &[u8], fail: &'static str, fail_again: bool) -> Self {
+            Fake {
+                data: std::cell::RefCell::new(orig.to_vec()),
+                fail,
+                fail_again,
+                failed: std::cell::Cell::new(0),
+            }
+        }
+        fn check(&self, what: &str) -> io::Result<()> {
+            if what == self.fail && (self.failed.get() == 0 || self.fail_again) {
+                self.failed.set(self.failed.get() + 1);
+                return Err(io::Error::from(io::ErrorKind::StorageFull));
+            }
+            Ok(())
+        }
+    }
+
+    impl Overwrite for Fake {
+        fn reserve(&self, _len: u64) -> io::Result<()> {
+            self.check("reserve")
+        }
+        fn write_at(&self, buf: &[u8], off: u64) -> io::Result<()> {
+            let mut d = self.data.borrow_mut();
+            let off = off as usize;
+            if d.len() < off + buf.len() {
+                d.resize(off + buf.len(), 0);
+            }
+            // 도중 실패: 절반만 쓰고 실패한다.
+            if self.fail == "write" && (self.failed.get() == 0 || self.fail_again) {
+                let half = buf.len() / 2;
+                d[off..off + half].copy_from_slice(&buf[..half]);
+                drop(d);
+                return self.check("write");
+            }
+            d[off..off + buf.len()].copy_from_slice(buf);
+            Ok(())
+        }
+        fn set_len(&self, len: u64) -> io::Result<()> {
+            self.check("set_len")?;
+            self.data.borrow_mut().resize(len as usize, 0);
+            Ok(())
+        }
+        fn sync(&self) -> io::Result<()> {
+            self.check("sync")
+        }
+    }
+
+    #[test]
+    fn reserve_failure_leaves_original() {
+        let f = Fake::new(b"original", "reserve", false);
+        let e = overwrite(&f, b"new longer content", Some(b"original")).unwrap_err();
+        assert_eq!(e.state, FileState::Untouched);
+        assert_eq!(*f.data.borrow(), b"original");
+    }
+
+    #[test]
+    fn failure_mid_write_rolls_back() {
+        for step in ["write", "set_len", "sync"] {
+            let f = Fake::new(b"original bytes here", step, false);
+            let e = overwrite(&f, b"NEW", Some(b"original bytes here")).unwrap_err();
+            assert_eq!(e.state, FileState::RolledBack, "{step}");
+            assert_eq!(*f.data.borrow(), b"original bytes here", "{step}");
+        }
+    }
+
+    #[test]
+    fn failed_rollback_is_damaged() {
+        let f = Fake::new(b"original bytes here", "write", true);
+        let e = overwrite(
+            &f,
+            b"NEW CONTENT THAT IS LONG",
+            Some(b"original bytes here"),
+        )
+        .unwrap_err();
+        assert_eq!(e.state, FileState::Damaged);
+        assert_ne!(*f.data.borrow(), b"original bytes here");
+    }
+
+    #[test]
+    fn recreated_file_is_private_and_not_through_symlink() {
+        // D32: 편집 중 지워진 원본을 다시 만들 때 0600, 심볼릭 링크는 따라가지 않는다.
+        let d = tmpdir("recreate");
+        let p = d.join("p.md");
+        std::fs::write(&p, b"x").unwrap();
+        let doc = Document::load(&p).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        assert!(doc.save(b"y").unwrap());
+        assert_eq!(std::fs::metadata(&p).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read(&p).unwrap(), b"y");
+        // 지운 자리에 (누군가) 다른 곳을 가리키는 끊긴 링크를 두면 따라가 만들지 않는다.
+        std::fs::remove_file(&p).unwrap();
+        let elsewhere = d.join("elsewhere");
+        std::os::unix::fs::symlink(&elsewhere, &p).unwrap();
+        assert!(doc.save(b"z").is_err());
+        assert!(!elsewhere.exists());
+    }
+
+    #[test]
+    fn restore_original_rewrites_bytes() {
+        let d = tmpdir("restore");
+        let p = d.join("p.md");
+        std::fs::write(&p, b"orig\n").unwrap();
+        let doc = Document::load(&p).unwrap();
+        std::fs::write(&p, b"half-writ").unwrap();
+        doc.restore_original().unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"orig\n");
     }
 
     #[test]

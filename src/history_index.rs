@@ -282,6 +282,7 @@ pub fn closed_short(c: ClosedBy) -> &'static str {
         ClosedBy::Saved => "저장",
         ClosedBy::Discarded => "버림",
         ClosedBy::SaveFailed => "저장 실패",
+        ClosedBy::Crashed => "비정상 종료",
     }
 }
 
@@ -291,6 +292,7 @@ pub fn closed_long(c: ClosedBy) -> &'static str {
         ClosedBy::Saved => "저장함",
         ClosedBy::Discarded => "버림",
         ClosedBy::SaveFailed => "저장 실패",
+        ClosedBy::Crashed => "비정상 종료",
     }
 }
 
@@ -333,6 +335,7 @@ mod tests {
             pinned,
             images: (0..images).map(|i| format!("/i/{i}.png")).collect(),
             bytes: 0,
+            original_damaged: false,
         }
     }
 
@@ -531,6 +534,12 @@ mod tests {
         assert_eq!(
             preview_meta(&m, "어제 오후 1:00"),
             "어제 오후 1:00 · 표준 출력 · 저장 실패"
+        );
+        // D30: 복구 초안에서 옮긴 항목.
+        let m = meta("x", false, ClosedBy::Crashed, 0);
+        assert_eq!(
+            list_meta(&m, "오늘 오전 9:00"),
+            "오늘 오전 9:00 · 비정상 종료"
         );
     }
 }

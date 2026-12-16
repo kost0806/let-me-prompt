@@ -363,25 +363,47 @@ t_fallback_loop() {
   grep -qx "arg=$T/h.md" "$T/editor.log" || fail "중첩 실행: $(cat "$T/editor.log")"
 }
 
-# 화면이 없을 때 --settings·--install·파일 없는 모드는 짧은 오류, --uninstall·--help는 동작.
+# 화면이 없을 때 --settings·파일 없는 모드는 짧은 오류, --uninstall·--help는 동작 (--install은 t_headless_install).
 t_headless_modes() {
   new_case headless
-  for args in "--settings" "--install --yes" ""; do
+  for args in "--settings" ""; do
     # shellcheck disable=SC2086
     TDISPLAY="" run_lmp $args </dev/null
     expect_rc 1 || return 1
     grep -q "화면이 없" "$T/err" || fail "오류 문구 없음 ($args): $(cat "$T/err")" || return 1
     [[ "$(wc -l <"$T/err")" -le 1 ]] || fail "오류가 김" || return 1
   done
-  [[ ! -e "$T/$LBIN" ]] || fail "화면 없이 설치함" || return 1
   TDISPLAY="" run_lmp --help; expect_rc 0 || return 1
   run_lmp --install --yes --no-shell --no-gnome </dev/null; expect_rc 0 || return 1
   TDISPLAY="" run_lmp --uninstall </dev/null; expect_rc 0 || return 1
   [[ ! -e "$T/$LBIN" ]] || fail "화면 없이 삭제가 안 됨"
 }
 
+# D29: 화면이 없어도(SSH) 설치한다. gsettings는 묻지도 실행하지도 않고 한 줄 알림만.
+t_headless_install() {
+  new_case headless_install
+  TDISPLAY="" run_lmp --install --yes </dev/null
+  expect_rc 0 || return 1
+  [[ -x "$T/$LBIN" ]] || fail "실행 파일 없음" || return 1
+  [[ -f "$T/$DESK" ]] || fail ".desktop 없음" || return 1
+  grep -qxF 'export VISUAL="$HOME/.local/bin/lmp"' "$T/home/.bashrc" || fail "VISUAL 줄 없음" || return 1
+  [[ ! -s "$T/gsettings.log" ]] || fail "화면 없이 gsettings를 실행함: $(cat "$T/gsettings.log")" || return 1
+  [[ "$(count_in "$T/out" '화면이 없어')" == 1 ]] || fail "건너뜀 알림이 한 줄이 아님" || return 1
+  expect_out "gsettings set org.gnome.mutter center-new-windows true" || return 1
+  [[ ! -s "$T/err" ]] || fail "stderr: $(head -3 "$T/err")" || return 1
+  # 대화형이어도 묻지 않는다 (--no-gnome이 아니어도).
+  TDISPLAY="DISPLAY= WAYLAND_DISPLAY=" run_lmp --install --no-shell </dev/null
+  expect_rc 0 || return 1
+  [[ ! -s "$T/gsettings.log" ]] || fail "gsettings 실행" || return 1
+  # --no-gnome이면 알림도 없다.
+  TDISPLAY="" run_lmp --install --yes --no-gnome --no-shell </dev/null
+  expect_rc 0 || return 1
+  ! grep -qF '화면이 없어' "$T/out" || fail "--no-gnome인데 알림"
+}
+
 ALL=(install_yes install_twice noninteractive interactive no_shell_no_gnome gnome_paths zsh_fish_xdg
-  foreign_binary uninstall purge help_version fallback_exec fallback_vi fallback_loop headless_modes)
+  foreign_binary uninstall purge help_version fallback_exec fallback_vi fallback_loop headless_modes
+  headless_install)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")
