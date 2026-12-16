@@ -1307,7 +1307,7 @@ t_image_paste_uri_list() {   # IMG-3: 파일 관리자에서 복사한 이미지
   expect_rc 0 && expect_bytes "$T/p.md" "![이미지 1]($(img_dir)/$f)"
 }
 
-t_image_undo() {   # IMG-6: Ctrl+Z 한 번 = 링크만 지움 (앞서 친 글자·파일은 그대로)
+t_image_undo() {   # IMG-6: Ctrl+Z 한 번 = 링크만 지움 (앞서 친 글자·파일은 그대로, 뒤에 친 글자와 합치지 않음)
   new_case image_undo
   printf '앞\n' >"$T/p.md"
   make_png "$T/clip.png" 30 30 || return 1
@@ -1322,6 +1322,17 @@ t_image_undo() {   # IMG-6: Ctrl+Z 한 번 = 링크만 지움 (앞서 친 글자
   grep -a '안내 줄 상태' "$T/log" | tail -1 | grep -q 'default' || { echo "  되돌린 뒤에도 알림이 남음"; return 1; }
   key ctrl+Return; wait_exit
   expect_rc 0 && expect_bytes "$T/p.md" '앞\nabc' || return 1
+  # 붙여 넣은 바로 뒤에 친 글자는 따로 되돌린다 (GTK가 넣기와 합치지 않게).
+  start "$T/p.md" || return 1
+  clip_xclip -t image/png -i "$T/clip.png"
+  key ctrl+v
+  wait_log '이미지 링크 넣음' || { clip_stop; return 1; }
+  clip_stop
+  typ 'x'
+  key ctrl+z
+  key ctrl+Return; wait_exit
+  expect_rc 0 || return 1
+  tail -1 "$T/p.md" | grep -q '^!\[이미지 1\](/.*\.png)$' || { echo "  첫 Ctrl+Z가 링크까지 지움:"; cat "$T/p.md"; return 1; }
   [[ -n "$(img_files)" ]] || { echo "  파일까지 지워짐 (IMG-7 정리 때 지울 것)"; return 1; }
 }
 

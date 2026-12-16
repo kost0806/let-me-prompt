@@ -360,8 +360,13 @@ impl ImageInput {
         let (text, cursor) = images::insertion(&before, &after, &links);
         let start_off = at.offset();
         // 사용자 동작 하나 → Ctrl+Z 한 번에 링크만 지워진다 (IMG-6).
+        // GTK 실행 취소 기록은 바로 뒤에 친 글자를 앞 넣기와 합친다 (그러면 Ctrl+Z가 링크와 친 글자를 같이 지운다).
+        // 넣기 + 지우기 두 동작으로 묶어 합쳐지지 않는 묶음으로 만든다: 공백 하나를 더 넣었다가 지운다.
         b.begin_user_action();
-        b.insert(&mut at, &text);
+        b.insert(&mut at, &format!("{text} "));
+        let mut sp = at;
+        sp.backward_char();
+        b.delete(&mut sp, &mut at);
         b.end_user_action();
         b.place_cursor(&b.iter_at_offset(start_off + cursor as i32));
         self.view.scroll_mark_onscreen(&b.get_insert());
