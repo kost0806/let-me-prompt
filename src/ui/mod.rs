@@ -919,13 +919,12 @@ impl Editor {
         crate::logging::log("업데이트 확인 시작");
         let w = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
-            // 새 버전이 있을 때만, 같은 작업 스레드에서 설치 자리가 외부 링크인지 본다 (readlink 정도, D47).
+            // 새 버전이 있을 때만, 같은 작업 스레드에서 설치 자리가 외부 링크인지 본다 (D47, `update::notice_for`:
+            // 링크를 끝까지 따라가 정규화하고 cargo 설치 기록 `.crates.toml`·`.crates2.json`을 읽는다).
             let found = gio::spawn_blocking(|| {
                 let env = paths::real_env;
                 let v = crate::update::background_check(&env, crate::update::now_s())?;
-                let foreign = crate::install::Layout::from_env(&env)
-                    .is_some_and(|l| crate::update_cli::is_foreign_link(&l));
-                Some(crate::update::notice(&v, foreign))
+                Some(crate::update::notice_for(&env, &v))
             })
             .await
             .ok()
@@ -1404,10 +1403,12 @@ fn history_tip(open: bool, shortcut: &str) -> String {
 fn buttons_copy(ed: &Rc<Editor>) {
     let w = Rc::downgrade(ed);
     ed.hint.copy.connect_clicked(move |b| {
-        let cmd = w
-            .upgrade()
-            .and_then(|ed| ed.hint.info_command())
-            .unwrap_or_else(|| checks::CENTER_COMMAND.to_string());
+        // 명령이 없는 정보 상태(외부 링크 설치의 업데이트 알림, D47)에서는 아무것도 복사하지 않는다.
+        // (버튼은 그때 숨겨져 있어 눌릴 수 없다. 눌렸다면 로그로 알 수 있게 남긴다.)
+        let Some(cmd) = w.upgrade().and_then(|ed| ed.hint.info_command()) else {
+            crate::logging::log("명령 복사: 복사할 명령이 없음");
+            return;
+        };
         b.clipboard().set_text(&cmd);
         crate::logging::log("명령을 클립보드에 복사함");
         b.set_label("복사했어요");

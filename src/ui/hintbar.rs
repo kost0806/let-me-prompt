@@ -25,6 +25,8 @@ pub struct HintBar {
     warn_box: gtk::Box,
     warn_label: gtk::Label,
     info_box: gtk::Box,
+    /// 정보 상태의 첫 줄 (아이콘 · 문구 · [명령 복사]). 시험이 버튼 자리를 여기서 구한다.
+    info_line: gtk::Box,
     info_label: gtk::Label,
     info_cmd: gtk::Label,
     pub copy: gtk::Button,
@@ -237,6 +239,7 @@ impl HintBar {
             warn_box,
             warn_label,
             info_box,
+            info_line: line1,
             info_label,
             info_cmd,
             copy,
@@ -376,6 +379,39 @@ impl HintBar {
         )
     }
 
+    /// 정보 상태가 배치된 뒤(다음다음 프레임) 실제 모습을 로그로 남긴다 (로그·테스트용):
+    /// "안내 줄 정보: 명령 복사 버튼 보임|숨김, 첫 줄 x,y,w,h" (창 기준). 버튼은 첫 줄 오른쪽 끝, 세로 가운데에 있다.
+    fn log_info_layout(&self) {
+        let line = self.info_line.clone();
+        let copy = self.copy.clone();
+        let ticks = Cell::new(0u8);
+        self.root.add_tick_callback(move |_, _| {
+            ticks.set(ticks.get() + 1);
+            if ticks.get() < 2 {
+                return gtk::glib::ControlFlow::Continue;
+            }
+            let shown = copy.is_mapped() && copy.width() > 0;
+            let bounds = line
+                .root()
+                .and_then(|r| line.compute_bounds(&r))
+                .map(|b| {
+                    format!(
+                        "{:.0},{:.0},{:.0},{:.0}",
+                        b.x(),
+                        b.y(),
+                        b.width(),
+                        b.height()
+                    )
+                })
+                .unwrap_or_else(|| "없음".into());
+            crate::logging::log(&format!(
+                "안내 줄 정보: 명령 복사 버튼 {}, 첫 줄 {bounds}",
+                if shown { "보임" } else { "숨김" }
+            ));
+            gtk::glib::ControlFlow::Break
+        });
+    }
+
     fn refresh(&self) {
         let state = self.state_name();
         for c in ["lmp-error", "lmp-warn", "lmp-info", "lmp-notice"] {
@@ -414,10 +450,7 @@ impl HintBar {
                     self.info_cmd.set_tooltip_text(cmd);
                     self.info_cmd.set_visible(cmd.is_some());
                     self.copy.set_visible(cmd.is_some());
-                    crate::logging::log(&format!(
-                        "안내 줄 정보: 명령 복사 버튼 {}",
-                        if cmd.is_some() { "보임" } else { "숨김" }
-                    ));
+                    self.log_info_layout();
                 }
             }
             "notice" => {

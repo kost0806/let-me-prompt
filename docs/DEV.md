@@ -87,7 +87,7 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (276개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (277개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 
@@ -1683,17 +1683,20 @@ Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시�
   메인 스레드에서 `hint.show_info("새 버전 x.y.z가 있어요", Some("lmp update"))`. 창이 이미 닫혔으면 버린다. 닫을 때 기다리지 않는다
   (`std::process::exit`가 스레드와 함께 끝내고, 받던 curl·wget은 `PR_SET_PDEATHSIG`로 바로 끝남. 받는 데 임시 파일을 쓰지 않음).
   작업 스레드로 넘기기 직전에 로그 "업데이트 확인 시작" (시험이 첫 프레임 로그보다 뒤인지 본다).
-- 외부 링크 설치 (D47): 알릴 새 버전이 있을 때만 같은 작업 스레드에서 `update_cli::is_foreign_link`(`lmp update`가 거절하는 규칙 그대로,
-  readlink·메타데이터만)를 보고, 참이면 `update::notice`가 "새 버전 x.y.z가 있어요 · 설치한 도구(stow 등)로 업데이트하세요"와 명령 없음을 준다.
-  명령이 없으면 안내 줄은 명령 줄과 [명령 복사]를 숨긴다 (아무것도 복사하지 않음). cargo 설치를 가리키는 링크·일반 파일은 그대로 `lmp update`.
-  로그 "업데이트 알림: <문구> (명령 lmp update|없음)", "안내 줄 정보: 명령 복사 버튼 보임|숨김".
+- 외부 링크 설치 (D47): 알릴 새 버전이 있을 때만 같은 작업 스레드에서 `update::notice_for`가 `update_cli::is_foreign_link`(`lmp update`가
+  거절하는 규칙 그대로)를 본다. 링크인지 메타데이터로 보고, 링크면 끝까지 따라가 정규화(`canonicalize`)한 뒤 그 폴더의 cargo 설치 기록
+  `.crates.toml`·`.crates2.json`을 읽는다. 참이면 `update::notice`가 "새 버전 x.y.z가 있어요 · 설치한 도구(stow 등)로 업데이트하세요"와 명령 없음을 준다.
+  명령이 없으면 안내 줄은 명령 줄과 [명령 복사]를 숨긴다. 눌릴 수 없지만 눌려도 아무것도 복사하지 않는다 (로그 "명령 복사: 복사할 명령이 없음").
+  cargo 설치를 가리키는 링크·일반 파일·HOME 없음은 그대로 `lmp update`.
+  로그 "업데이트 알림: <문구> (명령 lmp update|없음)". 정보 상태가 배치된 뒤(다음다음 프레임) "안내 줄 정보: 명령 복사 버튼 보임|숨김, 첫 줄 x,y,w,h"
+  (버튼이 실제로 그려졌는지(`is_mapped`)와 첫 줄의 창 기준 자리. 버튼은 첫 줄 오른쪽 끝, 세로 가운데).
 - 하루 한 번: `$XDG_STATE_HOME/lmp/update-check.toml`(0600, 폴더 0700, 임시 파일 + rename)에 `last_check`(유닉스 초, **받기 전에**
   먼저 적는다: 실패·시간 초과·창을 닫아 중간에 끝난 확인도 하루 한 번에 센다, D42 ②),
   `latest`, `notified_version`, `notified_at`. 24시간 안이면 묻지 않고 받아 둔 `latest`로만 판단. 같은 버전 알림은 24시간에 한 번
   (`should_notify`). 시계가 뒤로 가면(기록이 미래) 다시 확인. 시간 한도 3초(curl `--max-time`, 남은 시간을 소수 초로).
   실패(오프라인·시간 초과·404·도구 없음)는 로그 "업데이트 확인 실패: …"만.
 - [명령 복사]는 지금 정보 상태의 명령을 복사한다 (`HintBar::info_command`: center-new-windows 안내면 gsettings 명령, 업데이트면 `lmp update`,
-  외부 링크 설치의 업데이트 알림은 명령이 없어 버튼도 없음).
+  외부 링크 설치의 업데이트 알림은 명령이 없어 버튼도 없음. 명령이 없으면 복사하지 않는다: 예전처럼 gsettings 명령으로 돌아가지 않음).
   정보 상태는 한 칸이라 둘 다 있으면 나중에 온 업데이트 알림이 보인다.
 
 ### 테스트
@@ -1728,10 +1731,13 @@ Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시�
   남았고 받던 curl이 남지 않고 TMPDIR이 비어 있음), `update_check_off`(설정·환경 변수), `update_no_notice`(최신 = 지금, 최신 < 지금: 알림·정보
   상태 없음, `latest`는 적음), `update_state_corrupt`(깨진 상태 파일 → 처음처럼 확인·알림 후 0600으로 다시 씀, 상태 파일 자리가 폴더 → 알림은 되고
   쓰기 실패 로그만, 둘 다 편집·종료 그대로), `update_notice_foreign_link`(D47: `~/.local/bin/lmp`가 cargo 설치 폴더 밖 파일을 가리키는 링크 →
-  `lmp update`는 받기 전에 1로 거절, 편집 창 알림은 "설치한 도구(stow 등)로 업데이트하세요"·[명령 복사] 숨김·그 자리를 눌러도 클립보드 그대로,
-  cargo 설치를 가리키는 링크와 일반 파일은 예전 문구·[명령 복사] "lmp update").
+  `lmp update`는 받기 전에 1로 거절, 편집 창 알림은 "설치한 도구(stow 등)로 업데이트하세요", 배치 뒤 로그로 [명령 복사]가 그려지지 않았음,
+  배치 로그의 첫 줄에서 구한 버튼 자리(한 줄 배치)와 두 줄 배치의 자리 (553, 281)를 눌러도 버튼이 눌리지 않고 클립보드 그대로.
+  cargo 설치를 가리키는 링크와 일반 파일은 예전 문구, 같은 방법으로 구한 자리를 누르면 "lmp update"가 복사됨.
+  버튼을 늘 보이게 바꾼 빌드에서는 로그 검사에서, 로그까지 "숨김"으로 속인 빌드에서는 클릭 검사에서 실패하는 것을 확인함).
 - 단위 테스트: semver, 응답 파싱, sha256 파일, 호스트·리다이렉트, 자산 주소, wget 머리글, 설치 기록, 상태·일정, 상태 파일 권한, 옵션, D37 모드,
-  cargo 폴더·설치 폴더 찾기·외부 링크(`is_foreign_link`, 없는 곳을 가리키는 링크 포함)·cargo 링크의 바꿀 자리, 알림 문구(`update::notice`), 남은 임시 파일 정리(이름 모양·종류·나이), `gh --version`·cobra 오류 판별,
+  cargo 폴더·설치 폴더 찾기·외부 링크(`is_foreign_link`, 없는 곳을 가리키는 링크 포함)·cargo 링크의 바꿀 자리, 알림 문구(`update::notice`)와 설치 모양별 판단(`update::notice_for`: 일반 파일, cargo 링크 절대·상대·사슬·`.crates2.json`만,
+  외부 링크 절대·상대·사슬·없는 곳·끝이 없는 사슬, 설치 자리 없음, HOME 없음), 남은 임시 파일 정리(이름 모양·종류·나이), `gh --version`·cobra 오류 판별,
   `run_capture`(한도·시간·손자), `PR_SET_PDEATHSIG`, SHA-256 벡터(블록 경계 55·56·63·64·65바이트).
 
 ### 실제 릴리스가 공개된 뒤 확인할 것

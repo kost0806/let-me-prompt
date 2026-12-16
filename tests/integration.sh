@@ -929,12 +929,18 @@ t_update_notice_foreign_link() {   # UPD-5·D47: ~/.local/bin/lmp가 다른 도�
   grep -qx '.*업데이트 알림: 새 버전 9.9.9가 있어요 · 설치한 도구(stow 등)로 업데이트하세요 (명령 없음)' "$T/log" \
     || { echo "  외부 링크 알림 문구가 아님"; grep 업데이트 "$T/log"; return 1; }
   grep -q '안내 줄 상태: info' "$T/log" || { echo "  정보 상태가 아님"; return 1; }
-  grep -q '안내 줄 정보: 명령 복사 버튼 숨김' "$T/log" || { echo "  [명령 복사]가 숨겨지지 않음"; grep '안내 줄' "$T/log"; return 1; }
+  local pt; pt=$(info_button_point) || { echo "  정보 상태 배치 로그 없음"; grep '안내 줄' "$T/log"; return 1; }
+  # 배치가 끝난 뒤 버튼이 실제로 그려졌는지(mapped)를 본 로그.
+  grep -q '안내 줄 정보: 명령 복사 버튼 숨김' "$T/log" || { echo "  [명령 복사]가 보임"; grep '안내 줄 정보' "$T/log"; return 1; }
   ! grep -q '명령 복사 버튼 보임' "$T/log" || { echo "  [명령 복사]가 보임"; return 1; }
   shot update_notice_foreign_link
-  # 평소 [명령 복사] 자리를 눌러도 아무것도 복사하지 않는다.
-  xdotool mousemove --window "$WID" 553 281 click 1; sleep 0.3
-  ! grep -q '명령을 클립보드에 복사함' "$T/log" || { echo "  외부 링크인데 명령을 복사함"; return 1; }
+  # 한 줄 배치에서 버튼이 있었을 자리(첫 줄 오른쪽 끝, 세로 가운데)와 두 줄 배치의 자리를 눌러도 아무것도 복사하지 않는다.
+  local p
+  for p in "$pt" "553 281"; do
+    # shellcheck disable=SC2086
+    xdotool mousemove --window "$WID" $p click 1; sleep 0.3
+  done
+  ! grep -q '명령을 클립보드에 복사함\|명령 복사: 복사할 명령이 없음' "$T/log" || { echo "  외부 링크인데 [명령 복사]가 눌림 ($pt)"; return 1; }
   if command -v xclip >/dev/null; then
     [[ "$(xclip -o -selection clipboard)" = "그대로" ]] || { echo "  클립보드가 바뀜: $(xclip -o -selection clipboard)"; return 1; }
   fi
@@ -956,8 +962,11 @@ t_update_notice_foreign_link() {   # UPD-5·D47: ~/.local/bin/lmp가 다른 도�
     for i in $(seq 40); do grep -q '업데이트 알림' "$T/log" && break; sleep 0.1; done
     grep -qx '.*업데이트 알림: 새 버전 9.9.9가 있어요 (명령 lmp update)' "$T/log" \
       || { echo "  $kind: 알림 문구가 다름"; grep 업데이트 "$T/log"; return 1; }
+    pt=$(info_button_point) || { echo "  $kind: 정보 상태 배치 로그 없음"; return 1; }
     grep -q '안내 줄 정보: 명령 복사 버튼 보임' "$T/log" || { echo "  $kind: [명령 복사]가 없음"; return 1; }
-    xdotool mousemove --window "$WID" 553 281 click 1; sleep 0.3
+    # 같은 방법으로 구한 자리가 실제 버튼을 누른다 (위 외부 링크의 클릭이 빗나간 게 아님을 확인).
+    # shellcheck disable=SC2086
+    xdotool mousemove --window "$WID" $pt click 1; sleep 0.3
     grep -q '명령을 클립보드에 복사함' "$T/log" || { echo "  $kind: [명령 복사]가 눌리지 않음"; return 1; }
     if command -v xclip >/dev/null; then
       [[ "$(xclip -o -selection clipboard)" = "lmp update" ]] || { echo "  $kind: 클립보드 내용 다름"; return 1; }
@@ -965,6 +974,20 @@ t_update_notice_foreign_link() {   # UPD-5·D47: ~/.local/bin/lmp가 다른 도�
     xdotool windowfocus --sync "$WID"; key ctrl+Return; wait_exit; expect_rc 0 || return 1
     expect_quiet || return 1
   done
+}
+
+# info_button_point: 정보 상태 배치 로그("안내 줄 정보: … 첫 줄 x,y,w,h", 창 기준)에서 [명령 복사] 자리(첫 줄 오른쪽 끝에서
+# 20px 안, 세로 가운데)를 "X Y"로 출력한다. 버튼이 숨겨져 있어도 보였다면 있었을 자리다. 로그를 2초까지 기다린다.
+info_button_point() {
+  local i l
+  for i in $(seq 40); do
+    l=$(grep -o '안내 줄 정보: .* 첫 줄 [0-9]*,[0-9]*,[0-9]*,[0-9]*' "$T/log" | tail -1)
+    [[ -n "$l" ]] && break
+    sleep 0.05
+  done
+  [[ -n "$l" ]] || return 1
+  local b x y w h; b=${l##* }; IFS=, read -r x y w h <<<"$b"
+  echo "$((x + w - 20)) $((y + h / 2))"
 }
 
 # running_curl <주소>: 그 주소를 받는 curl이 (좀비가 아니게) 돌고 있나.
