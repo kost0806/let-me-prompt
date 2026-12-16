@@ -383,8 +383,8 @@ GNOME Wayland text-input에서는 reset 뒤 확정이 늦게(비동기로) 올 �
 ## 12. 릴리스·업데이트 (릴리스 공개 뒤)
 
 GitHub Release가 공개돼 있어야 할 수 있다. 공개(Publish)는 사람이 누른다 (D27).
-`v0.1.0` 태그는 M4 전 커밋(`9ce4f16`, `lmp update` 없음)에 건다. L1~L3은 v0.1.0과 v0.2.0에서 각각 하고,
-L4~L8은 v0.2.0(이 기능이 든 첫 버전)이 공개된 뒤에 한다.
+릴리스는 Actions의 "릴리스 만들기" 워크플로로 만든다 (D48). 첫 릴리스 v0.1.0부터 `lmp update`가 들어 있다.
+L1~L3은 릴리스마다 하고, L4~L8은 첫 릴리스가 공개된 뒤에 한다 (L5는 그 상태에서 0.0.9로 빌드해 확인).
 
 - [ ] **L1 태그로 릴리스 워크플로** (필수, D29·D35) — 공개 직전
   - 하기: `Cargo.toml` 버전과 같은 태그를 건다. 예: `git tag -a v0.2.0 <커밋> -m "Let Me Prompt v0.2.0" && git push origin v0.2.0` → Actions의 release 실행 확인 → Releases 초안을 본다.
@@ -394,7 +394,7 @@ L4~L8은 v0.2.0(이 기능이 든 첫 버전)이 공개된 뒤에 한다.
   - 하기: 빈 폴더에서 두 파일을 받아 README "미리 빌드한 실행 파일" 절차대로:
     `gh attestation verify lmp-x86_64-linux --repo kost0806/popup-editor`, `sha256sum -c lmp-x86_64-linux.sha256`,
     `./lmp-x86_64-linux --version`, `./lmp-x86_64-linux --install` → `cat ~/.local/share/lmp/install.toml`.
-  - 기대: 증명 확인 통과, sha256 OK, `lmp <그 버전>`, 설치 기록에 `method = "release"`(0.2.0부터. 0.1.0은 설치 기록을 남기지 않음). Ubuntu 24.04에서 그대로 실행된다(glibc 2.34 이상).
+  - 기대: 증명 확인 통과, sha256 OK, `lmp <그 버전>`, 설치 기록에 `method = "release"`. Ubuntu 24.04에서 그대로 실행된다(glibc 2.34 이상).
   - 실패하면: 명령 출력 전체.
 - [ ] **L3 받는 주소의 리다이렉트 호스트** (필수, UPD-3)
   - 하기: `curl -sI https://github.com/kost0806/popup-editor/releases/download/v0.1.0/lmp-x86_64-linux | grep -i '^location'`.
