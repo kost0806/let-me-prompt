@@ -8,6 +8,7 @@ pub mod config;
 pub mod document;
 pub mod editing;
 pub mod history;
+pub mod images;
 pub mod logging;
 pub mod markdown;
 pub mod paths;

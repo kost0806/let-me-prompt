@@ -1202,6 +1202,261 @@ t_settings_button_once() {   # 설정 버튼을 여러 번 눌러도 설정 창�
   kill "$sp" 2>/dev/null; true
 }
 
+# --- 4b단계: 이미지 (IMG-1~7, MD-12) ---------------------------------------
+
+CLIP="${CLIP_OFFER:-$ROOT/target/release/examples/clip_offer}"
+CLIP_PID=""
+img_dir() { echo "$T/home/.cache/lmp/images"; }
+img_files() { ls "$(img_dir)" 2>/dev/null | grep -v '^\.' ; }
+# make_png 파일 가로 세로 [색]
+make_png() { convert -size "$2x$3" "xc:${4:-#3584e4}" "$1" 2>/dev/null; }
+# 클립보드에 올리고 그대로 둔다 (테스트 끝에 clip_stop). xclip은 형식 하나만, clip_offer는 여러 형식.
+clip_xclip() { xclip -quiet -selection clipboard "$@" >/dev/null 2>&1 & CLIP_PID=$!; sleep 0.3; }
+clip_multi() {
+  [[ -x "$CLIP" ]] || { echo "  clip_offer가 없음 (cargo build --release --example clip_offer)"; return 1; }
+  "$CLIP" "$@" >"$T/clip.out" 2>&1 & CLIP_PID=$!
+  for _ in $(seq 60); do grep -q ready "$T/clip.out" 2>/dev/null && break; sleep 0.05; done
+  sleep 0.2
+}
+clip_stop() { [[ -n "$CLIP_PID" ]] && kill "$CLIP_PID" 2>/dev/null; wait "$CLIP_PID" 2>/dev/null; CLIP_PID=""; }
+wait_log() { local i; for i in $(seq "${2:-60}"); do grep -aq -- "$1" "$T/log" 2>/dev/null && return 0; sleep 0.05; done; echo "  로그에 '$1' 없음"; return 1; }
+# 저장된 문서가 이 줄을 갖는지
+doc_has_line() { grep -qxF -- "$2" "$1" || { echo "  '$2' 줄 없음:"; sed 's/^/    | /' "$1"; return 1; }; }
+
+t_image_paste() {   # IMG-1·2·6: 클립보드 그림 → PNG 저장(0700/0600) + 커서 자리 링크 + 안내 줄
+  new_case image_paste
+  printf '설정 화면이 잘려 보여.\n' >"$T/p.md"
+  make_png "$T/clip.png" 390 844 || { echo "  convert 실패"; return 1; }
+  start "$T/p.md" || return 1
+  clip_xclip -t image/png -i "$T/clip.png"
+  key ctrl+v
+  wait_log '이미지 링크 넣음' || { clip_stop; return 1; }
+  clip_stop
+  local f; f=$(img_files)
+  [[ $(echo "$f" | wc -l) = 1 && "$f" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}\.png$ ]] || { echo "  파일 이름: $f"; return 1; }
+  local m; m=$(stat -c %a "$(img_dir)"); [[ "$m" = 700 ]] || { echo "  폴더 권한 $m"; return 1; }
+  m=$(stat -c %a "$(img_dir)/$f"); [[ "$m" = 600 ]] || { echo "  파일 권한 $m"; return 1; }
+  python3 - "$(img_dir)/$f" "$T/clip.png" <<'PY' || { echo "  저장한 그림이 다름"; return 1; }
+import sys
+from PIL import Image
+a, b = (Image.open(p).convert("RGBA") for p in sys.argv[1:3])
+sys.exit(0 if a.size == b.size and a.tobytes() == b.tobytes() else 1)
+PY
+  grep -aq '안내 줄 알림: 이미지를 저장하고 링크를 넣었어요 · 390×844 · ' "$T/log" || { echo "  안내 줄 알림 없음"; grep -a '알림' "$T/log"; return 1; }
+  grep -aq '안내 줄 상태: notice' "$T/log" || { echo "  안내 줄 상태가 바뀌지 않음"; return 1; }
+  shot image_paste
+  # 몇 초 뒤 기본 상태로.
+  sleep 4.3
+  grep -a '안내 줄 상태' "$T/log" | tail -1 | grep -q 'default' || { echo "  알림이 사라지지 않음"; return 1; }
+  key Return
+  typ 'next'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  expect_bytes "$T/p.md" "설정 화면이 잘려 보여.\n![이미지 1]($(img_dir)/$f)\nnext" || return 1
+  # 두 번째 붙여넣기는 순번 2 (IMG-2 N).
+  start "$T/p.md" || return 1
+  clip_xclip -t image/png -i "$T/clip.png"
+  key ctrl+End ctrl+v
+  wait_log '이미지 링크 넣음' || { clip_stop; return 1; }
+  clip_stop
+  key ctrl+Return; wait_exit
+  tail -1 "$T/p.md" | grep -q '^!\[이미지 2\](/' || { echo "  두 번째 순번:"; tail -2 "$T/p.md"; return 1; }
+}
+
+t_image_paste_text_first() {   # IMG-1: 글자와 그림이 같이 있으면 글자 (오피스 표 복사)
+  new_case image_text_first
+  printf 'x' >"$T/p.md"
+  make_png "$T/clip.png" 20 20 || return 1
+  start "$T/p.md" || return 1
+  clip_multi --text '표 글자' --png "$T/clip.png" || return 1
+  key ctrl+v
+  sleep 0.5
+  clip_stop
+  grep -aq '붙여넣기 형식: .*글자 true, 그림 true' "$T/log" || { echo "  두 형식이 같이 오지 않음:"; grep -a '붙여넣기 형식' "$T/log"; return 1; }
+  [[ -z "$(img_files)" ]] || { echo "  이미지를 저장함: $(img_files)"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'x표 글자'
+}
+
+t_image_paste_uri_list() {   # IMG-3: 파일 관리자에서 복사한 이미지 파일 → 이미지 폴더로 복사 + 링크, 이미지가 아니면 거절
+  new_case image_uri
+  printf '' >"$T/p.md"
+  mkdir -p "$T/src dir"
+  convert -size 64x48 xc:red "$T/src dir/사진 1.jpg" || return 1
+  printf 'hello' >"$T/src dir/notes.txt"
+  start "$T/p.md" || return 1
+  # 이미지 + 이미지가 아닌 파일.
+  clip_xclip -t text/uri-list -i <(printf 'file://%s\r\nfile://%s\r\n' "$(python3 -c 'import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1]))' "$T/src dir/사진 1.jpg")" "$T/src%20dir/notes.txt")
+  key ctrl+v
+  wait_log '이미지 링크 넣음' || { clip_stop; return 1; }
+  clip_stop
+  local f; f=$(img_files)
+  [[ $(echo "$f" | wc -l) = 1 && "$f" == *.jpg ]] || { echo "  복사한 파일: $f"; return 1; }
+  cmp -s "$(img_dir)/$f" "$T/src dir/사진 1.jpg" || { echo "  복사한 내용이 다름"; return 1; }
+  [[ "$(stat -c %a "$(img_dir)/$f")" = 600 ]] || { echo "  권한 $(stat -c %a "$(img_dir)/$f")"; return 1; }
+  grep -aq '64×48 · .* · 이미지가 아닌 파일 1개는 뺐어요' "$T/log" || { echo "  안내:"; grep -a '알림' "$T/log"; return 1; }
+  # 원본을 지워도 링크는 이미지 폴더를 가리킨다.
+  rm "$T/src dir/사진 1.jpg"
+  # 이미지가 아닌 파일만: 거절 안내 (경고 색), 아무것도 넣지 않음.
+  clip_xclip -t text/uri-list -i <(printf 'file://%s\r\n' "$T/src%20dir/notes.txt")
+  key ctrl+v
+  wait_log '안내 줄 알림: 이미지 파일만 넣을 수 있어요' || { clip_stop; return 1; }
+  clip_stop
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" "![이미지 1]($(img_dir)/$f)"
+}
+
+t_image_undo() {   # IMG-6: Ctrl+Z 한 번 = 링크만 지움 (앞서 친 글자·파일은 그대로)
+  new_case image_undo
+  printf '앞\n' >"$T/p.md"
+  make_png "$T/clip.png" 30 30 || return 1
+  start "$T/p.md" || return 1
+  typ 'abc'
+  clip_xclip -t image/png -i "$T/clip.png"
+  key ctrl+v
+  wait_log '이미지 링크 넣음' || { clip_stop; return 1; }
+  clip_stop
+  key ctrl+z
+  sleep 0.3
+  grep -a '안내 줄 상태' "$T/log" | tail -1 | grep -q 'default' || { echo "  되돌린 뒤에도 알림이 남음"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '앞\nabc' || return 1
+  [[ -n "$(img_files)" ]] || { echo "  파일까지 지워짐 (IMG-7 정리 때 지울 것)"; return 1; }
+}
+
+t_image_thumbnail() {   # IMG-5, MD-12: 커서 밖 썸네일(자리·접기), 커서 줄은 원문 링크, 썸네일 클릭 → 그 줄
+  new_case image_thumb
+  make_png "$T/a.png" 1280 720 || return 1
+  printf "첫 줄\n![이미지 1](%s)\n끝" "$T/a.png" >"$T/p.md"
+  cp "$T/p.md" "$T/orig.md"
+  export LMP_LOG_TAGS=1
+  start "$T/p.md" || return 1
+  wait_log '썸네일 반영' || return 1
+  sleep 0.2
+  local t; t=$(tags_at 1:0)
+  [[ "$t" == *lmp-Hidden* && "$t" == *lmp-Collapse* && "$t" == *lmp-blockh-* ]] || { echo "  커서 밖 이미지 줄이 썸네일 상태가 아님: $t"; return 1; }
+  local h; h=$(echo "$t" | grep -o 'lmp-blockh-[0-9]*' | grep -o '[0-9]*$')
+  [[ "$h" -ge 110 && "$h" -le 124 ]] || { echo "  썸네일 자리 높이 $h"; return 1; }
+  grep -aq "썸네일: $T/a.png 1280×720 Png" "$T/log" || { echo "  디코딩 로그 없음"; return 1; }
+  # 디코딩은 첫 프레임 뒤에 시작 (NFR-2).
+  local nf nd; nf=$(grep -an '첫 프레임' "$T/log" | head -1 | cut -d: -f1); nd=$(grep -an '썸네일 디코딩 시작' "$T/log" | head -1 | cut -d: -f1)
+  [[ -n "$nf" && -n "$nd" && "$nd" -gt "$nf" ]] || { echo "  디코딩이 첫 프레임 전에 시작함 ($nf / $nd)"; return 1; }
+  shot image_thumb
+  # 위로 한 줄 → 이미지 줄 = 원문 링크 (기호 색, 숨김 없음).
+  key Up
+  t=$(tags_at 1:0)
+  [[ "$t" == *lmp-Syntax* && "$t" != *lmp-Hidden* && "$t" != *lmp-blockh-* ]] || { echo "  커서 줄이 원문 링크가 아님: $t"; return 1; }
+  shot image_raw
+  key Up      # 첫 줄 → 다시 썸네일
+  t=$(tags_at 1:0)
+  [[ "$t" == *lmp-blockh-* ]] || { echo "  나왔는데 썸네일로 돌아가지 않음: $t"; return 1; }
+  # 썸네일 클릭 → 그 줄 처음으로 커서 (MD-R6). 첫 줄 아래 썸네일 가운데쯤.
+  click_at 80 140
+  grep -aq '블록 클릭 → 1:0' "$T/log" || { echo "  썸네일 클릭이 그 줄로 가지 않음"; grep -a '블록 클릭' "$T/log"; return 1; }
+  t=$(tags_at 1:0)
+  [[ "$t" == *lmp-Syntax* && "$t" != *lmp-blockh-* ]] || { echo "  클릭 뒤 원문이 아님: $t"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && cmp -s "$T/p.md" "$T/orig.md" || { echo "  바이트가 바뀜"; return 1; }
+}
+
+t_image_missing() {   # IMG-5: 파일이 없거나 못 읽으면 원문 링크 + "이미지를 찾을 수 없음"
+  new_case image_missing
+  printf 'not an image' >"$T/bad.png"
+  printf "글\n![없음](%s)\n![깨짐](%s)\n끝" "$T/none.png" "$T/bad.png" >"$T/p.md"
+  export LMP_LOG_TAGS=1
+  start "$T/p.md" || return 1
+  wait_log "썸네일 없음: $T/bad.png" || return 1
+  sleep 0.3
+  local l t
+  for l in 1 2; do
+    t=$(tags_at $l:0)
+    [[ "$t" == *lmp-img-note* && "$t" == *lmp-Syntax* && "$t" != *lmp-Hidden* && "$t" != *lmp-blockh-* ]] || { echo "  줄 $l이 원문 + 안내가 아님: $t"; return 1; }
+  done
+  shot image_missing
+  # 나중에 파일이 생기면 (다시 확인 간격 3초 뒤 그 줄을 다시 칠할 때) 썸네일.
+  make_png "$T/none.png" 40 30 || return 1
+  sleep 3.2
+  key ctrl+Home Down Down Down   # 줄 1을 지나가며 다시 칠하게
+  key ctrl+End
+  wait_log "썸네일: $T/none.png 40×30" 80 || return 1
+  sleep 0.3
+  t=$(tags_at 1:0)
+  [[ "$t" == *lmp-blockh-* && "$t" != *lmp-img-note* ]] || { echo "  생긴 파일이 썸네일로 바뀌지 않음: $t"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0
+}
+
+t_image_cleanup() {   # IMG-7: 보관 기간이 지난 이미지 삭제, 고정 기록·현재 문서가 참조하는 것과 최근 것은 남김
+  new_case image_cleanup
+  mkdir -p "$(img_dir)"; chmod 700 "$(img_dir)"
+  local D; D=$(img_dir)
+  local f
+  for f in 20261101-000000-0001.png 20261101-000000-0002.png 20261101-000000-0003.jpg 20261215-000000-0004.png; do printf 'x' >"$D/$f"; done
+  printf 'x' >"$D/notes.txt"
+  # 고정 기록: lmp로 한 번 남긴 뒤 머리줄 pinned를 true로.
+  printf '고정할 글 ![a](%s)\n' "$D/20261101-000000-0002.png" >"$T/old.md"
+  start "$T/old.md" || return 1
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  local e; e=$(hist_latest)
+  sed -i '1s/"pinned":false/"pinned":true/' "$e"
+  grep -q '"pinned":true' "$e" || { echo "  고정 기록을 만들지 못함"; return 1; }
+  # 고정 안 한 기록이 참조하는 것은 지운다 (0001).
+  touch -d '10 days ago' "$D/20261101-000000-0001.png" "$D/20261101-000000-0002.png" "$D/20261101-000000-0003.jpg" "$D/notes.txt"
+  printf '지금 문서 ![b](%s)\n' "$D/20261101-000000-0003.jpg" >"$T/p.md"
+  start "$T/p.md" || return 1
+  wait_log '이미지 정리 (보관 7일)' || return 1
+  grep -aq 'removed: 1, kept_protected: 2, kept_recent: 1' "$T/log" || { echo "  정리 결과:"; grep -a '이미지 정리' "$T/log" | tail -1; return 1; }
+  local nf nc; nf=$(grep -an '첫 프레임' "$T/log" | tail -1 | cut -d: -f1); nc=$(grep -an '이미지 정리' "$T/log" | tail -1 | cut -d: -f1)
+  [[ "$nc" -gt "$nf" ]] || { echo "  정리가 첫 프레임 전에 돌았음"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  [[ ! -e "$D/20261101-000000-0001.png" ]] || { echo "  오래된 이미지가 남음"; return 1; }
+  for f in 20261101-000000-0002.png 20261101-000000-0003.jpg 20261215-000000-0004.png notes.txt; do
+    [[ -e "$D/$f" ]] || { echo "  $f가 지워짐"; return 1; }
+  done
+  # 보관 기간 설정 (30일)이면 아무것도 지우지 않는다.
+  touch -d '10 days ago' "$D/20261215-000000-0004.png"
+  write_config <<'EOF'
+[images]
+keep_days = 30
+EOF
+  printf 'x' >"$T/q.md"
+  start "$T/q.md" || return 1
+  wait_log '이미지 정리 (보관 30일): Ok(CleanupReport { removed: 0' || return 1
+  key ctrl+Return; wait_exit; expect_rc 0
+}
+
+t_image_button_dialog() {   # IMG-4: 이미지 버튼 → 파일 선택 창 → 고른 파일을 복사해 링크 (포털 없음: GTK 자체 대화상자)
+  new_case image_dialog
+  printf '' >"$T/p.md"
+  make_png "$T/pick.png" 50 40 || return 1
+  start "$T/p.md" || return 1
+  xdotool mousemove --window "$WID" 463 26 click 1
+  wait_log '파일 선택 창 열기' || return 1
+  local dw=""; for _ in $(seq 60); do dw=$(xdotool search --onlyvisible --pid "$PID" 2>/dev/null | grep -v "^$WID$" | head -1); [[ -n "$dw" ]] && break; sleep 0.1; done
+  [[ -n "$dw" ]] || { echo "  파일 선택 창이 뜨지 않음"; return 1; }
+  sleep 0.8
+  # 한 번에 안 되면 다시 (파일 선택 창의 경로 칸이 늦게 준비될 수 있다).
+  local try
+  for try in 1 2 3; do
+    xdotool windowfocus --sync "$dw" 2>/dev/null; sleep 0.2
+    # 경로는 붙여 넣는다 (한 글자씩 치면 자동 완성이 글자 사이에 끼어든다).
+    clip_stop; clip_xclip -i <(printf '%s' "$T/pick.png")
+    key ctrl+l ctrl+a ctrl+v; sleep 0.6
+    key End
+    shot image_dialog
+    key Return
+    for _ in $(seq 40); do grep -aq '이미지 링크 넣음' "$T/log" && break 2; sleep 0.05; done
+  done
+  clip_stop
+  wait_log '이미지 링크 넣음' 20 || return 1
+  sleep 0.2
+  xdotool windowfocus --sync "$WID" 2>/dev/null; sleep 0.2
+  key ctrl+Return; wait_exit
+  local f; f=$(img_files)
+  [[ "$f" == *.png ]] || { echo "  복사한 파일: $f"; return 1; }
+  expect_rc 0 && expect_bytes "$T/p.md" "![이미지 1]($(img_dir)/$f)"
+}
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
@@ -1212,7 +1467,9 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   hint_no_korean_font hint_center_info hint_center_on settings_window settings_clear_all
   settings_button_detached settings_button_pipe
   table_grid_toggle table_click_cell table_bytes_unchanged table_wide_wraps strike_bold top_click_no_shift
-  fence_deferred raw_task_marker settings_single settings_button_once)
+  fence_deferred raw_task_marker settings_single settings_button_once
+  image_paste image_paste_text_first image_paste_uri_list image_undo image_thumbnail image_missing
+  image_cleanup image_button_dialog)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")

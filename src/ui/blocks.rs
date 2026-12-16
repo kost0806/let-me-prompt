@@ -27,6 +27,8 @@ pub struct BlockColors {
     pub text: gdk::RGBA,
     pub border: gdk::RGBA,
     pub head_bg: gdk::RGBA,
+    /// 보조 글자 (이미지 설명).
+    pub muted: gdk::RGBA,
 }
 
 /// 블록 대체 표시물 하나. 좌표는 블록 왼쪽 위 기준 px.
@@ -477,7 +479,7 @@ impl BlockCache {
                 );
                 Some(block)
             }
-            // 다음 단계: UnitKind::Image → 썸네일 (IMG-5).
+            // 이미지 썸네일(IMG-5)은 ui/image_thumbs.rs가 만든다 (Preview::block_for에서 갈라짐).
             _ => None,
         }
     }

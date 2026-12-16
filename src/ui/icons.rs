@@ -42,6 +42,8 @@ pub enum Icon {
     Minus,
     /// +, 10px (설정 창 늘리기 버튼).
     Plus,
+    /// 완료 (원 + 체크, 선), 14px. 안내 줄 "이미지를 저장했어요" (IMG-6, 시안 ImagePaste).
+    Saved,
 }
 
 impl Icon {
@@ -88,6 +90,7 @@ fn draw(icon: Icon, fg: &gdk::RGBA, cr: &cairo::Context) {
         Icon::Ok => draw_ok(cr),
         Icon::Minus => draw_pm(cr, false),
         Icon::Plus => draw_pm(cr, true),
+        Icon::Saved => draw_saved(cr),
     };
 }
 
@@ -237,6 +240,18 @@ fn draw_ok(cr: &cairo::Context) -> Result<(), cairo::Error> {
     cr.move_to(4.2, 7.2);
     cr.line_to(6.1, 9.1);
     cr.line_to(9.8, 5.1);
+    cr.stroke()
+}
+
+fn draw_saved(cr: &cairo::Context) -> Result<(), cairo::Error> {
+    // 원 r5.8 + M4.4 7.2l1.8 1.8 3.4-3.8
+    cr.set_line_width(1.4);
+    cr.new_sub_path();
+    cr.arc(7.0, 7.0, 5.8, 0.0, 2.0 * PI);
+    cr.stroke()?;
+    cr.move_to(4.4, 7.2);
+    cr.line_to(6.2, 9.0);
+    cr.line_to(9.6, 5.2);
     cr.stroke()
 }
 
