@@ -1,0 +1,1069 @@
+//! 라이브 프리뷰 분석 (MD-1~10, MD-R1~R6) — GTK와 무관한 순수 모듈.
+//!
+//! 흐름: `원문 → analyze() → Analysis` (문서가 바뀔 때마다 한 번),
+//! 그다음 `Analysis::raw_lines(커서·선택 줄)`로 원문으로 보일 줄 범위를 정하고,
+//! 줄마다 `Analysis::resolve(줄, 원문인가)`로 **스타일 구간 목록**([`LineRender`])을 얻는다.
+//! GTK 계층은 이 목록을 `GtkTextTag`로 옮기기만 한다. 원문은 절대 바꾸지 않는다 (INT-5).
+//!
+//! - 줄 나누기는 `GtkTextBuffer`와 같다: `\n`, `\r\n`, `\r`, U+2029. 그래서 여기 줄 번호가
+//!   곧 버퍼 줄 번호이고, 줄 안 위치는 **줄 시작 기준 바이트**(`iter_at_line_index`와 같은 단위)다.
+//! - 강조 규칙은 pulldown-cmark(CommonMark)를 그대로 따른다. 예: `**결과(예시)**를`은 닫는 `**`
+//!   앞이 문장 부호이고 뒤가 글자라 굵게가 되지 않는다 (테스트 `korean_punctuation_flanking`).
+//! - 덜 끝난 문법(`**굵`)은 파서가 글자로 보므로 저절로 원문 그대로다 (MD-R4).
+//!   내용이 빈 요소(`#`만, `[](url)`)는 기호를 숨기지 않는다 (숨기면 글이 사라진 것처럼 보임).
+
+use std::ops::Range;
+
+use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
+
+use crate::markdown::{FileMode, parser_options};
+
+/// 버퍼 줄 하나. `start..end`가 내용, `end..next`가 줄 끝 문자(없을 수 있음).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Line {
+    pub start: usize,
+    pub end: usize,
+    pub next: usize,
+}
+
+/// GtkTextBuffer와 같은 규칙으로 줄을 나눈다. 항상 한 줄 이상이고, 끝이 줄바꿈이면 마지막에 빈 줄이 있다.
+pub fn split_lines(text: &str) -> Vec<Line> {
+    let b = text.as_bytes();
+    let mut out = Vec::with_capacity(b.len() / 40 + 1);
+    let mut start = 0;
+    let mut i = 0;
+    while i < b.len() {
+        let term = match b[i] {
+            b'\n' => 1,
+            b'\r' if b.get(i + 1) == Some(&b'\n') => 2,
+            b'\r' => 1,
+            0xE2 if b.get(i + 1) == Some(&0x80) && b.get(i + 2) == Some(&0xA9) => 3, // U+2029
+            _ => 0,
+        };
+        if term == 0 {
+            i += 1;
+            continue;
+        }
+        out.push(Line {
+            start,
+            end: i,
+            next: i + term,
+        });
+        i += term;
+        start = i;
+    }
+    out.push(Line {
+        start,
+        end: b.len(),
+        next: b.len(),
+    });
+    out
+}
+
+/// 화면 스타일 (GtkTextTag 하나에 대응).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Style {
+    /// 제목 1~6 (줄 전체).
+    Heading(u8),
+    Strong,
+    Emph,
+    Strike,
+    /// 인라인 코드 내용 (백틱 제외).
+    Code,
+    /// 코드 블록 내용 줄 (줄 전체).
+    CodeBlock,
+    /// 코드 블록 펜스 줄 (줄 전체, 흐리게).
+    CodeFence,
+    /// 링크 텍스트.
+    Link,
+    /// 원문 기호를 보조 색으로 보인다 (원문 줄).
+    Syntax,
+    /// 숨김. 렌더링된 줄의 기호 (GTK에서는 아주 작은 투명 글자, ui/preview.rs 참고).
+    Hidden,
+    /// 자리는 차지하되 글자를 투명하게 (글머리표·체크박스를 그 위에 그린다).
+    Conceal,
+    /// 체크박스 자리 `[ ]`의 너비를 상자 크기에 맞춘다.
+    TaskBox,
+    /// 글머리표 자리 뒤 간격을 넓힌다.
+    BulletSlot,
+    /// 렌더링된 리스트 줄의 앞 들여쓰기 공백을 넓힌다 (MD-5 들여쓰기 단계).
+    Indent,
+    /// 인용 줄 (깊이 1~3, 줄 전체): 왼쪽 여백 + 흐린 글자.
+    Quote(u8),
+    /// 보조 색 (체크된 항목).
+    Muted,
+    /// 표 줄 (줄 전체, 고정폭). 격자 렌더링(TBL-1)은 다음 단계.
+    Table,
+    /// git 메시지 주석 줄 (INT-11).
+    Comment,
+}
+
+/// 줄 위에 따로 그리는 것 (TextView `snapshot_layer`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deco {
+    /// 글머리표: 이 바이트 위치 글자 자리에 점.
+    Bullet { at: u32 },
+    /// 체크박스: `[`부터 `]`까지 자리에 상자.
+    Checkbox { start: u32, end: u32, checked: bool },
+    /// 인용 세로줄.
+    QuoteBar { depth: u8 },
+    /// 구분선.
+    Rule,
+    /// 코드 블록 배경.
+    CodeBg,
+}
+
+/// 줄 시작 기준 바이트 구간 + 스타일. `end`는 줄 끝 문자까지 덮을 수 있다 (줄 단위 스타일).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub start: u32,
+    pub end: u32,
+    pub style: Style,
+}
+
+/// 줄 하나를 어떻게 보일지.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LineRender {
+    /// 원문으로 보이는 줄 (옅은 강조색 배경, MD-R2).
+    pub raw: bool,
+    pub spans: Vec<Span>,
+    pub decos: Vec<Deco>,
+}
+
+/// 줄 단위 블록 종류.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineBlock {
+    Heading(u8),
+    SetextHeading(u8),
+    SetextUnderline,
+    CodeBlock,
+    CodeFence,
+    Table,
+}
+
+/// 분석 단계의 줄 안 표시 (원문/렌더링 결정 전).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    Syntax,
+    Strong,
+    Emph,
+    Strike,
+    Code,
+    Link,
+    Bullet,
+    Number,
+    TaskBox(bool),
+    TaskDone,
+    Rule,
+    Indent,
+}
+
+/// 여러 줄을 한 단위로 원문 전환하는 블록 (MD-R2).
+/// 표·이미지처럼 "블록을 다른 표시물로 바꾸기"(TBL-1, IMG-5)도 이 단위에 붙인다 (docs/DEV.md).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unit {
+    pub lines: Range<usize>,
+    pub kind: UnitKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitKind {
+    CodeBlock,
+    Table,
+    SetextHeading,
+}
+
+#[derive(Debug, Clone, Default)]
+struct LineInfo {
+    block: Option<LineBlock>,
+    quote: u8,
+    comment: bool,
+    unit: Option<u32>,
+    marks: Vec<(u32, u32, Mark)>,
+}
+
+/// 문서 분석 결과.
+#[derive(Debug, Clone)]
+pub struct Analysis {
+    pub lines: Vec<Line>,
+    info: Vec<LineInfo>,
+    pub units: Vec<Unit>,
+}
+
+enum FrameKind {
+    Inline(Mark),
+    Heading {
+        level: u8,
+    },
+    Item {
+        task: Option<(Range<usize>, bool)>,
+        nested: Option<usize>,
+    },
+    Image,
+    Table,
+    Other,
+}
+
+struct Frame {
+    kind: FrameKind,
+    range: Range<usize>,
+    children: Vec<Range<usize>>,
+}
+
+struct Builder<'a> {
+    text: &'a str,
+    lines: Vec<Line>,
+    info: Vec<LineInfo>,
+    units: Vec<Unit>,
+}
+
+impl Builder<'_> {
+    fn line_of(&self, off: usize) -> usize {
+        // 줄 시작이 off 이하인 마지막 줄.
+        self.lines
+            .partition_point(|l| l.start <= off)
+            .saturating_sub(1)
+    }
+
+    /// 줄 경계로 잘라 줄 안 표시로 넣는다 (줄 끝 문자는 제외).
+    fn mark(&mut self, r: Range<usize>, m: Mark) {
+        if r.start >= r.end {
+            return;
+        }
+        let mut li = self.line_of(r.start);
+        while li < self.lines.len() {
+            let l = self.lines[li];
+            if l.start >= r.end {
+                break;
+            }
+            let s = r.start.max(l.start);
+            let e = r.end.min(l.end);
+            if s < e {
+                self.info[li]
+                    .marks
+                    .push(((s - l.start) as u32, (e - l.start) as u32, m));
+            }
+            li += 1;
+        }
+    }
+
+    /// 범위가 걸친 줄 (마지막 바이트가 있는 줄까지).
+    fn lines_of(&self, r: &Range<usize>) -> Range<usize> {
+        let a = self.line_of(r.start);
+        let b = self.line_of(r.end.saturating_sub(1).max(r.start));
+        a..b + 1
+    }
+
+    fn set_block(&mut self, lines: Range<usize>, b: LineBlock) {
+        for li in lines {
+            self.info[li].block = Some(b);
+        }
+    }
+
+    fn add_unit(&mut self, lines: Range<usize>, kind: UnitKind) {
+        let id = self.units.len() as u32;
+        for li in lines.clone() {
+            self.info[li].unit = Some(id);
+        }
+        self.units.push(Unit { lines, kind });
+    }
+
+    /// `r`에서 자식 구간을 뺀 나머지를 기호로.
+    fn syntax_gaps(&mut self, r: &Range<usize>, children: &[Range<usize>]) {
+        let mut pos = r.start;
+        let mut gaps = Vec::new();
+        for c in children {
+            if c.start > pos {
+                gaps.push(pos..c.start.min(r.end));
+            }
+            pos = pos.max(c.end);
+        }
+        if pos < r.end {
+            gaps.push(pos..r.end);
+        }
+        for g in gaps {
+            self.mark(g, Mark::Syntax);
+        }
+    }
+}
+
+/// 문서 전체를 분석한다. 100KB 문서에서 1ms 안팎 (docs/DEV.md 성능).
+pub fn analyze(text: &str, mode: FileMode) -> Analysis {
+    let lines = split_lines(text);
+    let mut b = Builder {
+        text,
+        info: vec![LineInfo::default(); lines.len()],
+        lines,
+        units: Vec::new(),
+    };
+
+    // INT-11: git 메시지의 `#` 줄은 주석. 같은 길이의 공백으로 바꾼 사본을 파싱해 위치를 유지한다.
+    let masked;
+    let src: &str = if mode == FileMode::GitMessage {
+        let mut bytes = text.as_bytes().to_vec();
+        for (li, l) in b.lines.iter().enumerate() {
+            if text[l.start..l.end].starts_with('#') {
+                b.info[li].comment = true;
+                bytes[l.start..l.end].fill(b' ');
+            }
+        }
+        // 공백(ASCII)으로만 바꿨으므로 UTF-8 그대로다.
+        masked = String::from_utf8(bytes).unwrap_or_default();
+        &masked
+    } else {
+        text
+    };
+
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut quotes: Vec<Range<usize>> = Vec::new();
+    // 이미지 설명·표 안에서는 인라인 표시를 하지 않는다 (MD-12·TBL은 다음 단계).
+    let suppressed = |stack: &[Frame]| {
+        stack
+            .iter()
+            .any(|f| matches!(f.kind, FrameKind::Image | FrameKind::Table))
+    };
+
+    for (ev, r) in Parser::new_ext(src, parser_options()).into_offset_iter() {
+        match ev {
+            Event::Start(tag) => {
+                if let Some(p) = stack.last_mut() {
+                    p.children.push(r.clone());
+                }
+                let kind = match tag {
+                    Tag::Strong => FrameKind::Inline(Mark::Strong),
+                    Tag::Emphasis => FrameKind::Inline(Mark::Emph),
+                    Tag::Strikethrough => FrameKind::Inline(Mark::Strike),
+                    Tag::Link { .. } => FrameKind::Inline(Mark::Link),
+                    Tag::Image { .. } => FrameKind::Image,
+                    Tag::Table(_) => FrameKind::Table,
+                    Tag::Heading { level, .. } => FrameKind::Heading { level: level as u8 },
+                    Tag::Item => FrameKind::Item {
+                        task: None,
+                        nested: None,
+                    },
+                    Tag::List(_) => {
+                        if let Some(Frame {
+                            kind: FrameKind::Item { nested, .. },
+                            ..
+                        }) = stack.last_mut()
+                            && nested.is_none()
+                        {
+                            *nested = Some(r.start);
+                        }
+                        FrameKind::Other
+                    }
+                    Tag::CodeBlock(ref k) => {
+                        let lines = b.lines_of(&r);
+                        if let CodeBlockKind::Fenced(_) = k {
+                            b.set_block(lines.clone(), LineBlock::CodeBlock);
+                            b.info[lines.start].block = Some(LineBlock::CodeFence);
+                            let last = lines.end - 1;
+                            if last > lines.start {
+                                let l = b.lines[last];
+                                let t = src[l.start..l.end].trim_start();
+                                if t.starts_with("```") || t.starts_with("~~~") {
+                                    b.info[last].block = Some(LineBlock::CodeFence);
+                                }
+                            }
+                        } else {
+                            b.set_block(lines.clone(), LineBlock::CodeBlock);
+                        }
+                        b.add_unit(lines, UnitKind::CodeBlock);
+                        FrameKind::Other
+                    }
+                    _ => FrameKind::Other,
+                };
+                stack.push(Frame {
+                    kind,
+                    range: r,
+                    children: Vec::new(),
+                });
+            }
+            Event::End(end) => {
+                let Some(f) = stack.pop() else { continue };
+                match (f.kind, end) {
+                    (FrameKind::Inline(m), _) => {
+                        if suppressed(&stack) || f.children.is_empty() {
+                            continue;
+                        }
+                        let first = f.children[0].start;
+                        let last = f.children.iter().map(|c| c.end).max().unwrap_or(first);
+                        b.mark(first..last, m);
+                        b.syntax_gaps(&f.range, &f.children);
+                    }
+                    (FrameKind::Heading { level }, TagEnd::Heading(_)) => {
+                        let r = f.range;
+                        let lines = b.lines_of(&r);
+                        let atx = src[r.start..]
+                            .trim_start_matches([' ', '\t'])
+                            .starts_with('#');
+                        if atx {
+                            b.set_block(lines, LineBlock::Heading(level));
+                            if let (Some(first), Some(last)) = (
+                                f.children.first().map(|c| c.start),
+                                f.children.iter().map(|c| c.end).max(),
+                            ) {
+                                b.mark(r.start..first, Mark::Syntax);
+                                let le = b.lines[b.line_of(last)].end;
+                                b.mark(last..le, Mark::Syntax);
+                            }
+                        } else if lines.len() >= 2 && !f.children.is_empty() {
+                            let last = lines.end - 1;
+                            b.set_block(lines.start..last, LineBlock::SetextHeading(level));
+                            b.info[last].block = Some(LineBlock::SetextUnderline);
+                            b.add_unit(lines, UnitKind::SetextHeading);
+                        }
+                    }
+                    (FrameKind::Item { task, nested }, _) => {
+                        let r = f.range;
+                        let item_end = nested.unwrap_or(r.end);
+                        let ls = b.lines[b.line_of(r.start)].start;
+                        if ls < r.start && src[ls..r.start].bytes().all(|c| c == b' ' || c == b'\t')
+                        {
+                            b.mark(ls..r.start, Mark::Indent);
+                        }
+                        match task {
+                            Some((m, checked)) => {
+                                b.mark(r.start..m.start, Mark::Syntax);
+                                b.mark(m.clone(), Mark::TaskBox(checked));
+                                if checked {
+                                    b.mark(m.end..item_end, Mark::TaskDone);
+                                }
+                            }
+                            None => {
+                                let rest = &src.as_bytes()[r.start..r.end];
+                                match rest.first() {
+                                    Some(b'-' | b'*' | b'+') => {
+                                        b.mark(r.start..r.start + 1, Mark::Bullet)
+                                    }
+                                    Some(c) if c.is_ascii_digit() => {
+                                        let n =
+                                            rest.iter().take_while(|c| c.is_ascii_digit()).count();
+                                        if matches!(rest.get(n), Some(b'.' | b')')) {
+                                            b.mark(r.start..r.start + n + 1, Mark::Number);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    (FrameKind::Table, _) => {
+                        let lines = b.lines_of(&f.range);
+                        b.set_block(lines.clone(), LineBlock::Table);
+                        b.add_unit(lines, UnitKind::Table);
+                    }
+                    (_, TagEnd::BlockQuote(_)) => quotes.push(f.range),
+                    _ => {}
+                }
+            }
+            Event::TaskListMarker(checked) => {
+                if let Some(p) = stack.last_mut() {
+                    p.children.push(r.clone());
+                }
+                if let Some(Frame {
+                    kind: FrameKind::Item { task, .. },
+                    ..
+                }) = stack
+                    .iter_mut()
+                    .rev()
+                    .find(|f| matches!(f.kind, FrameKind::Item { .. }))
+                {
+                    *task = Some((r, checked));
+                }
+            }
+            Event::Code(_) => {
+                if let Some(p) = stack.last_mut() {
+                    p.children.push(r.clone());
+                }
+                if suppressed(&stack) {
+                    continue;
+                }
+                let s = &src.as_bytes()[r.clone()];
+                let n = s.iter().take_while(|&&c| c == b'`').count();
+                let m = s.iter().rev().take_while(|&&c| c == b'`').count();
+                if n > 0 && n == m && 2 * n < s.len() {
+                    b.mark(r.start..r.start + n, Mark::Syntax);
+                    b.mark(r.start + n..r.end - n, Mark::Code);
+                    b.mark(r.end - n..r.end, Mark::Syntax);
+                }
+            }
+            Event::Rule => {
+                let li = b.line_of(r.start);
+                let le = b.lines[li].end;
+                b.mark(r.start..le, Mark::Rule);
+            }
+            _ => {
+                if let Some(p) = stack.last_mut() {
+                    p.children.push(r);
+                }
+            }
+        }
+    }
+
+    // 인용 (MD-7): 줄마다 깊이를 세고, 바깥부터 `>`(와 뒤 공백 하나)를 기호로.
+    quotes.sort_by_key(|q| (q.start, std::cmp::Reverse(q.end)));
+    let mut per_line: Vec<Vec<usize>> = vec![Vec::new(); b.lines.len()];
+    for q in &quotes {
+        for li in b.lines_of(q) {
+            per_line[li].push(q.start);
+        }
+    }
+    let bytes = src.as_bytes();
+    for (li, starts) in per_line.into_iter().enumerate() {
+        if starts.is_empty() {
+            continue;
+        }
+        b.info[li].quote = starts.len().min(3) as u8;
+        let l = b.lines[li];
+        let mut pos = l.start;
+        for qs in starts {
+            pos = pos.max(qs);
+            while pos < l.end && matches!(bytes[pos], b' ' | b'\t') {
+                pos += 1;
+            }
+            if pos < l.end && bytes[pos] == b'>' {
+                let e = if bytes.get(pos + 1) == Some(&b' ') {
+                    pos + 2
+                } else {
+                    pos + 1
+                };
+                let e = e.min(l.end);
+                b.mark(pos..e, Mark::Syntax);
+                pos = e;
+            } else {
+                break;
+            }
+        }
+    }
+
+    for i in &mut b.info {
+        i.marks.sort_by_key(|m| (m.0, m.1));
+    }
+    let _ = b.text;
+    Analysis {
+        lines: b.lines,
+        info: b.info,
+        units: b.units,
+    }
+}
+
+impl Analysis {
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// 이 줄이 속한 여러 줄 단위 블록.
+    pub fn unit_of(&self, line: usize) -> Option<&Unit> {
+        self.info
+            .get(line)
+            .and_then(|i| i.unit)
+            .map(|u| &self.units[u as usize])
+    }
+
+    /// 원문으로 보일 줄 범위 (MD-R2): 커서·선택이 걸친 줄 `first..=last`에,
+    /// 걸친 여러 줄 블록(코드 블록·표·setext 제목)을 통째로 더한다.
+    pub fn raw_lines(&self, first: usize, last: usize) -> Range<usize> {
+        let n = self.lines.len();
+        let mut a = first.min(n - 1);
+        let mut b = last.min(n - 1).max(a);
+        if let Some(u) = self.unit_of(a) {
+            a = a.min(u.lines.start);
+        }
+        if let Some(u) = self.unit_of(b) {
+            b = b.max(u.lines.end - 1);
+        }
+        a..b + 1
+    }
+
+    /// 줄 하나의 스타일 구간 (`raw`: 원문으로 보이는가).
+    pub fn resolve(&self, line: usize, raw: bool) -> LineRender {
+        let Some(info) = self.info.get(line) else {
+            return LineRender::default();
+        };
+        let l = self.lines[line];
+        let all = (l.next - l.start) as u32;
+        let len = (l.end - l.start) as u32;
+        let mut out = LineRender {
+            raw,
+            spans: Vec::new(),
+            decos: Vec::new(),
+        };
+        let span = |out: &mut LineRender, start: u32, end: u32, style: Style| {
+            out.spans.push(Span { start, end, style });
+        };
+
+        if info.quote > 0 {
+            span(&mut out, 0, all, Style::Quote(info.quote));
+            out.decos.push(Deco::QuoteBar { depth: info.quote });
+        }
+        if info.comment {
+            span(&mut out, 0, all, Style::Comment);
+        }
+        match info.block {
+            Some(LineBlock::Heading(h)) => span(&mut out, 0, all, Style::Heading(h)),
+            // setext 제목은 원문 상태에선 일반 글로 둔다: 문단 아래에 `-`를 치는 순간
+            // 윗줄이 제목으로 커졌다 작아지는 흔들림을 막는다 (MD-R4).
+            Some(LineBlock::SetextHeading(h)) if !raw => span(&mut out, 0, all, Style::Heading(h)),
+            Some(LineBlock::SetextHeading(_)) => {}
+            Some(LineBlock::SetextUnderline) => {
+                if raw {
+                    span(&mut out, 0, len, Style::Syntax);
+                } else {
+                    // 줄 끝 문자까지 숨겨 줄 자체가 화면에서 빠지게 한다.
+                    span(&mut out, 0, all, Style::Hidden);
+                }
+            }
+            Some(LineBlock::CodeBlock) => {
+                span(&mut out, 0, all, Style::CodeBlock);
+                out.decos.push(Deco::CodeBg);
+            }
+            Some(LineBlock::CodeFence) => {
+                span(&mut out, 0, all, Style::CodeFence);
+                out.decos.push(Deco::CodeBg);
+            }
+            Some(LineBlock::Table) => span(&mut out, 0, all, Style::Table),
+            None => {}
+        }
+
+        for &(s, e, m) in &info.marks {
+            match m {
+                Mark::Strong => span(&mut out, s, e, Style::Strong),
+                Mark::Emph => span(&mut out, s, e, Style::Emph),
+                Mark::Strike => span(&mut out, s, e, Style::Strike),
+                Mark::Code => span(&mut out, s, e, Style::Code),
+                Mark::Link => span(&mut out, s, e, Style::Link),
+                Mark::TaskDone => span(&mut out, s, e, Style::Muted),
+                Mark::Syntax if raw => span(&mut out, s, e, Style::Syntax),
+                Mark::Syntax => span(&mut out, s, e, Style::Hidden),
+                Mark::Number if raw => span(&mut out, s, e, Style::Syntax),
+                Mark::Number => {}
+                Mark::Bullet if raw => span(&mut out, s, e, Style::Syntax),
+                Mark::Indent if raw => {}
+                Mark::Indent => span(&mut out, s, e, Style::Indent),
+                Mark::Bullet => {
+                    span(&mut out, s, e, Style::Conceal);
+                    span(&mut out, s, e, Style::BulletSlot);
+                    out.decos.push(Deco::Bullet { at: s });
+                }
+                Mark::TaskBox(_) if raw => span(&mut out, s, e, Style::Syntax),
+                Mark::TaskBox(checked) => {
+                    span(&mut out, s, e, Style::Conceal);
+                    span(&mut out, s, e, Style::TaskBox);
+                    out.decos.push(Deco::Checkbox {
+                        start: s,
+                        end: e,
+                        checked,
+                    });
+                }
+                Mark::Rule if raw => span(&mut out, s, e, Style::Syntax),
+                Mark::Rule => {
+                    // 줄 높이를 유지하려고 숨기지 않고 투명하게 둔다 (그 위에 선을 그림).
+                    span(&mut out, s, e, Style::Conceal);
+                    out.decos.push(Deco::Rule);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// 테스트·벤치용: 원문과 원문으로 보일 줄 범위로 모든 줄의 스타일 구간을 만든다.
+pub fn render(text: &str, raw: Range<usize>) -> Vec<LineRender> {
+    let a = analyze(text, FileMode::Markdown);
+    (0..a.line_count())
+        .map(|i| a.resolve(i, raw.contains(&i)))
+        .collect()
+}
+
+/// 성능 측정용 문서: `lines`줄, 줄마다 여러 문법이 섞인 약 50바이트 (2,000줄 ≈ 100KB).
+pub fn bench_doc(lines: usize) -> String {
+    let pat = [
+        "# 제목 {} 로그인 버그 수정 작업 메모입니다 정리\n",
+        "**세션 만료** 후 새로고침하면 `무한` 리다이렉트 {}\n",
+        "- [ ] `auth/middleware.ts`의 토큰 만료 검사 {}\n",
+        "- [x] 재현 절차 정리하고 *기울임* ~~취소~~ 확인 {}\n",
+        "> 인용문 [링크](http://example.com/a) 내용입니다 {}\n",
+        "일반 문단 글자가 이어지는 줄입니다 가나다라마바 {}\n",
+        "1. 번호 목록 항목 **굵게** 그리고 보통 글자 {}\n",
+        "```\n",
+        "let x = 1; // 코드 블록 안의 # 과 ** 는 그대로 {}\n",
+        "```\n",
+    ];
+    let mut s = String::with_capacity(lines * 60);
+    for i in 0..lines {
+        s.push_str(&pat[i % pat.len()].replace("{}", &i.to_string()));
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// (스타일, 해당 원문 조각) 목록으로 바꿔 읽기 쉽게.
+    fn pieces(text: &str, raw: bool) -> Vec<Vec<(Style, String)>> {
+        let a = analyze(text, FileMode::Markdown);
+        (0..a.line_count())
+            .map(|i| {
+                let l = a.lines[i];
+                a.resolve(i, raw)
+                    .spans
+                    .iter()
+                    .map(|s| {
+                        let t = &text[l.start + s.start as usize..l.start + s.end as usize];
+                        (s.style, t.to_string())
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn has(p: &[(Style, String)], style: Style, t: &str) -> bool {
+        p.iter().any(|(s, x)| *s == style && x == t)
+    }
+
+    #[test]
+    fn lines_like_gtk() {
+        let t = "a\nb\r\nc\rd\u{2029}e";
+        let l = split_lines(t);
+        let s: Vec<&str> = l.iter().map(|l| &t[l.start..l.end]).collect();
+        assert_eq!(s, ["a", "b", "c", "d", "e"]);
+        assert_eq!(split_lines("").len(), 1);
+        assert_eq!(split_lines("x\n").len(), 2);
+        assert_eq!(split_lines("\r\n\r\n").len(), 3);
+    }
+
+    #[test]
+    fn heading_hides_marker() {
+        let p = pieces("# 로그인 버그 수정\n## 확인할 것 ##\n", false);
+        assert!(has(&p[0], Style::Heading(1), "# 로그인 버그 수정\n"));
+        assert!(has(&p[0], Style::Hidden, "# "));
+        assert!(has(&p[1], Style::Heading(2), "## 확인할 것 ##\n"));
+        assert!(has(&p[1], Style::Hidden, "## "));
+        assert!(has(&p[1], Style::Hidden, " ##"));
+        let raw = pieces("# 제목", true);
+        assert!(has(&raw[0], Style::Syntax, "# "));
+        assert!(has(&raw[0], Style::Heading(1), "# 제목"));
+        for lv in 1..=6u8 {
+            let t = format!("{} h", "#".repeat(lv as usize));
+            assert!(has(&pieces(&t, false)[0], Style::Heading(lv), &t));
+        }
+    }
+
+    #[test]
+    fn empty_heading_keeps_marker() {
+        // MD-R4: `#`만 친 줄은 숨길 내용이 없으니 기호를 그대로 둔다.
+        let p = pieces("#\n", false);
+        assert!(p[0].iter().all(|(s, _)| *s != Style::Hidden));
+    }
+
+    #[test]
+    fn strong_emph_strike() {
+        let t = "**세션 만료** 후 *기울* ~~취소~~";
+        let p = pieces(t, false);
+        assert!(has(&p[0], Style::Strong, "세션 만료"));
+        assert!(has(&p[0], Style::Emph, "기울"));
+        assert!(has(&p[0], Style::Strike, "취소"));
+        let hidden: Vec<_> = p[0].iter().filter(|(s, _)| *s == Style::Hidden).collect();
+        assert_eq!(hidden.len(), 6);
+        let raw = pieces(t, true);
+        assert!(has(&raw[0], Style::Syntax, "**"));
+        assert!(has(&raw[0], Style::Strong, "세션 만료"));
+        assert!(raw[0].iter().all(|(s, _)| *s != Style::Hidden));
+    }
+
+    #[test]
+    fn nested_emphasis() {
+        let p = pieces("***강*** **굵게 *기울* 굵게**", false);
+        assert!(has(&p[0], Style::Strong, "강"));
+        assert!(has(&p[0], Style::Emph, "**강**"));
+        assert!(has(&p[0], Style::Strong, "굵게 *기울* 굵게"));
+        assert!(has(&p[0], Style::Emph, "기울"));
+        // `***` 앞의 `*`(기울임)과 `**`(굵게)가 모두 숨겨진다.
+        let hidden: String = p[0]
+            .iter()
+            .filter(|(s, _)| *s == Style::Hidden)
+            .map(|(_, t)| t.as_str())
+            .collect();
+        assert_eq!(hidden, "*".repeat(12));
+    }
+
+    #[test]
+    fn unfinished_syntax_stays_raw() {
+        // MD-R4: 덜 끝난 문법은 글자 그대로 (스타일·숨김 없음).
+        for t in ["**굵", "*기울", "`코드", "[링크](", "~~취", "**굵게 *"] {
+            let p = pieces(t, false);
+            assert!(
+                p[0].iter().all(|(s, _)| *s != Style::Hidden),
+                "{t}: {:?}",
+                p[0]
+            );
+        }
+        assert!(
+            pieces("[](http://x)", false)[0]
+                .iter()
+                .all(|(s, _)| *s != Style::Hidden)
+        );
+    }
+
+    #[test]
+    fn korean_punctuation_flanking() {
+        // CommonMark 규칙 그대로: 닫는 `**` 앞이 문장 부호, 뒤가 글자면 닫히지 않는다.
+        let p = pieces("**결과(예시)**를 봐", false);
+        assert!(p[0].iter().all(|(s, _)| *s != Style::Strong));
+        // 띄어 쓰면 굵게가 된다.
+        let p = pieces("**결과(예시)** 를 봐", false);
+        assert!(has(&p[0], Style::Strong, "결과(예시)"));
+        // 문장 부호가 없으면 붙여 써도 된다.
+        let p = pieces("**결과**를 봐", false);
+        assert!(has(&p[0], Style::Strong, "결과"));
+    }
+
+    #[test]
+    fn inline_code() {
+        let t = "- [ ] `auth/middleware.ts`의 토큰 ``a`b``";
+        let p = pieces(t, false);
+        assert!(has(&p[0], Style::Code, "auth/middleware.ts"));
+        assert!(has(&p[0], Style::Code, "a`b"));
+        assert!(has(&p[0], Style::Hidden, "``"));
+        // 리스트 안 코드 안의 `*`는 강조가 아니다.
+        let p = pieces("- `*a*` b", false);
+        assert!(has(&p[0], Style::Code, "*a*"));
+        assert!(p[0].iter().all(|(s, _)| *s != Style::Emph));
+    }
+
+    #[test]
+    fn code_block() {
+        let t = "앞\n```rust\n# 제목 아님\n**굵게 아님**\n```\n뒤";
+        let a = analyze(t, FileMode::Markdown);
+        let p = pieces(t, false);
+        assert!(has(&p[1], Style::CodeFence, "```rust\n"));
+        assert!(has(&p[2], Style::CodeBlock, "# 제목 아님\n"));
+        assert!(
+            p[2].iter()
+                .all(|(s, _)| !matches!(s, Style::Heading(_) | Style::Hidden))
+        );
+        assert!(p[3].iter().all(|(s, _)| *s != Style::Strong));
+        assert!(has(&p[4], Style::CodeFence, "```\n"));
+        assert!(p[5].is_empty());
+        // 커서가 코드 블록 한 줄에 있으면 블록 전체가 원문 (MD-R2).
+        assert_eq!(a.raw_lines(2, 2), 1..5);
+        assert_eq!(a.raw_lines(0, 0), 0..1);
+        assert_eq!(a.raw_lines(5, 5), 5..6);
+        assert!(a.resolve(2, false).decos.contains(&Deco::CodeBg));
+        // 닫히지 않은 펜스는 문서 끝까지.
+        let a = analyze("```\nx\ny", FileMode::Markdown);
+        assert_eq!(a.raw_lines(2, 2), 0..3);
+        // 들여쓰기 코드 블록.
+        let p = pieces("    code\n", false);
+        assert!(has(&p[0], Style::CodeBlock, "    code\n"));
+    }
+
+    #[test]
+    fn lists_and_tasks() {
+        let t = "- 하나\n  * 둘\n1. 번호\n- [x] 재현 절차 정리\n- [ ] `a`의 검사\n";
+        let a = analyze(t, FileMode::Markdown);
+        let r0 = a.resolve(0, false);
+        assert!(r0.decos.contains(&Deco::Bullet { at: 0 }));
+        assert!(r0.spans.contains(&Span {
+            start: 0,
+            end: 1,
+            style: Style::Conceal
+        }));
+        assert!(a.resolve(1, false).decos.contains(&Deco::Bullet { at: 2 }));
+        // 번호는 렌더링 상태에서 그대로 보인다.
+        assert!(a.resolve(2, false).spans.is_empty());
+        let p = pieces(t, false);
+        assert!(has(&p[3], Style::Hidden, "- "));
+        assert!(has(&p[3], Style::Conceal, "[x]"));
+        assert!(has(&p[3], Style::Muted, " 재현 절차 정리"));
+        assert!(a.resolve(3, false).decos.contains(&Deco::Checkbox {
+            start: 2,
+            end: 5,
+            checked: true
+        }));
+        assert!(a.resolve(4, false).decos.contains(&Deco::Checkbox {
+            start: 2,
+            end: 5,
+            checked: false
+        }));
+        assert!(p[4].iter().all(|(s, _)| *s != Style::Muted));
+        let raw = pieces(t, true);
+        assert!(has(&raw[3], Style::Syntax, "- "));
+        assert!(has(&raw[3], Style::Syntax, "[x]"));
+        assert!(has(&raw[0], Style::Syntax, "-"));
+        assert!(has(&raw[2], Style::Syntax, "1."));
+        assert!(a.resolve(3, true).decos.is_empty());
+    }
+
+    #[test]
+    fn quote() {
+        let t = "> 인용\n> > 안쪽\n바깥";
+        let p = pieces(t, false);
+        assert!(has(&p[0], Style::Quote(1), "> 인용\n"));
+        assert!(has(&p[0], Style::Hidden, "> "));
+        assert!(has(&p[1], Style::Quote(2), "> > 안쪽\n"));
+        let hidden: Vec<_> = p[1].iter().filter(|(s, _)| *s == Style::Hidden).collect();
+        assert_eq!(hidden.len(), 2);
+        // `바깥`은 게으른 이어짐이라 인용 안이지만 기호가 없다.
+        assert!(p[2].iter().all(|(s, _)| *s != Style::Hidden));
+    }
+
+    #[test]
+    fn rule_and_setext() {
+        let a = analyze("앞\n\n---\n제목\n===\n뒤", FileMode::Markdown);
+        assert!(a.resolve(2, false).decos.contains(&Deco::Rule));
+        assert!(
+            a.resolve(2, false)
+                .spans
+                .iter()
+                .any(|s| s.style == Style::Conceal)
+        );
+        assert!(a.resolve(2, true).decos.is_empty());
+        assert!(
+            a.resolve(3, false)
+                .spans
+                .iter()
+                .any(|s| s.style == Style::Heading(1))
+        );
+        // 밑줄 줄은 줄 끝까지 숨겨 화면에서 빠진다.
+        assert_eq!(
+            a.resolve(4, false).spans,
+            vec![Span {
+                start: 0,
+                end: 4,
+                style: Style::Hidden
+            }]
+        );
+        assert_eq!(a.raw_lines(4, 4), 3..5);
+        // 원문 상태에서는 제목 크기를 쓰지 않는다 (문단 아래 `-`를 칠 때 흔들림 방지).
+        assert!(a.resolve(3, true).spans.is_empty());
+    }
+
+    #[test]
+    fn links() {
+        let p = pieces("[링크](http://x) 와 <http://y>", false);
+        assert!(has(&p[0], Style::Link, "링크"));
+        assert!(has(&p[0], Style::Hidden, "["));
+        assert!(has(&p[0], Style::Hidden, "](http://x)"));
+        assert!(has(&p[0], Style::Link, "http://y"));
+        assert!(has(&p[0], Style::Hidden, "<"));
+        let p = pieces("[**굵은 링크**](u)", false);
+        assert!(has(&p[0], Style::Link, "**굵은 링크**"));
+        assert!(has(&p[0], Style::Strong, "굵은 링크"));
+    }
+
+    #[test]
+    fn images_and_tables_untouched() {
+        // 이미지(MD-12)·표 격자(TBL-1)는 다음 단계: 지금은 원문 그대로 (표는 고정폭).
+        let p = pieces("![**설명**](a.png)", false);
+        assert!(p[0].iter().all(|(s, _)| *s != Style::Hidden));
+        let t = "| a | **b** |\n|---|---|\n| 1 | 2 |\n";
+        let a = analyze(t, FileMode::Markdown);
+        let p = pieces(t, false);
+        assert!(has(&p[0], Style::Table, "| a | **b** |\n"));
+        assert!(p[0].iter().all(|(s, _)| *s != Style::Hidden));
+        assert_eq!(a.raw_lines(1, 1), 0..3);
+        assert_eq!(a.unit_of(0).map(|u| u.kind), Some(UnitKind::Table));
+    }
+
+    #[test]
+    fn crlf_offsets() {
+        let t = "# 제목\r\n**굵게**\r\n";
+        let p = pieces(t, false);
+        assert!(has(&p[0], Style::Heading(1), "# 제목\r\n"));
+        assert!(has(&p[1], Style::Strong, "굵게"));
+        assert!(has(&p[1], Style::Hidden, "**"));
+    }
+
+    #[test]
+    fn multiline_strong_per_line() {
+        // 여러 줄에 걸친 강조: 줄마다 따로 원문/렌더링이 정해진다.
+        let t = "**첫 줄\n둘째 줄**";
+        let a = analyze(t, FileMode::Markdown);
+        let l0 = a.resolve(0, true);
+        let l1 = a.resolve(1, false);
+        assert!(l0.spans.iter().any(|s| s.style == Style::Syntax));
+        assert!(l1.spans.iter().any(|s| s.style == Style::Hidden));
+        assert_eq!(a.raw_lines(0, 0), 0..1);
+    }
+
+    #[test]
+    fn git_comments() {
+        let t = "제목\n# 주석 **아님**\n";
+        let a = analyze(t, FileMode::GitMessage);
+        let r = a.resolve(1, false);
+        assert_eq!(
+            r.spans,
+            vec![Span {
+                start: 0,
+                end: r.spans[0].end,
+                style: Style::Comment
+            }]
+        );
+        let a = analyze(t, FileMode::Markdown);
+        assert!(
+            a.resolve(1, false)
+                .spans
+                .iter()
+                .any(|s| s.style == Style::Heading(1))
+        );
+    }
+
+    #[test]
+    fn selection_raw_lines() {
+        let a = analyze("a\nb\nc\nd", FileMode::Markdown);
+        assert_eq!(a.raw_lines(1, 2), 1..3);
+        assert_eq!(a.raw_lines(9, 9), 3..4);
+    }
+
+    #[test]
+    fn spans_stay_inside_lines() {
+        // 어떤 입력에서도 구간이 줄 범위를 넘지 않고 글자 경계에 있다 (GTK iter 계산이 안전하게).
+        let samples = [
+            "# 로그인 버그 수정\n**세션 만료** 후 새로고침하면 무한 리다이렉트가 생겨.\n## 확인할 것\n- [x] 재현 절차 정리\n- [ ] `auth/middleware.ts`의 토큰 만료 검사\n",
+            "> - [ ] 인용 안 할 일\n>   ```\n>   코드\n>   ```\n",
+            "1) 하나\n   - 둘 **굵\n게**\n\n***\n___\n",
+            "<div>\n**html**\n</div>\n`` ` ``\n[a][b]\n\n[b]: http://x\n",
+            "제목\r\n---\r\n- \r\n#\r\n",
+            "\u{2029}# 가\u{2029}**나**",
+        ];
+        for t in samples {
+            let a = analyze(t, FileMode::Markdown);
+            for i in 0..a.line_count() {
+                let l = a.lines[i];
+                for raw in [false, true] {
+                    for s in a.resolve(i, raw).spans {
+                        assert!(s.start < s.end, "{t:?} {i} {s:?}");
+                        let (s0, s1) = (l.start + s.start as usize, l.start + s.end as usize);
+                        assert!(s1 <= l.next, "{t:?} {i} {s:?}");
+                        assert!(t.is_char_boundary(s0) && t.is_char_boundary(s1));
+                    }
+                }
+            }
+        }
+    }
+
+    /// 성능 참고치: `cargo test --release -- --ignored --nocapture preview::tests::bench`
+    #[test]
+    #[ignore]
+    fn bench_analyze_100kb() {
+        let doc = crate::preview::bench_doc(2000);
+        let t0 = std::time::Instant::now();
+        let n = 50;
+        let mut lines = 0;
+        for _ in 0..n {
+            let a = analyze(&doc, FileMode::Markdown);
+            lines += (0..a.line_count())
+                .map(|i| a.resolve(i, i == 7).spans.len())
+                .sum::<usize>();
+        }
+        let per = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        println!(
+            "analyze+resolve: {} bytes, {} lines, {per:.2}ms/회 ({lines})",
+            doc.len(),
+            split_lines(&doc).len()
+        );
+    }
+}

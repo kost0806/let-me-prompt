@@ -90,7 +90,8 @@ impl Session {
         }
     }
 
-    fn file_path(&self) -> Option<&Path> {
+    /// 편집 중인 파일 경로 (표준 출력 모드면 `None`). 편집 모드 판별(INT-11)에 쓴다.
+    pub fn file_path(&self) -> Option<&Path> {
         match &self.target {
             Ok(Target::File(d)) => Some(&d.path),
             _ => None,

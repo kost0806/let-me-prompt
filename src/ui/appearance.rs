@@ -72,6 +72,11 @@ impl Appearance {
         self.on_change.borrow_mut().push(Box::new(f));
     }
 
+    /// 지금 적용된 팔레트 (아직 정해지지 않았으면 라이트).
+    pub fn palette(&self) -> &'static theme::Palette {
+        theme::palette(self.current.borrow().unwrap_or(Scheme::Light))
+    }
+
     pub fn apply(&self, scheme: Scheme) {
         if *self.current.borrow() == Some(scheme) {
             return;

@@ -11,6 +11,8 @@ mod appearance;
 mod behavior;
 mod hintbar;
 mod icons;
+mod preview;
+mod textview;
 
 use std::cell::{Cell, RefCell};
 use std::fs::File;
@@ -105,6 +107,9 @@ struct Editor {
     /// 종료가 정해졌다. 이제 창을 정말 닫는다.
     finished: Cell<bool>,
     appearance: Rc<appearance::Appearance>,
+    preview: Option<Rc<preview::Preview>>,
+    /// 성능 측정 (로그를 켰을 때만): 마지막 키 입력 시각. 다음 프레임을 그린 뒤 지연을 로그에 남긴다 (NFR-3).
+    key_at: Cell<Option<Instant>>,
 }
 
 thread_local! {
@@ -141,7 +146,8 @@ impl Editor {
         window.set_titlebar(Some(&topbar));
 
         let buffer = gtk::TextBuffer::new(None);
-        let view = gtk::TextView::with_buffer(&buffer);
+        let lmp_view = textview::LmpTextView::with_buffer(&buffer);
+        let view: gtk::TextView = lmp_view.clone().upcast();
         view.add_css_class("lmp-editor");
         view.set_wrap_mode(gtk::WrapMode::WordChar); // EDIT-5
         view.set_left_margin(20);
@@ -178,6 +184,11 @@ impl Editor {
         state.suppress.set(false);
         buffer.place_cursor(&buffer.end_iter()); // 시나리오 4: 커서는 문서 끝
 
+        // 라이브 프리뷰는 behavior보다 먼저 붙인다 (insert-text 처리 순서, preview.rs 참고).
+        let mode = crate::markdown::file_mode(session.borrow().file_path());
+        // `LMP_PREVIEW=off`: 라이브 프리뷰 없이 (성능 비교용 디버그 스위치, tests/perf.sh).
+        let preview = (std::env::var_os("LMP_PREVIEW").is_none_or(|v| v != "off"))
+            .then(|| preview::Preview::attach(&lmp_view, &state, mode, appearance.palette()));
         behavior::attach(&view, &state);
 
         let ed = Rc::new(Editor {
@@ -191,11 +202,16 @@ impl Editor {
             busy: Cell::new(false),
             finished: Cell::new(false),
             appearance: appearance.clone(),
+            preview,
+            key_at: Cell::new(None),
         });
         {
             let w = Rc::downgrade(&ed);
             appearance.connect_changed(move || {
                 if let Some(ed) = w.upgrade() {
+                    if let Some(p) = &ed.preview {
+                        p.set_palette(ed.appearance.palette());
+                    }
                     ed.window.queue_draw();
                     for b in queue_children(&ed.window) {
                         b.queue_draw();
@@ -258,6 +274,7 @@ impl Editor {
         ed.attach_shortcuts();
         ed.attach_signals();
         ed.attach_first_frame_timer(started);
+        ed.attach_latency_probe();
 
         EDITOR.with(|e| *e.borrow_mut() = Some(ed.clone()));
         install_panic_hook();
@@ -348,6 +365,43 @@ impl Editor {
                     clock2.disconnect(h);
                 }
             }));
+        });
+    }
+
+    /// NFR-3 측정 (로그를 켰을 때만): 키를 받은 시각부터 그 뒤 첫 프레임을 다 그린 시각까지.
+    /// `tests/perf.sh`가 이 로그를 모아 통계를 낸다.
+    fn attach_latency_probe(self: &Rc<Self>) {
+        if !crate::logging::enabled() {
+            return;
+        }
+        let key = gtk::EventControllerKey::new();
+        key.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let w = Rc::downgrade(self);
+        key.connect_key_pressed(move |_, _, _, _| {
+            if let Some(ed) = w.upgrade()
+                && ed.key_at.get().is_none()
+            {
+                ed.key_at.set(Some(Instant::now()));
+            }
+            glib::Propagation::Proceed
+        });
+        self.window.add_controller(key);
+        let w = Rc::downgrade(self);
+        self.window.connect_map(move |win| {
+            let Some(clock) = win.frame_clock() else {
+                return;
+            };
+            let w = w.clone();
+            clock.connect_after_paint(move |_| {
+                if let Some(ed) = w.upgrade()
+                    && let Some(t) = ed.key_at.take()
+                {
+                    crate::logging::log(&format!(
+                        "키→프레임: {:.2}ms",
+                        t.elapsed().as_secs_f64() * 1000.0
+                    ));
+                }
+            });
         });
     }
 
