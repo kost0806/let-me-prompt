@@ -3,9 +3,9 @@
 요구사항은 [`REQUIREMENTS.md`](REQUIREMENTS.md)(v0.6)가 기준이다. 이 문서는 구현 방법과 설계 결정을 적는다.
 다음 단계 개발자는 이 문서와 요구사항만 보고 이어서 작업할 수 있어야 한다.
 
-## 현재 상태 (1단계 1b까지)
+## 현재 상태 (2단계까지)
 
-M1 MVP 중 1a(창·종료·저장·기록)와 1b(라이브 프리뷰, 표 격자·이미지 제외)가 들어 있다.
+M1 MVP 중 1a(창·종료·저장·기록)와 1b(라이브 프리뷰, 표 격자·이미지 제외), 2단계(설정 파일·설정 창·안내 줄 상태·X11 배치)가 들어 있다.
 
 - 연동 계약 INT-1~10 (INT-11은 파일 이름 판별 함수만 있음)
 - 창: 600×320, 직접 그린 상단 바(34px)와 안내 줄(28px), 라이트/다크, 시스템 테마 따라가기
@@ -13,11 +13,12 @@ M1 MVP 중 1a(창·종료·저장·기록)와 1b(라이브 프리뷰, 표 격자
 - 기본 편집: GtkTextView 기본 기능 + 리스트 이어쓰기(EDIT-7) + Tab 들여쓰기(EDIT-6)
 - 기록 남기기(HIST-1)와 기록 저장소(목록·읽기·고정·정리 API까지)
 - 라이브 프리뷰 (1b): MD-1~7, MD-9, MD-10, MD-R1~R6, git 메시지 주석 줄(INT-11 표시 부분). 아래 "라이브 프리뷰" 절.
+- 설정 (2단계): `config.toml`(CFG-1/2), 설정 창 `lmp --settings`(SET-1~8), 한글 글꼴 없음 경고(CFG-4), `center-new-windows` 안내(WIN-11),
+  X11 배치(WIN-1 X11, WIN-2), 마지막 크기 기억(WIN-9). 아래 10~13절.
 
 아직 없는 것: 표 격자(TBL-1, 지금은 고정폭 원문), TBL-3/4, 이미지 썸네일(MD-12, IMG-5), 코드 문법 강조(MD-11),
-설정 파일·설정 창, 기록 패널, 이미지, X11 배치(WIN-1 X11 쪽),
-한글 글꼴 없음 경고(CFG-4 경고 상태), WIN-9/10/11. 상단 바의 이미지·기록·설정 버튼은 모양과 툴팁만 있고 누르면 아무 일도 없다.
-`lmp --settings`는 지금 아무것도 띄우지 않고 바로 0으로 끝난다.
+기록 패널(설정한 "기록 열기" 단축키는 로그만 남김), 이미지, 강조색 따라가기(CFG-5).
+상단 바의 이미지·기록 버튼은 모양과 툴팁만 있다.
 
 ## 빌드
 
@@ -44,11 +45,14 @@ export VISUAL=/절대/경로/lmp          # Claude Code·Codex는 VISUAL → EDI
 lmp 파일.md                           # 편집
 lmp                                   # 파이프 모드: 저장 종료 시 내용을 stdout으로 (INT-10)
 lmp --theme dark|light|system 파일.md # 테마 강제 (CFG-3)
+lmp --settings                        # 설정 창 (SET-1)
 ```
 
 - 디버그 로그: `LMP_LOG=/tmp/lmp.log lmp 파일.md`. 로그는 그 파일에만 쓴다. 첫 프레임까지 걸린 시간도 여기 찍힌다.
 - 알 수 없는 옵션은 무시한다. 값을 받는 옵션은 `--theme`뿐이다 (모르는 `--foo bar`의 `bar`는 파일로 본다. `--foo=bar`는 무시).
   `--` 뒤는 모두 위치 인자다. `+12` 같은 vi식 줄 번호는 무시한다.
+- 디버그 스위치(테스트·문서용): `LMP_CHECK_CENTER=1`(GNOME Wayland가 아니어도 center-new-windows 확인),
+  `LMP_SETTINGS_PAGE=edit|storage`(설정 창 첫 페이지).
 
 설치(선택):
 
@@ -62,12 +66,13 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 순수 로직 단위 테스트 (70개, 성능 참고 1개는 #[ignore])
+cargo test                          # 순수 로직 단위 테스트 (97개, 성능 참고 1개는 #[ignore])
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (36개, 라이브 프리뷰 9개 포함)
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (49개, 라이브 프리뷰 9개·2단계 13개 포함)
+SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
 
 cargo build --release --example fake_portal
@@ -94,23 +99,31 @@ cargo test --release -- --ignored --nocapture bench   # 분석 모듈만 (순수
 ```
 src/
   main.rs        진입점: lmp::run()의 값으로 process::exit
-  lib.rs         run(): 표준 입출력 차단 → 인자 해석 → ui::run. 종료 코드 상수
+  lib.rs         run(): 표준 입출력 차단 → 인자 해석 → 설정 읽기 → ui::run 또는 ui::settings::run. 종료 코드 상수
   -- 순수 로직 (GTK 없음, 단위 테스트) --
   args.rs        명령줄 해석 (INT-1, INT-9)
   document.rs    파일 읽기·디코딩·인코딩·제자리 저장 (INT-4~7)
   session.rs     닫기 규칙과 종료 코드 결정, 저장 → 기록 순서 (INT-3, EXIT-*, HIST-1)
   history.rs     기록 저장소 (HIST-1/2/6/7)
-  paths.rs       XDG 경로 (기록·설정·이미지)
+  paths.rs       XDG 경로 (기록·설정·이미지·상태)
+  config.rs      config.toml 읽기(기본값·경고)와 주석 보존 쓰기 (CFG-1/2)
+  shortcut.rs    단축키 표기·겹침·금지 조합 (SET-5)
+  storage.rs     창 크기 기억 파일, 사용량, 모두 지우기 (WIN-9, SET-4)
   markdown.rs    pulldown-cmark 분석: 이미지 경로, 펜스 코드 판별, 줄 수, 파일 모드(INT-11)
   preview.rs     라이브 프리뷰 분석: 원문 → 줄별 스타일 구간 목록 (MD-*, MD-R2·R4)
   editing.rs     리스트 이어쓰기·내어쓰기 규칙 (EDIT-6/7)
-  theme.rs       색 토큰(§4.7)과 GTK CSS 생성
+  theme.rs       색 토큰(§4.7), 글꼴(설정값), GTK CSS 생성 (편집 창 + 설정 창)
   stdio.rs       fd 1·2를 /dev/null(또는 로그)로 (INT-8)
   logging.rs     LMP_LOG 로그
   timeutil.rs    UTC 시각 형식 (외부 크레이트 없이)
   -- GTK 계층 (얇게) --
   ui/mod.rs        Application·창·키 처리·신호·닫기 흐름
-  ui/hintbar.rs    안내 줄 (기본/오류 상태)
+  ui/hintbar.rs    안내 줄 (기본/오류/경고/정보 상태)
+  ui/settings.rs   설정 창 (lmp --settings)
+  ui/checks.rs     시작 뒤 확인: 한글 글꼴, center-new-windows
+  ui/launch.rs     설정 창 띄우기(떼어 낸 프로세스), 폴더·파일 열기
+  ui/keys.rs       키 이벤트 → Shortcut
+  ui/x11.rs        X11 배치 (포인터 모니터 작업 영역 가운데, 최소 Xlib)
   ui/behavior.rs   TextView 보조 동작 (리스트 이어쓰기, Tab), 조합 문자열 추적
   ui/preview.rs    라이브 프리뷰 GTK 계층: 바뀐 줄만 태그 다시 칠하기, 장식 그리기, 체크박스 클릭
   ui/textview.rs   GtkTextView 하위 클래스 (snapshot_layer로 장식을 그림)
@@ -220,14 +233,14 @@ data/lmp.desktop, data/lmp.svg   WIN-8
 ### 7. 창과 테마 (WIN-3/6/7, CFG-3)
 
 - `set_titlebar`에 `GtkWindowHandle`로 감싼 직접 만든 바를 넣는다. 드래그 이동·더블클릭 최대화는 WindowHandle이, 가장자리 크기 조절은 GTK CSD가 처리한다.
-- Wayland에서 위치·부모 창을 지정하지 않는다 (§6.2, D7). X11 배치(WIN-1 X11)는 아직 없다.
+- Wayland에서 위치·부모 창을 지정하지 않는다 (§6.2, D7). X11 배치는 13절.
 - 색은 `theme.rs`의 토큰으로 CSS 문자열을 만들어 `CssProvider` 하나에 넣고, 테마가 바뀌면 그 provider를 다시 읽는다.
   다크 시안에 없는 오류 상태 색은 `theme::DARK`에서 정했다.
 - 시스템 테마: `org.freedesktop.portal.Settings.ReadOne("org.freedesktop.appearance", "color-scheme")`(없으면 `Read`)을 비동기로 묻고,
   `SettingChanged`를 구독한다. 요청은 GTK 초기화보다 먼저 보내고, **창 표시는 응답이 올 때까지 최대 50ms 미룬다**
   (다크 시스템에서 흰 창이 한 번 번쩍이는 것을 막기 위해). 세션 버스가 없으면 묻지 않는다 (X11에서 `dbus-launch` 자동 실행 방지).
-- 글꼴: CSS `font-family: "Noto Sans CJK KR", "Noto Sans KR", "Source Han Sans KR", "NanumGothic", ..., sans-serif`, 14px.
-  고정폭은 `monospace`(fontconfig 기본). 한글 글꼴이 없을 때 경고(CFG-4)는 아직 없다.
+- 글꼴: CSS `font-family: "Noto Sans CJK KR", "Noto Sans KR", "Source Han Sans KR", "NanumGothic", ..., sans-serif`, 14px (설정으로 바꿈, 10절).
+  설정에 글꼴을 주면 그 글꼴을 목록 맨 앞에 둔다. 고정폭은 `monospace`(fontconfig 기본). 한글 글꼴 없음 경고는 12절.
 - 줄 높이 1.55는 `pixels-above/below-lines`(1px)와 `pixels-inside-wrap`(2px)로 근사했다. 1b에서도 그대로 두었다 (태그 `line-height`는 쓰지 않음).
 - 아이콘은 시안 SVG 경로를 cairo로 옮겨 그린다 (`ui/icons.rs`). 선 색은 CSS `color`, 강조 부분은 테마 강조색.
 
@@ -237,7 +250,7 @@ data/lmp.desktop, data/lmp.svg   WIN-8
   같은 사용자 동작 안에서 바꾸므로 실행 취소 한 번에 함께 되돌아간다. 펜스 코드 블록 안에서는 하지 않는다.
   `- `, `* `, `+ `, `1. `, `1) `, `- [ ] `를 안다. 번호는 +1, 체크박스는 빈 칸으로 이어간다. 빈 항목에서 Enter면 표지를 지우고 리스트를 끝낸다.
 - Tab/Shift+Tab: TextView 캡처 단계에서 받는다 (조합 중이면 입력기에 넘김). 선택 영역이나 리스트 줄이면 줄 단위 들여쓰기/내어쓰기, 그 밖에는 커서 자리에 스페이스 2칸.
-  단위는 `editing::DEFAULT_INDENT` (설정 SET-4에서 2칸/4칸/탭을 고르게 할 자리).
+  단위는 설정 `[editing] indent` (2칸/4칸/탭). 리스트 이어쓰기를 끄면 그 처리기를 붙이지 않는다.
 - 프로그램이 버퍼를 바꿀 때는 `EditState::suppress`를 켜서 보조 동작이 다시 걸리지 않게 한다. 처음 내용은 `begin_irreversible_action`으로 넣어 실행 취소로 지워지지 않는다.
 - 붙여넣기: GTK4 TextView는 텍스트 형식만 받으므로 서식 없는 붙여넣기(EDIT-8)는 기본 동작이다. 이미지 붙여넣기(IMG-1)는 다음 단계.
 
@@ -377,6 +390,83 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
 - 글자 자리 계산은 GTK 레이아웃을 묻는다. 장식이 많은 화면에서 그리기 비용이 조금 늘지만 보이는 줄만 훑는다.
 - 리스트 항목이 줄바꿈될 때 둘째 화면 줄의 내어쓰기(hanging indent)는 없다.
 
+### 10. 설정 파일 (CFG-1/2/4, SET-3/5, HIST-7)
+
+- 위치 `$XDG_CONFIG_HOME/lmp/config.toml` (`paths::config_file`). 파일이 없거나 일부만 있으면 나머지는 기본값. 편집 창은 파일을 만들지 않는다.
+- 모양 (전부 선택):
+
+  ```toml
+  [appearance]
+  theme = "system"          # system | light | dark  (--theme가 이긴다)
+  font = "Noto Sans CJK KR" # 본문 글꼴. 비우면 기본 목록(theme::BODY_FONTS)
+  mono_font = ""            # 고정폭. 비우면 theme::MONO_FONTS
+  font_size = 14            # 10~28. 프리뷰 제목·코드는 비율 태그라 같이 커진다
+  [window]
+  width = 600               # 360~7680
+  height = 320              # 200~4320
+  remember_size = true      # WIN-9
+  [editing]
+  list_continuation = true
+  indent = "spaces-2"       # spaces-2 | spaces-4 | tab  (정수 2·4도 받음)
+  [shortcuts]
+  save_and_close = "Ctrl+Enter"
+  discard_and_close = "Shift+Esc"
+  open_history = "Ctrl+R"
+  [history]
+  enabled = true            # 꺼도 저장 실패·신호 종료는 남긴다 (D11)
+  limit = 200               # 10~10000
+  [images]
+  keep_days = 7             # 1~365. 값만 저장 (이미지 기능은 다음 단계)
+  ```
+
+- 읽기는 `config::load` (실측 약 0.1ms, `toml_edit` 파서). 잘못된 값은 그 키만 기본값으로 두고 `Warning`을 모은다. 문법 오류면 전부 기본값 +
+  "N번째 줄 문법 오류". 단축키 세 개 중 겹치는 것이 있으면 셋 다 기본값. 편집 창은 이것을 **안내 줄 경고 상태**로 보여 준다 (요구사항에 방법이 없어 정함).
+- 쓰기는 `config::write_field` 하나뿐이다: 매번 파일을 **다시 읽어** `toml_edit::DocumentMut`에서 그 키만 바꾼다 (값 뒤 주석·키 순서·다른 주석 보존).
+  임시 파일 + `rename`으로 원자적으로 쓰고, 심볼릭 링크면 링크 대상에 쓰고, 권한 비트를 유지한다. 문법 오류인 파일은 덮어쓰지 않는다 (설정 창에 오류 표시).
+- 단축키 규칙은 `shortcut.rs`: 표기 `Ctrl+Alt+Shift+Super+키`. `Shortcuts::check`가 다른 동작과 겹침, `reserved_reason`이 Esc 단독(한글 입력기),
+  수식키 없는 글자, 편집 단축키(Ctrl+Z/Y/C/X/V/A, Ctrl+Shift+U 등), Alt+F4 등을 막는다. 키 이벤트 → `Shortcut`은 `ui/keys.rs`
+  (`translate_key`로 Shift 안 누른 keyval을 얻어 `Shift+Enter`와 `Shift+Return`을 같게 본다).
+- 이미 떠 있는 편집 창은 설정을 다시 읽지 않는다 (SET-7: 다음 실행부터). 창 크기 기억은 `$XDG_STATE_HOME/lmp/window-size`(`WxH`)에 닫을 때 쓴다.
+  최대화·전체 화면이거나 처음 크기와 같으면 쓰지 않는다. 위치는 기억하지 않는다.
+
+### 11. 설정 창 (SET-1~8)
+
+- `lmp --settings` → `ui::settings::run`. 편집 창과 같은 실행 파일, 다른 `GtkApplication`(NON_UNIQUE, prgname `lmp`). 600×580 고정 크기.
+  상단 바 `CenterBox`: 아이콘+"설정" | [일반|편집|보관] | ✕. 아래는 `GtkStack`(`vhomogeneous=false`)과 바닥줄(설정 파일 경로 + [파일 열기] + 저장 상태).
+- 바꾸는 즉시 `write_field`. 테마는 그 창에도 바로 적용 (`Appearance::set_choice`). 글꼴 목록은 창을 띄운 뒤 채운다 (한글 '가'를 가진 글꼴만, 약 30ms).
+  너비·높이 칸은 범위 안일 때만 저장하고, 포커스를 잃으면 저장된 값으로 되돌린다.
+- 단축키 캡처: [변경] → 창 캡처 단계 키 컨트롤러가 다음 조합을 받는다. 거부하면 이유를 그 줄에 빨갛게. [취소]는 원래 값.
+- `center-new-windows`: `gio::SettingsSchemaSource`로 `org.gnome.mutter` 스키마를 먼저 찾고(없으면 "확인할 수 없음", `Settings::new`는 스키마가 없으면 abort하므로),
+  켜짐/꺼짐 + [명령 복사].
+- 보관: 기록 스위치, 개수 −/+ (100 미만 ±10, 이상 ±50), 기록·이미지 폴더 열기(없으면 0700으로 만든 뒤 `gio::AppInfo::launch_default_for_uri_async`),
+  이미지 보관 기간 드롭다운, [모두 지우기] (`gtk::AlertDialog`, 기본·취소 = [취소]) → `storage::clear_all` (기록 폴더 파일 전부 + 이미지 폴더).
+- 편집 창의 설정 버튼(SET-2): `ui/launch.rs`의 `spawn_settings`. `pre_exec`에서 한 번 더 fork하고 `setsid` → 손자가 `lmp --settings`를 exec,
+  중간 프로세스는 바로 끝나고 편집기가 그것만 거둔다. stdin/stdout/stderr는 `/dev/null`. 편집기의 자식도, 같은 세션도 아니므로
+  편집기가 끝나도 살아 있고, 파이프 모드에서 출력 파이프를 물지 않는다 (통합 테스트 `settings_button_detached`, `settings_button_pipe`).
+  Wayland면 `XDG_ACTIVATION_TOKEN`을 넘긴다 (포커스 이동 허락). 설정 창을 여러 번 누르면 여러 개 뜬다 (막지 않음).
+
+### 12. 안내 줄 상태와 시작 뒤 확인 (CFG-4, WIN-11)
+
+- `ui/hintbar.rs`: 우선순위 오류 > 경고(노랑) > 정보(파랑, 두 줄: 문구 + 명령 + [명령 복사]) > 기본(단축키 칩). 칩 글자는 설정의 단축키.
+- 첫 프레임의 `after-paint` 뒤 낮은 우선순위 idle에서 `run_checks` (실측 1ms 미만, 첫 프레임을 늦추지 않는다):
+  1. 한글 글꼴: 본문 글꼴 fontset에서 '가'를 가진 글꼴이 있는지 (`ui/checks.rs`). 없으면 경고.
+     **경고 문구에 영어를 앞에 둔 이유**: 한글 글꼴이 없으면 한글 문구가 두부(□)로 보이기 때문이다.
+  2. 설정 파일 경고 (위 10번).
+  3. GNOME Wayland(`XDG_CURRENT_DESKTOP`에 GNOME)에서만 `center-new-windows`를 보고 꺼져 있으면 정보 상태.
+- 디버그 스위치 `LMP_CHECK_CENTER=1`: GNOME Wayland가 아니어도 3을 한다 (테스트용).
+
+### 13. X11 배치 (WIN-1 X11, WIN-2, §6.3)
+
+- `ui/x11.rs`. `gdk4-x11`로 `X11Display`/`X11Monitor::workarea()`를 얻고, 포인터 위치(`XQueryPointer`)와 창 이동(`XMoveWindow`)만 Xlib를 직접 부른다 (NFR-9, 새 크레이트 없음).
+- 포인터가 있는 모니터(없으면 가장 가까운 것)의 작업 영역 가운데. 기본 크기가 작업 영역보다 크면 줄인다 (WIN-2). 창 실현(realize, 매핑 전)과 매핑 뒤 idle에서 두 번 옮긴다
+  (창 관리자가 매핑 때 자리를 다시 잡는 경우 대비).
+- Wayland에서는 위치를 절대 주지 않는다 (D7). 크기만 가장 작은 모니터 크기에 맞춰 줄인다 (작업 영역은 Wayland GDK에서 알 수 없음).
+- 한계: 창 관리자가 `_GTK_WORKAREAS`를 주지 않으면 GDK는 `_NET_WORKAREA`를 **주 모니터에만** 적용한다. 다른 모니터에서는 모니터 전체 영역 가운데가 된다.
+- 다중 모니터 확인: Xvfb는 출력(output)이 하나라 GDK 모니터가 하나뿐이다. Xorg + dummy 드라이버(`xserver-xorg-video-dummy`, 출력 DUMMY0~15)로
+  `xrandr --addmode DUMMY1 1920x1080; xrandr --output DUMMY0 --mode 1920x1080 --pos 0x0 --output DUMMY1 --mode 1920x1080 --pos 1920x0` 해서 확인했다.
+  포인터 (500,…) → (660,380), (2500,…) → (2580,380). openbox(위쪽 여백 40)에서 주 모니터 작업 영역 y=40 → (660,400). 자동 테스트에는 넣지 않았다.
+- Xvfb 메모: 마지막 클라이언트가 끊기면 서버가 초기화되어 `xdotool mousemove`·`xrandr --setmonitor`가 사라진다. 손으로 실험할 때는 `-noreset`.
+
 ## 시작 시간 (NFR-2, 참고치)
 
 이 컨테이너(GPU 없음, Xvfb, llvmpipe)에서 release 빌드, 로그의 "첫 프레임" 값(`after-paint` 첫 번째까지, exec 기준은 /proc 10ms 단위):
@@ -387,6 +477,9 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
 | 기본(ngl, llvmpipe 소프트웨어 GL) | 약 205~330ms (첫 실행 930ms) | 약 220~360ms |
 | 포털 다크 응답 대기 포함 (cairo) | 약 114~127ms | 약 129~140ms |
 
+2단계 뒤 다시 잼 (cairo, 설정 파일 없음, 1b 빌드와 번갈아 10번): 1b 106~115ms / 2단계 107~120ms (main 기준), exec 기준 119~129 / 119~140ms.
+설정 읽기 약 0.1ms, 첫 프레임 뒤 확인 1ms 미만. 늘어난 몇 ms는 측정 흔들림과 구별하기 어렵다.
+
 GPU가 있는 실제 기계의 값과는 다르다. 기준 장비에서 다시 재고, 기본 GL 렌더러가 느리면 `GSK_RENDERER` 기본값을 정하는 것을 검토할 것.
 
 ## 다음 단계가 알아야 할 것
@@ -394,10 +487,10 @@ GPU가 있는 실제 기계의 값과는 다르다. 기준 장비에서 다시 �
 - **표 격자(TBL-1)·썸네일(IMG-5)**: 위 9번 "블록을 다른 표시물로 바꾸기". 실기기에서 MD-R5(ibus-hangul, §6.2 시나리오 7) 확인.
 - **기록 패널(HIST-3~6)**: `HistoryStore` API를 쓴다. 패널을 열 때 읽는다 (HIST-8). 기록 버튼은 `ui/mod.rs`의 `build_topbar`에 있다 (지금은 동작 없음).
   넣기(HIST-4)는 `buffer.begin_user_action()`으로 감싸 실행 취소 한 번에 되돌릴 수 있게.
-- **설정(CFG-2, SET-*)**: `paths::config_file`. 기록 끄기(HIST-7)를 넣을 때 "꺼도 저장 실패·신호 종료는 기록" 규칙은 `Session::close`에 플래그로 넣으면 된다.
-  설정 버튼(SET-2)은 `std::process::Command`로 `lmp --settings`를 별도 프로세스로 띄우되 stdin/stdout/stderr를 `/dev/null`로 둘 것
-  (호출한 CLI의 터미널을 물려받지 않게).
+- **기록 열기 단축키**: `ui/mod.rs`의 `attach_shortcuts`에서 `Action::OpenHistory`가 지금은 로그만 남긴다. 패널을 여기에 연결.
+- **이미지 보관 기간**: 설정 `images.keep_days`(`Config::image_keep_days`) 값만 있다. 정리 로직은 이미지 단계에서.
+- **CFG-5 강조색**: 안 했다. `theme::Palette`가 `&'static str` 상수라 포털 `accent-color`를 받아 CSS를 다시 만드는 경로가 필요하다.
 - **이미지(IMG-*)**: `paths::image_dir`. 기록 메타데이터 `images`가 이미 채워진다.
-- **X11 배치(WIN-1 X11, WIN-2)**: 아직 없다. Xvfb(창 관리자 없음)에서는 (0,0)에 뜬다.
-- **CFG-4 경고, WIN-9/10/11, NFR-4 측정**: 아직 없다.
+- **설정 창 좌표**: 통합 테스트의 설정 창 클릭은 창 기준 좌표다 (`tests/integration.sh`의 `sclick`). 설정 창 배치를 바꾸면 다시 잴 것.
+- **NFR-4 측정**: 아직 없다.
 - 커밋 메시지는 한국어, 요구사항 ID를 제목에 적는 관례.
