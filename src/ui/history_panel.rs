@@ -730,6 +730,11 @@ impl HistoryPanel {
         self.insert_btn.set_sensitive(has && self.editable.get());
     }
 
+    /// 검색 창에 조합 중인 글자가 있는가 (한글 입력기). 그동안 `Enter`는 입력기가 받아 확정한다.
+    pub fn composing(&self) -> bool {
+        !self.preedit.borrow().is_empty()
+    }
+
     /// ↑/↓ (HIST-5). 끝에서는 멈춘다.
     pub fn move_selection(&self, delta: i32) {
         let n = (self.shown.borrow().len() as u32).min(self.model.n_items());

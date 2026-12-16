@@ -2142,6 +2142,29 @@ t_lone_cr_paste() {   # 결함: `\r`로 끝나는 글을 기존 `\n` 바로 앞�
   expect_bytes "$T/p.md" '가x\r\n가나다한\n**ab** 끝'
 }
 
+t_hist_search_preedit_enter() {   # HIST-3·5: 검색 창 조합 중 Enter는 입력기가 확정만 하고(넣지 않음), 조합이 없을 때 Enter가 넣기
+  # ibus가 없어 GTK 기본 입력기의 유니코드 입력(Ctrl+Shift+U)으로 조합 상태를 만든다 (preview_preedit과 같은 방법).
+  new_case hist_search_preedit
+  seed_two
+  seed_entry 30 1797392000000 saved false $'# 로그인 버그 수정\n세션 만료\n' >/dev/null
+  printf '' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+r
+  xdotool type -- "세"; sleep 0.3
+  key ctrl+shift+u; typ 'c158'      # '션' 조합 중
+  key Return                        # 조합 중 Enter → 입력기가 '션'으로 확정, 넣지 않음
+  sleep 0.3
+  grep -aq '기록 검색: 조합 중 Enter → 입력기' "$T/log" || { echo "  조합 중 Enter를 입력기에 넘기지 않음"; return 1; }
+  [[ "$(panel_closed)" = 0 ]] || { echo "  조합 중 Enter에 패널이 닫힘 (넣기가 먼저 일어남)"; return 1; }
+  grep -aq '기록 넣기' "$T/log" && { echo "  조합 중 Enter에 넣음"; return 1; }
+  grep -a '기록 검색' "$T/log" | tail -1 | grep -q '"세션": 1/3' || { echo "  확정된 검색어가 아님:"; grep -a '기록 검색' "$T/log" | tail -2; return 1; }
+  key Return                        # 조합이 없을 때 Enter = 넣기
+  [[ "$(panel_closed)" = 1 ]] || { echo "  두 번째 Enter에 넣지 않음"; return 1; }
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '# 로그인 버그 수정\n세션 만료\n'
+}
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
@@ -2159,7 +2182,8 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   table_code_pipe lone_cr_enter lone_cr_delete panic_save panic_save_failed panic_key_off
   image_paste image_paste_text_first image_paste_uri_list image_undo image_thumbnail image_missing
   image_cleanup image_button_dialog image_drop
-  table_indent_first_line table_twin_prefix table_quoted lone_cr_paste)
+  table_indent_first_line table_twin_prefix table_quoted lone_cr_paste
+  hist_search_preedit_enter)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")

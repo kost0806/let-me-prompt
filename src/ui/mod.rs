@@ -495,6 +495,12 @@ impl Editor {
                     gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
                 )
             {
+                // 검색 창에서 한글을 조합하는 중이면 Enter는 입력기에 넘겨 먼저 확정하게 한다 (넣지 않음).
+                // 확정된 검색어로 결과를 본 뒤 Enter를 한 번 더 누르면 넣는다.
+                if self.panel().composing() {
+                    crate::logging::log("기록 검색: 조합 중 Enter → 입력기");
+                    return glib::Propagation::Proceed;
+                }
                 self.panel().reuse(Reuse::AtCursor);
                 return glib::Propagation::Stop;
             }
