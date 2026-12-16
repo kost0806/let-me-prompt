@@ -5,8 +5,10 @@
 //! 줄마다 `Analysis::resolve(줄, 원문인가)`로 **스타일 구간 목록**([`LineRender`])을 얻는다.
 //! GTK 계층은 이 목록을 `GtkTextTag`로 옮기기만 한다. 원문은 절대 바꾸지 않는다 (INT-5).
 //!
-//! - 줄 나누기는 `GtkTextBuffer`와 같다: `\n`, `\r\n`, `\r`, U+2029. 그래서 여기 줄 번호가
-//!   곧 버퍼 줄 번호이고, 줄 안 위치는 **줄 시작 기준 바이트**(`iter_at_line_index`와 같은 단위)다.
+//! - 줄 번호는 곧 버퍼 줄 번호이고, 줄 안 위치는 **줄 시작 기준 바이트**(`iter_at_line_index`와 같은 단위)다.
+//!   GTK는 글을 넣는 순간에 줄을 끊으므로(단독 `\r` 뒤에 나중에 `\n`이 들어오면 문자열은 `\r\n`이어도 두 줄)
+//!   줄 경계는 문자열만으로 알 수 없다. 그래서 GTK 계층은 버퍼의 줄별 바이트 수로 [`lines_from_lengths`]를 만들어
+//!   [`analyze_with_lines`]에 넘긴다. [`split_lines`]는 한 번에 넣은 글(파일을 처음 열 때)의 GTK 규칙이다.
 //! - 강조 규칙은 pulldown-cmark(CommonMark)를 그대로 따른다. 예: `**결과(예시)**를`은 닫는 `**`
 //!   앞이 문장 부호이고 뒤가 글자라 굵게가 되지 않는다 (테스트 `korean_punctuation_flanking`).
 //! - 덜 끝난 문법(`**굵`)은 파서가 글자로 보므로 저절로 원문 그대로다 (MD-R4).
@@ -59,6 +61,54 @@ pub fn split_lines(text: &str) -> Vec<Line> {
         next: b.len(),
     });
     out
+}
+
+/// GTK 줄 하나의 바이트(`bytes_in_line`, 줄 끝 문자 포함)에서 내용 끝: GTK `ends_line`과 같게
+/// 처음 나오는 `\r`·`\n`·U+2029 앞.
+fn content_end(line: &[u8]) -> usize {
+    let mut i = 0;
+    while i < line.len() {
+        match line[i] {
+            b'\r' | b'\n' => return i,
+            0xE2 if line.get(i + 1) == Some(&0x80) && line.get(i + 2) == Some(&0xA9) => return i,
+            _ => i += 1,
+        }
+    }
+    line.len()
+}
+
+/// 버퍼가 알려 준 줄별 바이트 수(`GtkTextIter::bytes_in_line`, 줄 끝 문자 포함)로 줄 목록을 만든다.
+/// 합이 문자열 길이와 다르거나 줄 시작이 글자 경계가 아니면 `None` (호출하는 쪽이 [`split_lines`]로 대신한다).
+pub fn lines_from_lengths(text: &str, lens: &[usize]) -> Option<Vec<Line>> {
+    if lens.is_empty() || lens.iter().sum::<usize>() != text.len() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(lens.len());
+    let mut start = 0;
+    for &n in lens {
+        let next = start + n;
+        if !text.is_char_boundary(start) || !text.is_char_boundary(next) {
+            return None;
+        }
+        out.push(Line {
+            start,
+            end: start + content_end(&text.as_bytes()[start..next]),
+            next,
+        });
+        start = next;
+    }
+    Some(out)
+}
+
+/// GTK에 넘길 줄 안 바이트 위치를 안전하게 (NFR-8): `max`(줄 길이 이하)를 넘지 않게 자르고, 글자 가운데면
+/// 가장 가까운 앞쪽 글자 경계로 내린다. GTK는 글자 가운데 위치를 받으면 프로세스를 abort하므로, 위치 계산에
+/// 버그가 있어도 표시가 조금 틀리는 데서 그치게 한다. (보정한 위치, 보정했는가).
+pub fn fit_offset(line: &str, off: usize, max: usize) -> (usize, bool) {
+    let mut o = off.min(max).min(line.len());
+    while !line.is_char_boundary(o) {
+        o -= 1;
+    }
+    (o, o != off)
 }
 
 /// 화면 스타일 (GtkTextTag 하나에 대응).
@@ -309,7 +359,11 @@ impl Builder<'_> {
 
 /// 문서 전체를 분석한다. 100KB 문서에서 1ms 안팎 (docs/DEV.md 성능).
 pub fn analyze(text: &str, mode: FileMode) -> Analysis {
-    let lines = split_lines(text);
+    analyze_with_lines(text, mode, split_lines(text))
+}
+
+/// [`analyze`]와 같되 줄 경계를 받는다 (GTK 버퍼에서 얻은 것, [`lines_from_lengths`]).
+pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analysis {
     let mut b = Builder {
         text,
         info: vec![LineInfo::default(); lines.len()],
@@ -841,6 +895,85 @@ mod tests {
 
     fn has(p: &[(Style, String)], style: Style, t: &str) -> bool {
         p.iter().any(|(s, x)| *s == style && x == t)
+    }
+
+    #[test]
+    fn lines_from_buffer_lengths() {
+        // 한 번에 넣은 글은 split_lines와 같다.
+        for t in [
+            "",
+            "a",
+            "a\n",
+            "가\r\n나\r다\u{2029}라\n",
+            "\r\n\r\n",
+            "\r\r\n\n",
+        ] {
+            let lens: Vec<usize> = split_lines(t).iter().map(|l| l.next - l.start).collect();
+            assert_eq!(lines_from_lengths(t, &lens), Some(split_lines(t)), "{t:?}");
+        }
+        // 결함: 단독 `\r` 뒤에 나중에 `\n`을 넣으면 문자열은 `\r\n`이지만 GTK에서는 두 줄이다
+        // (GTK 4.14 실측: "가\r나다"의 둘째 줄 처음에 "\n" → 줄 바이트 4, 1, 6).
+        let t = "가\r\n나다";
+        assert_eq!(split_lines(t).len(), 2);
+        let l = lines_from_lengths(t, &[4, 1, 6]).unwrap();
+        let s: Vec<(&str, &str)> = l
+            .iter()
+            .map(|l| (&t[l.start..l.end], &t[l.end..l.next]))
+            .collect();
+        assert_eq!(s, [("가", "\r"), ("", "\n"), ("나다", "")]);
+        // 붙여넣기 "x\r"을 `\n` 앞에: "가x\r\n나" → GTK 줄 3개 (5, 1, 3).
+        let l = lines_from_lengths("가x\r\n나", &[5, 1, 3]).unwrap();
+        assert_eq!(
+            l.iter().map(|l| l.end - l.start).collect::<Vec<_>>(),
+            [4, 0, 3]
+        );
+        // 맞지 않는 길이는 None.
+        assert_eq!(lines_from_lengths("가나", &[1, 5]), None);
+        assert_eq!(lines_from_lengths("가나", &[3]), None);
+        assert_eq!(lines_from_lengths("가", &[]), None);
+        // GTK 줄 안에 `\r`이 끼는 경우(`\r`과 `\n` 사이에 넣음)도 내용은 첫 `\r` 앞까지 (`ends_line`과 같게).
+        let l = lines_from_lengths("ab\rX\nc", &[5, 1]).unwrap();
+        assert_eq!((l[0].end, l[0].next), (2, 5));
+
+        // 재현 시나리오 (리뷰): "가\r" + Enter로 생긴 빈 줄 뒤의 줄 번호가 버퍼와 같아야 한다.
+        let t = "가\r\nXY가나다\na**b** c\n끝";
+        let gtk = [4, 1, 12, 9, 3];
+        let a = analyze_with_lines(t, FileMode::Markdown, lines_from_lengths(t, &gtk).unwrap());
+        assert_eq!(a.line_count(), 5);
+        let r = a.resolve(3, false);
+        assert!(
+            r.spans
+                .iter()
+                .any(|s| s.style == Style::Hidden && (s.start, s.end) == (1, 3)),
+            "{r:?}"
+        );
+        for li in 0..a.line_count() {
+            let l = a.lines[li];
+            let full = &t[l.start..l.next];
+            for raw in [false, true] {
+                for sp in a.resolve(li, raw).spans {
+                    for o in [sp.start as usize, sp.end as usize] {
+                        assert!(o <= full.len() && full.is_char_boundary(o), "{li} {sp:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fit_offset_boundaries() {
+        let l = "a가\r\n";
+        assert_eq!(fit_offset(l, 0, l.len()), (0, false));
+        assert_eq!(fit_offset(l, 1, l.len()), (1, false));
+        assert_eq!(fit_offset(l, 2, l.len()), (1, true));
+        assert_eq!(fit_offset(l, 3, l.len()), (1, true));
+        assert_eq!(fit_offset(l, 4, l.len()), (4, false));
+        assert_eq!(fit_offset(l, 6, l.len()), (6, false));
+        assert_eq!(fit_offset(l, 99, l.len()), (6, true));
+        // 줄 끝 문자 앞까지만 (커서 자리).
+        assert_eq!(fit_offset(l, 5, 4), (4, true));
+        assert_eq!(fit_offset("", 3, 0), (0, true));
+        assert_eq!(fit_offset("😀", 3, 4), (0, true));
     }
 
     #[test]

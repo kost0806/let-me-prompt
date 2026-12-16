@@ -18,7 +18,10 @@ use gtk::prelude::*;
 use gtk::{gdk, glib, graphene, gsk};
 
 use crate::markdown::FileMode;
-use crate::preview::{Analysis, Deco, LineRender, Style, analyze};
+use crate::preview::{
+    Analysis, Deco, LineRender, Style, analyze, analyze_with_lines, fit_offset, lines_from_lengths,
+    split_lines,
+};
 use crate::theme::Palette;
 
 use super::behavior::EditState;
@@ -482,7 +485,7 @@ impl Preview {
         let text_changed = inner.text_dirty;
         if text_changed {
             let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
-            inner.analysis = analyze(&text, self.mode);
+            inner.analysis = analyze_with_lines(&text, self.mode, buffer_lines(&buffer, &text));
             inner.text_dirty = false;
         }
         let t_parse = t0.elapsed();
@@ -864,14 +867,10 @@ impl Preview {
         }
         buffer.remove_all_tags(&start, &end);
         buffer.apply_tag(&self.base_tags[base as usize], &start, &end);
-        let total = start.bytes_in_line().max(0) as u32;
-        let at = |off: u32| {
-            if off >= total {
-                end
-            } else {
-                buffer.iter_at_line_index(li, off as i32).unwrap_or(end)
-            }
+        let Some(lt) = LineText::get(buffer, li) else {
+            return;
         };
+        let at = |off: u32| lt.iter(buffer, off, lt.text.len(), "칠하기");
         for s in &p.r.spans {
             let Some(tag) = self.tags.get(&s.style) else {
                 continue;
@@ -1174,7 +1173,8 @@ impl Preview {
                 // 표 격자 클릭 → 그 셀 글자의 원문 위치로 커서 (표는 원문으로 바뀐다, TBL-2·MD-R6).
                 g.set_state(gtk::EventSequenceState::Claimed);
                 let buffer = p.view.buffer();
-                if let Some(it) = buffer.iter_at_line_index(line as i32, byte as i32) {
+                if let Some(lt) = LineText::get(&buffer, line as i32) {
+                    let it = lt.iter(&buffer, byte, lt.content, "블록 클릭");
                     crate::logging::log(&format!("블록 클릭 → {line}:{byte}"));
                     p.view.grab_focus();
                     buffer.place_cursor(&it);
@@ -1237,9 +1237,19 @@ impl Preview {
     /// `[ ]` ↔ `[x]`. 사용자 편집이므로 실행 취소 한 번으로 되돌릴 수 있다.
     fn toggle_checkbox(&self, (line, start): (i32, u32)) {
         let buffer = self.view.buffer();
-        let Some(mut a) = buffer.iter_at_line_index(line, start as i32 + 1) else {
+        let Some(lt) = LineText::get(&buffer, line) else {
             return;
         };
+        // 위치가 어긋났으면(버그) 엉뚱한 글자를 바꾸지 않게 `[ ]`·`[x]`인지 확인한다.
+        let inner = start as usize + 1;
+        let ok = lt.text.as_bytes().get(start as usize) == Some(&b'[')
+            && matches!(lt.text.as_bytes().get(inner), Some(b' ' | b'x' | b'X'))
+            && inner < lt.content;
+        if !ok {
+            crate::logging::log(&format!("체크박스 위치가 맞지 않아 건너뜀: {line}:{start}"));
+            return;
+        }
+        let mut a = lt.iter(&buffer, inner as u32, lt.content, "체크박스");
         let mut b = a;
         b.forward_char();
         let new = if a.char() == ' ' { "x" } else { " " };
@@ -1257,8 +1267,90 @@ fn glyph_rect(
     line: i32,
     off: u32,
 ) -> Option<gdk::Rectangle> {
-    let i = buffer.iter_at_line_index(line, off as i32)?;
+    let lt = LineText::get(buffer, line)?;
+    let i = lt.iter(buffer, off, lt.text.len(), "글자 자리");
     Some(view.iter_location(&i))
+}
+
+/// 버퍼 줄 하나의 원문과 경계. GTK에 줄 안 바이트 위치를 넘길 때는 모두 [`LineText::iter`]를 거친다 (NFR-8):
+/// GTK는 글자 가운데 위치를 받으면 abort하고, 그러면 쓰던 글이 저장도 기록도 되지 않는다.
+struct LineText {
+    line: i32,
+    /// 줄 원문 (줄 끝 문자 포함).
+    text: glib::GString,
+    /// 내용 끝 (줄 끝 문자 앞, 바이트).
+    content: usize,
+    /// 다음 줄 시작 (마지막 줄이면 버퍼 끝).
+    end: gtk::TextIter,
+}
+
+impl LineText {
+    fn get(buffer: &gtk::TextBuffer, line: i32) -> Option<Self> {
+        if line < 0 || line >= buffer.line_count() {
+            return None;
+        }
+        let start = buffer.iter_at_line(line)?;
+        let mut end = start;
+        if !end.forward_line() {
+            end = buffer.end_iter();
+        }
+        let mut ce = start;
+        if !ce.ends_line() {
+            ce.forward_to_line_end();
+        }
+        let content = if ce.line() == line {
+            ce.line_index().max(0) as usize
+        } else {
+            0
+        };
+        let text = buffer.text(&start, &end, true);
+        Some(Self {
+            line,
+            content: content.min(text.len()),
+            text,
+            end,
+        })
+    }
+
+    /// 줄 안 바이트 `off`의 iter. `max`(줄 길이 이하)를 넘거나 글자 가운데면 앞쪽 글자 경계로 내리고 로그에 남긴다.
+    /// 줄 끝 문자 뒤(줄 길이)는 다음 줄 시작.
+    fn iter(&self, buffer: &gtk::TextBuffer, off: u32, max: usize, why: &str) -> gtk::TextIter {
+        let (o, fixed) = fit_offset(&self.text, off as usize, max);
+        if fixed {
+            crate::logging::log(&format!(
+                "줄 안 위치 보정 ({why}): 줄 {} 바이트 {off} → {o} (줄 길이 {}, 내용 {})",
+                self.line,
+                self.text.len(),
+                self.content
+            ));
+        }
+        if o >= self.text.len() {
+            return self.end;
+        }
+        buffer
+            .iter_at_line_index(self.line, o as i32)
+            .unwrap_or(self.end)
+    }
+}
+
+/// 버퍼의 실제 줄 경계 (줄별 바이트 수). GTK는 글을 넣을 때 줄을 끊으므로 문자열만으로는 알 수 없다
+/// (단독 `\r` 뒤에 `\n`을 넣으면 `\r\n`이어도 두 줄). 맞지 않으면(있어서는 안 됨) 문자열 규칙으로.
+fn buffer_lines(buffer: &gtk::TextBuffer, text: &str) -> Vec<crate::preview::Line> {
+    let n = buffer.line_count().max(1) as usize;
+    let mut lens = Vec::with_capacity(n);
+    let mut it = buffer.start_iter();
+    for _ in 0..n {
+        lens.push(it.bytes_in_line().max(0) as usize);
+        it.forward_line();
+    }
+    lines_from_lengths(text, &lens).unwrap_or_else(|| {
+        crate::logging::log(&format!(
+            "버퍼 줄 길이가 원문과 맞지 않음 (줄 {n}, 합 {} / {}): 문자열로 나눔",
+            lens.iter().sum::<usize>(),
+            text.len()
+        ));
+        split_lines(text)
+    })
 }
 
 /// 칸(`seg`, 줄 안 시작 `base`) 끝에 `pad` px를 더하는 letter-spacing 구간을 `out`에 넣는다 (TBL-3).
@@ -1324,9 +1416,10 @@ fn char_runs(
     end: u32,
 ) -> Vec<(i32, i32, i32)> {
     let mut out: Vec<(i32, i32, i32)> = Vec::new();
-    let Some(mut it) = buffer.iter_at_line_index(line, start as i32) else {
+    let Some(lt) = LineText::get(buffer, line) else {
         return out;
     };
+    let mut it = lt.iter(buffer, start, lt.text.len(), "취소선");
     while it.line() == line && (it.line_index() as u32) < end && !it.ends_line() {
         let r = view.iter_location(&it);
         match out.last_mut() {
