@@ -97,6 +97,20 @@ pub struct ImageInput {
     me: Weak<Self>,
 }
 
+/// 클립보드에 (파일 목록, 글자, 그림)이 있는가. 로그에 형식을 남긴다.
+pub fn clipboard_kinds(cb: &gdk::Clipboard) -> (bool, bool, bool) {
+    // X11·Wayland 클립보드 형식은 MIME 이름뿐이라, 역직렬화할 수 있는 GType을 더해서 본다.
+    let f = cb.formats().union_deserialize_types();
+    let has_files = f.contains_type(gdk::FileList::static_type());
+    let has_text = f.contains_type(glib::Type::STRING);
+    let has_image = f.contains_type(gdk::Texture::static_type());
+    crate::logging::log(&format!(
+        "붙여넣기 형식: {} (파일 {has_files}, 글자 {has_text}, 그림 {has_image})",
+        f.to_str()
+    ));
+    (has_files, has_text, has_image)
+}
+
 impl ImageInput {
     pub fn attach(view: &gtk::TextView, dir: Option<PathBuf>) -> Rc<Self> {
         let this = Rc::new_cyclic(|me| Self {
@@ -143,15 +157,7 @@ impl ImageInput {
             return false;
         }
         let cb = self.view.clipboard();
-        // X11·Wayland 클립보드 형식은 MIME 이름뿐이라, 역직렬화할 수 있는 GType을 더해서 본다.
-        let f = cb.formats().union_deserialize_types();
-        let has_files = f.contains_type(gdk::FileList::static_type());
-        let has_text = f.contains_type(glib::Type::STRING);
-        let has_image = f.contains_type(gdk::Texture::static_type());
-        crate::logging::log(&format!(
-            "붙여넣기 형식: {} (파일 {has_files}, 글자 {has_text}, 그림 {has_image})",
-            f.to_str()
-        ));
+        let (has_files, has_text, has_image) = clipboard_kinds(&cb);
         if has_files {
             let mark = self.cursor_mark();
             let w = self.me.clone();

@@ -55,6 +55,8 @@ const KOREAN_FONT_WARNING: &str = "No Korean font found. Set [appearance] font i
 const THEME_WAIT: Duration = Duration::from_millis(50);
 /// 이미지 저장 안내(IMG-6)를 보이는 시간.
 const IMAGE_NOTICE_TIME: Duration = Duration::from_secs(4);
+/// 기록 패널이 열린 동안 이미지를 넣으려 할 때 (Ctrl+V 그림, 이미지 버튼).
+const PANEL_IMAGE_NOTICE: &str = "기록 패널에서는 이미지를 넣을 수 없어요. 패널을 닫고 넣으세요.";
 
 pub fn run(
     args: Args,
@@ -527,6 +529,21 @@ impl Editor {
                 ed.reuse(how, &text);
             }
         });
+        // 패널이 열린 동안 Ctrl+V는 검색 창으로 간다: 글자는 검색어로 붙고(GtkText 기본), 글자 없이 그림·파일만 있는
+        // 클립보드는 숨은 문서에 넣지 않고 안내만 한다 (IMG-1과 기록 패널, F2에서 정함).
+        let w = Rc::downgrade(self);
+        p.search.connect_paste_clipboard(move |t| {
+            let Some(ed) = w.upgrade() else { return };
+            let (files, text, image) = image_input::clipboard_kinds(&t.clipboard());
+            if !text {
+                // GtkText 기본 처리는 글자 형식이 없어도 그림 바이트를 글자로 읽어 붙인다("\u{89}PNG…").
+                // 글자가 없으면 기본 처리를 막는다.
+                t.stop_signal_emission_by_name("paste-clipboard");
+                if files || image {
+                    ed.flash_warning(PANEL_IMAGE_NOTICE);
+                }
+            }
+        });
         // 기록이 꺼져 있을 때 [설정 열기] (설정 버튼과 같은 경로, SET-2).
         for link in &p.settings_links {
             link.connect_clicked(move |b| {
@@ -758,11 +775,27 @@ impl Editor {
         ));
     }
 
+    /// 안내 줄 잠깐 알림 (노란색, 몇 초 뒤 사라짐).
+    fn flash_warning(self: &Rc<Self>, message: &str) {
+        let g = self.hint.flash(hintbar::FlashKind::Warn, message, false);
+        let w = Rc::downgrade(self);
+        glib::timeout_add_local_once(IMAGE_NOTICE_TIME, move || {
+            if let Some(ed) = w.upgrade() {
+                ed.hint.end_flash(Some(g));
+            }
+        });
+    }
+
     /// 이미지 (IMG-4 버튼, IMG-6 안내 줄). 붙여넣기·끌어다 놓기는 ImageInput이 스스로 붙인다.
     fn attach_images(self: &Rc<Self>, button: &gtk::Button) {
         let w = Rc::downgrade(self);
         button.connect_clicked(move |_| {
             if let Some(ed) = w.upgrade() {
+                if ed.panel_open.get() {
+                    // 패널 뒤에 숨은 문서에 몰래 넣지 않는다.
+                    ed.flash_warning(PANEL_IMAGE_NOTICE);
+                    return;
+                }
                 ed.image_input.choose_files(ed.window.upcast_ref());
             }
         });

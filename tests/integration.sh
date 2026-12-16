@@ -2165,6 +2165,42 @@ t_hist_search_preedit_enter() {   # HIST-3·5: 검색 창 조합 중 Enter는 �
   expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '# 로그인 버그 수정\n세션 만료\n'
 }
 
+t_hist_paste_in_panel() {   # IMG-1 + HIST-3: 패널이 열린 동안 Ctrl+V — 글자는 검색 창에, 그림만 있으면 숨은 문서에 넣지 않고 안내만
+  new_case hist_paste_panel
+  seed_two
+  seed_entry 30 1797392000000 saved false $'# 로그인 버그 수정\n세션 만료\n' >/dev/null
+  printf '문서\n' >"$T/p.md"
+  make_png "$T/clip.png" 40 30 || { echo "  convert 실패"; return 1; }
+  start "$T/p.md" || return 1
+  key ctrl+End
+  key ctrl+r
+  clip_xclip -t image/png -i "$T/clip.png"
+  key ctrl+v
+  wait_log '안내 줄 알림: 기록 패널에서는 이미지를 넣을 수 없어요' || { clip_stop; return 1; }
+  clip_stop
+  sleep 0.3
+  grep -aq '이미지 링크 넣음' "$T/log" && { echo "  숨은 문서에 이미지 링크를 넣음"; return 1; }
+  [[ -z "$(img_files)" ]] || { echo "  이미지를 저장함: $(img_files)"; return 1; }
+  [[ "$(panel_closed)" = 0 ]] || { echo "  패널이 닫힘"; return 1; }
+  grep -a '기록 검색' "$T/log" | tail -1 | grep -q '"": 3/3' || { echo "  그림 바이트가 검색 창에 붙음:"; grep -a '기록 검색' "$T/log" | tail -1; return 1; }
+  # 이미지 버튼도 패널이 열린 동안은 안내만 (파일 선택 창을 띄우지 않음).
+  local n; n=$(grep -ac '안내 줄 알림: 기록 패널에서는' "$T/log")
+  xdotool mousemove --window "$WID" "$IMG_BTN_X" "$BAR_Y" click 1; sleep 0.4
+  [[ "$(grep -ac '안내 줄 알림: 기록 패널에서는' "$T/log")" -gt "$n" ]] || { echo "  이미지 버튼 안내 없음"; return 1; }
+  grep -aq '파일 선택 창 열기' "$T/log" && { echo "  파일 선택 창을 띄움"; return 1; }
+  # 글자는 검색 창에 붙는다.
+  printf '세션' >"$T/clip.txt"
+  clip_xclip -t UTF8_STRING -i "$T/clip.txt"
+  key ctrl+v
+  sleep 0.3
+  clip_stop
+  grep -a '기록 검색' "$T/log" | tail -1 | grep -q '"세션": 1/3' || { echo "  글자가 검색 창에 붙지 않음:"; grep -a '기록 검색' "$T/log" | tail -1; return 1; }
+  key ctrl+r
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '문서\n'
+}
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
@@ -2183,7 +2219,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   image_paste image_paste_text_first image_paste_uri_list image_undo image_thumbnail image_missing
   image_cleanup image_button_dialog image_drop
   table_indent_first_line table_twin_prefix table_quoted lone_cr_paste
-  hist_search_preedit_enter)
+  hist_search_preedit_enter hist_paste_in_panel)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")
