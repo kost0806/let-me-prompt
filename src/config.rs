@@ -13,6 +13,7 @@
 //! font = ""               # 본문 글꼴 (비우면 시스템 기본 한글 글꼴)
 //! mono_font = ""          # 고정폭 글꼴 (비우면 monospace)
 //! font_size = 14          # 본문 px (제목·코드는 비율대로)
+//! syntax_highlight = true # 코드 블록 문법 강조 (SYN-3)
 //!
 //! [window]
 //! width = 600
@@ -113,6 +114,8 @@ pub struct Config {
     pub mono_font: Option<String>,
     /// 본문 글자 크기 (px).
     pub font_size: u32,
+    /// 코드 블록 문법 강조 (SYN-3, `[appearance] syntax_highlight`).
+    pub syntax_highlight: bool,
     pub width: i32,
     pub height: i32,
     pub remember_size: bool,
@@ -132,6 +135,7 @@ impl Default for Config {
             font: None,
             mono_font: None,
             font_size: 14,
+            syntax_highlight: true,
             width: 600,
             height: 320,
             remember_size: true,
@@ -152,6 +156,7 @@ pub enum Field {
     Font,
     MonoFont,
     FontSize,
+    SyntaxHighlight,
     Width,
     Height,
     RememberSize,
@@ -170,6 +175,7 @@ impl Field {
             Field::Font => ("appearance", "font"),
             Field::MonoFont => ("appearance", "mono_font"),
             Field::FontSize => ("appearance", "font_size"),
+            Field::SyntaxHighlight => ("appearance", "syntax_highlight"),
             Field::Width => ("window", "width"),
             Field::Height => ("window", "height"),
             Field::RememberSize => ("window", "remember_size"),
@@ -284,6 +290,12 @@ pub fn parse(src: &str) -> Loaded {
             d.font_size,
             &format!("{FONT_SIZE_MIN}~{FONT_SIZE_MAX} 사이 정수"),
             |v| int_in(v, FONT_SIZE_MIN as i64, FONT_SIZE_MAX as i64).map(|i| i as u32),
+        ),
+        syntax_highlight: r.get(
+            Field::SyntaxHighlight,
+            d.syntax_highlight,
+            "true 또는 false",
+            |v| v.as_bool(),
         ),
         width: r.get(
             Field::Width,
@@ -433,6 +445,7 @@ impl Config {
             Field::Font => Value::from(self.font.clone().unwrap_or_default()),
             Field::MonoFont => Value::from(self.mono_font.clone().unwrap_or_default()),
             Field::FontSize => Value::from(self.font_size as i64),
+            Field::SyntaxHighlight => Value::from(self.syntax_highlight),
             Field::Width => Value::from(self.width as i64),
             Field::Height => Value::from(self.height as i64),
             Field::RememberSize => Value::from(self.remember_size),
@@ -579,6 +592,7 @@ theme = "dark"
 font = "NanumGothic"
 mono_font = " JetBrains Mono "
 font_size = 16
+syntax_highlight = false
 [window]
 width = 800
 height = 400
@@ -604,6 +618,7 @@ keep_days = 30
         assert_eq!(c.mono_font.as_deref(), Some("JetBrains Mono"));
         assert_eq!((c.font_size, c.width, c.height), (16, 800, 400));
         assert!(!c.remember_size && !c.list_continuation && !c.history_enabled);
+        assert!(!c.syntax_highlight);
         assert_eq!(c.indent, Indent::Tab);
         assert_eq!(c.shortcuts.save_close.to_string(), "Ctrl+S");
         assert_eq!(c.shortcuts.discard_close.to_string(), "Ctrl+Shift+Q");
@@ -617,6 +632,7 @@ keep_days = 30
 [appearance]
 theme = "purple"
 font_size = 300
+syntax_highlight = "yes"
 [window]
 width = "wide"
 [editing]
@@ -638,15 +654,17 @@ open_history = "Ctrl+Banana"
             [
                 "appearance.theme",
                 "appearance.font_size",
+                "appearance.syntax_highlight",
                 "window.width",
                 "editing.indent",
                 "shortcuts.save_and_close",
                 "shortcuts.open_history"
             ]
         );
-        assert!(l.warnings[4].reason.contains("입력기"));
+        assert!(l.config.syntax_highlight);
+        assert!(l.warnings[5].reason.contains("입력기"));
         let n = l.notice().unwrap();
-        assert!(n.contains("6개"), "{n}");
+        assert!(n.contains("7개"), "{n}");
     }
 
     #[test]
@@ -736,6 +754,7 @@ open_history = "Ctrl+Banana"
             font_size: 20,
             indent: Indent::Spaces4,
             history_limit: 300,
+            syntax_highlight: false,
             ..Config::default()
         };
         c.shortcuts.open_history = Shortcut::parse("Ctrl+H").unwrap();
@@ -744,6 +763,7 @@ open_history = "Ctrl+Banana"
             Field::Font,
             Field::MonoFont,
             Field::FontSize,
+            Field::SyntaxHighlight,
             Field::Width,
             Field::Height,
             Field::RememberSize,

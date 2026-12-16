@@ -593,7 +593,28 @@ impl SettingsWindow {
             &st,
         );
 
-        page.append(&section("모양", &[theme_row, body_row, mono_row, size_row]));
+        // 코드 블록 문법 강조 (SYN-3)
+        let syntax = switch(cfg.syntax_highlight);
+        syntax.update_property(&[gtk::accessible::Property::Label("코드 블록 문법 강조")]);
+        {
+            let w = Rc::downgrade(self);
+            syntax.connect_active_notify(move |sw| {
+                if let Some(s) = w.upgrade() {
+                    let on = sw.is_active();
+                    s.update(Field::SyntaxHighlight, |c| c.syntax_highlight = on);
+                }
+            });
+        }
+        let syntax_row = row(
+            "코드 블록 문법 강조",
+            Some(&sub("펜스 언어(```rust 등)에 따라 코드에 색을 입힙니다")),
+            &syntax,
+        );
+
+        page.append(&section(
+            "모양",
+            &[theme_row, body_row, mono_row, size_row, syntax_row],
+        ));
 
         // 창 크기
         let wh = gtk::Box::new(gtk::Orientation::Horizontal, 6);
