@@ -1457,6 +1457,39 @@ t_image_button_dialog() {   # IMG-4: 이미지 버튼 → 파일 선택 창 → 
   expect_rc 0 && expect_bytes "$T/p.md" "![이미지 1]($(img_dir)/$f)"
 }
 
+t_image_drop() {   # IMG-3: 파일을 끌어다 놓으면 이미지 폴더로 복사 + 놓은 자리에 링크, 이미지가 아니면 거절
+  new_case image_drop
+  local DS="${DRAG_SOURCE:-$ROOT/target/release/examples/drag_source}"
+  [[ -x "$DS" ]] || { echo "  drag_source가 없음 (cargo build --release --example drag_source)"; return 1; }
+  printf '앞 줄\n뒤 줄' >"$T/p.md"
+  make_png "$T/d.png" 64 48 || return 1
+  printf 'hello' >"$T/n.txt"
+  start "$T/p.md" || return 1
+  local g; g=$(win_geom "$WID"); local wx wy; read -r wx wy _ _ <<<"$g"
+  drag_file() {   # drag_file 파일...: 화면 왼쪽 위 창에서 끌어 lmp 첫 줄 끝 근처에 놓는다
+    "$DS" "$@" >"$T/ds.out" 2>/dev/null & local sp=$!
+    for _ in $(seq 60); do grep -q ready "$T/ds.out" 2>/dev/null && break; sleep 0.1; done
+    local sw; sw=$(xdotool search --onlyvisible --pid "$sp" | head -1)
+    xdotool windowmove "$sw" 0 0; sleep 0.3
+    xdotool mousemove 100 60 mousedown 1; sleep 0.2
+    local i; for i in 1 2 3 4 5 6 7 8; do xdotool mousemove $(( 100 + (wx + 300 - 100) * i / 8 )) $(( 60 + (wy + 77 - 60) * i / 8 )); sleep 0.08; done
+    sleep 0.3; xdotool mousemove $(( wx + 300 )) $(( wy + 77 )); sleep 0.3
+    xdotool mouseup 1; sleep 0.8
+    kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
+  }
+  drag_file "$T/d.png"
+  wait_log '이미지 링크 넣음' || return 1
+  grep -aq '끌어다 놓기: 파일 1개' "$T/log" || return 1
+  local f; f=$(img_files)
+  [[ "$f" == *.png ]] && cmp -s "$(img_dir)/$f" "$T/d.png" || { echo "  복사한 파일: $f"; return 1; }
+  drag_file "$T/n.txt"
+  wait_log '안내 줄 알림: 이미지 파일만 넣을 수 있어요' || return 1
+  [[ $(img_files | wc -l) = 1 ]] || { echo "  이미지가 아닌 파일을 복사함"; return 1; }
+  xdotool windowfocus --sync "$WID"; sleep 0.2
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" "앞 줄\n![이미지 1]($(img_dir)/$f)\n뒤 줄"
+}
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
@@ -1469,7 +1502,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   table_grid_toggle table_click_cell table_bytes_unchanged table_wide_wraps strike_bold top_click_no_shift
   fence_deferred raw_task_marker settings_single settings_button_once
   image_paste image_paste_text_first image_paste_uri_list image_undo image_thumbnail image_missing
-  image_cleanup image_button_dialog)
+  image_cleanup image_button_dialog image_drop)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")

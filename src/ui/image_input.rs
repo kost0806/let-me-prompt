@@ -221,9 +221,19 @@ impl ImageInput {
             let (bx, by) =
                 v.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
             let b = v.buffer();
-            let it = v
-                .iter_at_location(bx, by)
-                .unwrap_or_else(|| b.iter_at_mark(&b.get_insert()));
+            // 글자 위가 아니면(줄 끝 오른쪽 등) 그 줄의 끝(왼쪽 여백이면 처음).
+            let it = v.iter_at_location(bx, by).unwrap_or_else(|| {
+                let (mut it, _) = v.line_at_y(by);
+                if bx >= v.left_margin() && !it.ends_line() {
+                    it.forward_to_line_end();
+                }
+                it
+            });
+            crate::logging::log(&format!(
+                "놓은 자리: ({x:.0}, {y:.0}) → {}:{}",
+                it.line(),
+                it.line_offset()
+            ));
             let mark = b.create_mark(None, &it, true);
             if let Ok(list) = value.get::<gdk::FileList>() {
                 let files: Vec<PathBuf> = list.files().iter().filter_map(|f| f.path()).collect();
