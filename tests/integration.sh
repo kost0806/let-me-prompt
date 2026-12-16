@@ -3125,6 +3125,103 @@ t_syntax_inserted_file() {   # 파일 넣기(Ctrl+O)로 들어온 ```python 블�
   unset LMP_LOG_LINE_Y LMP_LOG_TAGS
 }
 
+# --- M4 리뷰 수정: 문법 강조 쪽 (D43 ①②, 리뷰 1·2·5·12c) ---
+t_git_code_block() {   # INT-11 + SYN-1, D43 ①: 커밋 메시지(한국어 git 템플릿)의 빈 줄에 들여쓴 펜스를 쳐도 죽지 않고, `#` 줄은 강조 없이 주석
+  new_case git_code_block
+  mkdir -p "$T/.git"
+  local m="$T/.git/COMMIT_EDITMSG"
+  printf '설치 방법 정리\n\n1. 설치\n\n# 변경 사항에 대한 커밋 메시지를 입력하십시오. '"'"'#'"'"' 문자로 시작하는\n# 줄은 무시되고, 메시지를 입력하지 않으면 커밋이 중지됩니다.\n#\n# 현재 브랜치 main\n' >"$m"
+  export LMP_LOG_TAGS=1
+  start "$m" || return 1
+  key ctrl+Home Down Down Down
+  typ '   ```sh'
+  sleep 0.4
+  alive || { echo "  펜스를 치자 끝남"; return 1; }
+  ! grep -aq 'panicked\|패닉' "$T/log" || { echo "  패닉:"; grep -a 'panicked\|패닉' "$T/log" | head -3; return 1; }
+  # 주석 줄(5·8번 줄 = 0부터 4·7)은 주석 태그만, 강조 태그 없음.
+  local t l
+  for l in 4 7; do
+    t=$(tags_at "$l:0")
+    [[ "$t" == *'lmp-Comment'* && "$t" != *'lmp-Syn('* ]] || { echo "  $l번 줄 주석이 아님: $t"; return 1; }
+  done
+  # 블록 안(목록 항목 들여쓰기) 코드 줄은 칠한다.
+  key Return; typ '   echo "가"'
+  sleep 0.4
+  t=$(tags_at '4:8')
+  [[ "$t" == *'lmp-Syn(Str)'* ]] || { echo "  코드 줄 문자열이 칠해지지 않음: $t"; return 1; }
+  key ctrl+Return; wait_exit
+  unset LMP_LOG_TAGS
+  expect_rc 0 || return 1
+  expect_bytes "$m" '설치 방법 정리\n\n1. 설치\n   ```sh\n   echo "가"\n# 변경 사항에 대한 커밋 메시지를 입력하십시오. '"'"'#'"'"' 문자로 시작하는\n# 줄은 무시되고, 메시지를 입력하지 않으면 커밋이 중지됩니다.\n#\n# 현재 브랜치 main\n'
+}
+
+t_syntax_big_insert() {   # D43 ②: 큰 파일을 넣어도 지금은 보이는 곳·커서 근처만 칠하고(줄 수 상한) 나머지는 유휴 시간에 — 끝 줄까지 칠해진다
+  new_case syntax_big_insert
+  printf '[files]\nmax_lines = 20000\nmax_bytes = 524288\n' | write_config
+  local i
+  for i in $(seq 4000); do printf 'fn f%d() { let s = "줄 %d"; } // 주석\n' "$i" "$i"; done >"$T/big.rs"
+  printf '설명:\n\n끝\n' >"$T/p.md"
+  export LMP_LOG_TAGS=1
+  start "$T/p.md" || return 1
+  key ctrl+Home Down
+  clip_uris "$T/big.rs"
+  # 높이를 재기 전 줄 때문에 보이는 범위가 문서 전체가 되던 것은 넣을 때마다 달랐다 (약 40%): 여러 번 넣는다.
+  local try from painted
+  for try in 1 2 3 4; do
+    from=$(grep -ac . "$T/log")
+    key ctrl+v
+    wait_log '파일 넣음 (내용 1, 경로 0)' || { clip_stop; return 1; }
+    sleep 0.3
+    painted=$(tail -n +"$((from + 1))" "$T/log" | awk '/파일 넣음/{f=1} f && /프리뷰:/ {print; exit}' | sed 's/.*다시 칠한 줄 \([0-9]*\)\/.*/\1/')
+    [[ -n "$painted" ]] && (( painted <= 400 )) || { clip_stop; echo "  $try번째 넣기: 한 번에 칠한 줄 ${painted:-?} (상한 400)"; return 1; }
+    [[ $try -lt 4 ]] && { key ctrl+z; sleep 0.5; }
+  done
+  clip_stop
+  sleep 1.5
+  # 넣은 블록의 첫·끝 내용 줄 (0부터): 1번 줄 경로, 2번 펜스, 3~4002 내용, 4003 닫는 펜스.
+  local t
+  for i in 3 4002; do
+    t=$(tags_at "$i:0")
+    [[ "$t" == *'lmp-Syn(Keyword)'* ]] || { echo "  $i번 줄 fn이 칠해지지 않음: $t"; return 1; }
+  done
+  ! grep -aq '줄 안 위치 보정' "$T/log" || { echo "  위치 보정 로그"; return 1; }
+  key ctrl+Return; wait_exit
+  unset LMP_LOG_TAGS
+  expect_rc 0 || return 1
+  cmp -s <(sed -n "4,4003p" "$T/p.md") "$T/big.rs" || { echo "  넣은 내용이 다름"; return 1; }
+}
+
+t_syntax_startup_top() {   # 리뷰 5: 커서가 문서 끝이어도 창이 뜨기 전 첫 칠하기에서 처음 보일 문서 맨 위의 코드를 강조한다
+  new_case syntax_startup_top
+  { printf '```rust\nfn main() {}\n```\n'; local i; for i in $(seq 400); do printf '줄 %d\n' "$i"; done; } >"$T/p.md"
+  export LMP_LOG_TAGS=1
+  start "$T/p.md" || return 1
+  unset LMP_LOG_TAGS
+  # 첫 태그 기록 = 창이 뜨기 전 첫 칠하기.
+  local t; t=$(grep -a '태그 ' "$T/log" | head -1 | grep -o "\[1:0 '[^']*' \[[^]]*\]" | head -1)
+  [[ "$t" == *'lmp-Syn(Keyword)'* ]] || { echo "  첫 칠하기에서 맨 위 코드가 강조되지 않음: $t"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0
+}
+
+t_syntax_cache_partial_sweep() {   # 리뷰 12c: 중간부터 시작한 훑기가 끝나도 위쪽에 아직 있는 블록의 토큰 캐시는 버리지 않는다
+  new_case syntax_cache_partial_sweep
+  { printf '```py\ndef a(): pass\n```\n글\n```rust\n'; local i; for i in $(seq 300); do printf 'fn x%d() {}\n' "$i"; done; printf '```\n'; } >"$T/p.md"
+  start "$T/p.md" || return 1
+  sleep 0.5
+  local n0; n0=$(grep -ac '문법 강조: Python' "$T/log")
+  [[ "$n0" = 1 ]] || { echo "  시작 뒤 Python 블록 나누기 $n0번"; return 1; }
+  # 긴 rust 블록에 들어갔다(원문 줄이 화면 아래로) 나온다 → 보이는 곳 아래부터 훑기 → 끝.
+  key ctrl+Home Down Down Down Down; sleep 0.6
+  key Up; sleep 0.6
+  # 위쪽 Python 블록이 다시 칠해지는 입력 (블록 밖 글자): 캐시가 남아 있으면 다시 나누지 않는다.
+  key End; typ 'x'; sleep 0.6
+  local n1; n1=$(grep -ac '문법 강조: Python' "$T/log")
+  [[ "$n1" = 1 ]] || { echo "  Python 블록을 다시 나눔 ($n1번): 캐시를 버림"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0
+}
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
@@ -3150,6 +3247,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   syntax_highlight syntax_off syntax_fence_lang syntax_long_block
   file_button_dialog file_shortcut file_drop file_paste_uri file_too_big file_reject file_crlf file_undo
   file_panel_defer file_close_wait file_settings syntax_inserted_file
+  git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep
 
   update_notice update_check_off)
 
