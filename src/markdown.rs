@@ -13,7 +13,7 @@ pub fn parser_options() -> Options {
     Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH
 }
 
-/// 문서가 참조하는 이미지 경로 (HIST-2 메타데이터, IMG-7 정리용).
+/// 문서가 참조하는 이미지 링크 대상 문자열 (파서 그대로, 겹침 없이). 경로로 풀기는 [`crate::images::referenced_files`].
 pub fn image_paths(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for ev in Parser::new_ext(text, parser_options()) {
@@ -27,22 +27,13 @@ pub fn image_paths(text: &str) -> Vec<String> {
     out
 }
 
-/// 문서가 참조하는 이미지 중 이미지 폴더(`$XDG_CACHE_HOME/lmp/images/`) 아래를 가리키는 것 (HIST-2).
+/// 문서가 참조하는 이미지 중 이미지 폴더(`$XDG_CACHE_HOME/lmp/images/`) 바로 아래 파일 (HIST-2 메타데이터 `images`).
 /// IMG-7 정리가 "고정한 기록이 참조하는 이미지는 남긴다"에 쓰고, 기록 목록의 "이미지 N"도 이 값이다.
-/// 비교는 경로 구성 요소 단위다 (`images-old/` 같은 이웃 폴더는 아님). `file://` 주소도 받는다.
-/// `..`가 들어간 경로는 폴더 밖을 가리킬 수 있어 넣지 않는다.
+/// 뽑기·경로 풀기·폴더 비교는 [`crate::images::image_dir_refs`] 하나로 한다 (`file://`는 경로로 풀어 담는다).
 pub fn image_refs(text: &str, image_dir: &Path) -> Vec<String> {
-    image_paths(text)
+    crate::images::image_dir_refs(text, image_dir)
         .into_iter()
-        .filter(|s| {
-            let p = Path::new(s.strip_prefix("file://").unwrap_or(s));
-            p.is_absolute()
-                && p.starts_with(image_dir)
-                && p != image_dir
-                && !p
-                    .components()
-                    .any(|c| matches!(c, std::path::Component::ParentDir))
-        })
+        .map(|p| p.to_string_lossy().into_owned())
         .collect()
 }
 
@@ -154,7 +145,7 @@ mod tests {
             vec![
                 "/home/u/.cache/lmp/images/20261216-101010-ab12.png",
                 "/home/u/.cache/lmp/images/a b.png",
-                "file:///home/u/.cache/lmp/images/g.png",
+                "/home/u/.cache/lmp/images/g.png",
             ]
         );
         assert!(image_refs("글만", dir).is_empty());

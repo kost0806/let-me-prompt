@@ -262,7 +262,8 @@ data/lmp.desktop, data/lmp.svg   WIN-8
   ```
   첫 줄이 메타데이터 JSON 한 줄, 그 뒤가 본문이다. `closed_by`: `saved` / `discarded` / `save_failed`. `trigger`: `user` / `signal` / `panic`.
   `images`는 pulldown-cmark로 뽑은 이미지 링크 중 **이미지 폴더(`$XDG_CACHE_HOME/lmp/images/`) 아래를 가리키는 경로**만이다
-  (`markdown::image_refs`, 4a단계부터. 구성 요소 단위 비교라 `images-old/`는 아님, `..`가 든 경로·상대 경로는 뺌, `file://` 주소는 그대로 받음).
+  (`markdown::image_refs` → `images::image_dir_refs`, 4a단계부터. 폴더 **바로 아래** 파일만, 구성 요소 단위 비교라 `images-old/`는 아님, `..`가 든 경로·상대 경로는 뺌,
+  `file://` 주소는 경로로 풀어 담음 — F2에서 이미지 정리와 같은 함수로 합침: 링크 뽑기 `images::referenced_files`, 폴더 안 판정 `images::name_in_dir`).
   IMG-7이 "고정한 기록이 참조하는 이미지는 남긴다"에 쓰고, 기록 목록의 "이미지 N"도 이 개수다. 3단계까지 남긴 항목은 모든 이미지 링크를 담고 있을 수 있다.
 - `id`는 UTC 밀리초 시각 + 무작위 16진수 4자리. 파일 이름 사전순 = 시간순.
 - 쓰기: `.<id>.tmp`(0600, `O_EXCL`)에 쓰고 `rename`. `saved`가 아닌 항목(버림·실패)은 기록이 유일한 사본이라 `fsync`한다.
@@ -769,7 +770,7 @@ examples/drag_source.rs  테스트용: 파일을 끌어 오는 창 (파일 관�
   수정 시각이 `images.keep_days`(기본 7일)보다 오래된 것. 다른 이름·폴더·심볼릭 링크는 건드리지 않는다 (결정).
 - 보호: ① 고정한 기록(`HistoryStore::list` → `pinned` → `read`)의 원문에서 뽑은 이미지 링크 + 메타데이터 `images`
   (`pinned_history_images`, 기록 상대 경로는 그 기록 원래 파일의 폴더 기준), ② 지금 문서(정리 시작 때의 버퍼)가 참조하는 이미지.
-  이미지 폴더 안 이름으로 비교한다(`names_in_dir`). `history.rs`는 고치지 않았다.
+  이미지 폴더 안 이름으로 비교한다(`names_in_dir` → `name_in_dir`, 기록 메타데이터 `images`와 같은 판정). `history.rs`는 고치지 않았다.
 - 붙여넣은 뒤 `Ctrl+Z`로 링크를 지운 이미지는 그 실행에서는 최근 파일이라 남고, 보관 기간이 지난 뒤 다음 실행에서 지워진다.
 
 #### 테스트

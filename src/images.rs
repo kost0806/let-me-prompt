@@ -327,7 +327,10 @@ pub fn local_path(url: &str, base: Option<&Path>, home: Option<&Path>) -> Option
     }
 }
 
-/// 문서가 참조하는 로컬 이미지 파일 (IMG-7 보호 목록, 썸네일). 코드 블록 안은 빼고, 순서대로, 겹침 없이.
+/// 문서가 참조하는 로컬 이미지 파일. 코드 블록 안은 빼고, 순서대로, 겹침 없이.
+///
+/// 이미지 링크를 뽑는 곳은 모두 이 함수를 거친다: 기록 메타데이터 `images`(HIST-2, [`image_dir_refs`] →
+/// `markdown::image_refs`), IMG-7 보호 목록(지금 문서·고정한 기록, [`cleanup_with_protection`]).
 pub fn referenced_files(text: &str, base: Option<&Path>, home: Option<&Path>) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     for url in crate::markdown::image_paths(text) {
@@ -338,6 +341,30 @@ pub fn referenced_files(text: &str, base: Option<&Path>, home: Option<&Path>) ->
         }
     }
     out
+}
+
+/// 경로가 이미지 폴더 `dir` **바로 아래** 파일이면 그 파일 이름. 비교는 경로 구성 요소 단위라
+/// `images-old/`는 아니고, `..`가 든 경로·상대 경로·폴더 자신도 아니다 (`//`는 하나로 본다).
+/// lmp는 이미지 폴더 안에 하위 폴더를 만들지 않는다.
+pub fn name_in_dir<'a>(p: &'a Path, dir: &Path) -> Option<&'a str> {
+    use std::path::Component;
+    if !p.is_absolute() || p.components().any(|c| matches!(c, Component::ParentDir)) {
+        return None;
+    }
+    let clean = |p: &Path| p.components().collect::<PathBuf>();
+    if p.parent().map(clean) != Some(clean(dir)) {
+        return None;
+    }
+    p.file_name()?.to_str()
+}
+
+/// 문서가 참조하는 이미지 중 이미지 폴더 바로 아래 파일 (HIST-2 기록 메타데이터 `images`).
+/// 상대 경로·`~/`는 기준 폴더 없이 보므로 빠진다. `file://` 주소는 풀어서 경로로.
+pub fn image_dir_refs(text: &str, dir: &Path) -> Vec<PathBuf> {
+    referenced_files(text, None, None)
+        .into_iter()
+        .filter(|p| name_in_dir(p, dir).is_some())
+        .collect()
 }
 
 /// 이미지 폴더를 만든다 (0700, 이미 있으면 권한만 맞춤).
@@ -432,17 +459,15 @@ pub fn should_remove(
 
 /// 보호할 이미지 파일 이름 (이미지 폴더 안의 것만): `paths` 중 부모가 `dir`인 것.
 pub fn names_in_dir(dir: &Path, paths: &[PathBuf]) -> HashSet<String> {
-    let clean = |p: &Path| p.components().collect::<PathBuf>();
-    let d = clean(dir);
     paths
         .iter()
-        .filter(|p| p.parent().map(clean).as_ref() == Some(&d))
-        .filter_map(|p| p.file_name()?.to_str().map(str::to_string))
+        .filter_map(|p| name_in_dir(p, dir).map(str::to_string))
         .collect()
 }
 
-/// 고정한 기록(HIST-6)이 참조하는 이미지 경로. 기록 원문을 읽어 링크를 뽑고, 메타데이터의 `images`도 더한다.
-/// (기록 패널 단계와 합칠 때 메타데이터만 쓰도록 줄일 수 있다.)
+/// 고정한 기록(HIST-6)이 참조하는 이미지 경로: 메타데이터의 `images`와 기록 원문의 링크([`referenced_files`]).
+/// 메타데이터만으로는 모자랄 수 있어 원문도 본다: 이미지 폴더를 모르는 저장소(`with_image_dir` 없이)로 남긴 항목은
+/// `images`가 비어 있고, 3단계까지 남긴 항목은 원래 링크 문자열(상대 경로 포함)을 담고 있다.
 pub fn pinned_history_images(store: &HistoryStore, home: Option<&Path>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let Ok(list) = store.list() else {
@@ -739,6 +764,24 @@ mod tests {
             ],
         );
         assert_eq!(n, ["a.png".to_string(), "b.png".to_string()].into());
+        // 한 함수(name_in_dir)가 기록 메타데이터(image_dir_refs)와 정리 보호 목록을 같이 정한다.
+        let nd = |p: &str| name_in_dir(Path::new(p), dir).map(str::to_string);
+        assert_eq!(nd("/c/lmp/images/x.png").as_deref(), Some("x.png"));
+        assert_eq!(nd("/c/lmp/images/../images/x.png"), None);
+        assert_eq!(nd("/c/lmp/images-old/x.png"), None);
+        assert_eq!(nd("/c/lmp/images/sub/x.png"), None);
+        assert_eq!(nd("/c/lmp/images"), None);
+        assert_eq!(nd("images/x.png"), None);
+        assert_eq!(
+            image_dir_refs(
+                "![a](/c/lmp/images/a.png) ![b](file:///c/lmp/images/b%20c.png) ![r](rel.png) ![o](/o/x.png)",
+                dir
+            ),
+            vec![
+                PathBuf::from("/c/lmp/images/a.png"),
+                PathBuf::from("/c/lmp/images/b c.png")
+            ]
+        );
     }
 
     fn tmpdir(tag: &str) -> PathBuf {
