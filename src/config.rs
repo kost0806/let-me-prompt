@@ -463,8 +463,8 @@ pub fn edit_str(src: &str, field: Field, value: Value) -> Result<String, String>
     let (t, k) = field.path();
     if !doc.contains_key(t) || !doc[t].is_table_like() {
         let mut tbl = Table::new();
-        // 새 표 앞에 빈 줄 하나 (파일이 비어 있지 않을 때).
-        if !doc.is_empty() {
+        // 새 표 앞에 빈 줄 하나 (머리말이나 다른 항목 뒤).
+        if !doc.is_empty() || src.trim().is_empty() {
             tbl.decor_mut().set_prefix("\n");
         }
         doc.insert(t, Item::Table(tbl));
@@ -696,7 +696,11 @@ open_history = "Ctrl+Banana"
     fn edit_new_file_has_header() {
         let out = edit_str("", Field::Theme, Value::from("dark")).unwrap();
         assert!(out.starts_with("# Let Me Prompt"));
-        assert!(out.contains("[appearance]\ntheme = \"dark\"\n"), "{out}");
+        assert!(out.contains("저장됩니다.\n# 직접"), "{out}");
+        assert!(
+            out.contains("남습니다.\n\n[appearance]\ntheme = \"dark\"\n"),
+            "{out}"
+        );
         assert_eq!(parse(&out).config.theme, ThemeChoice::Dark);
     }
 

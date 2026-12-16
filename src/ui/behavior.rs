@@ -15,13 +15,19 @@ pub struct EditState {
     pub preedit: RefCell<String>,
     /// 프로그램이 버퍼를 바꾸는 중 (보조 동작이 다시 걸리지 않게).
     pub suppress: Cell<bool>,
+    /// 설정: 리스트 자동 이어쓰기 (EDIT-7, SET-4).
+    pub list_continuation: bool,
+    /// 설정: Tab 들여쓰기 단위 (EDIT-6, SET-4).
+    pub indent: &'static str,
 }
 
 impl EditState {
-    pub fn new() -> Rc<Self> {
+    pub fn new(list_continuation: bool, indent: &'static str) -> Rc<Self> {
         Rc::new(Self {
             preedit: RefCell::new(String::new()),
             suppress: Cell::new(false),
+            list_continuation,
+            indent,
         })
     }
     pub fn composing(&self) -> bool {
@@ -36,7 +42,9 @@ pub fn attach(view: &gtk::TextView, state: &Rc<EditState>) {
             *state.preedit.borrow_mut() = s.to_owned();
         });
     }
-    attach_list_continuation(view, state);
+    if state.list_continuation {
+        attach_list_continuation(view, state);
+    }
     attach_tab(view, state);
 }
 
@@ -124,7 +132,7 @@ fn attach_tab(view: &gtk::TextView, state: &Rc<EditState>) {
 }
 
 fn indent(buffer: &gtk::TextBuffer, outdent: bool, state: &EditState) {
-    let unit = editing::DEFAULT_INDENT;
+    let unit = state.indent;
     let (start, end, has_sel) = match buffer.selection_bounds() {
         Some((a, b)) => (a, b, true),
         None => {

@@ -9,10 +9,15 @@
 
 mod appearance;
 mod behavior;
+mod checks;
 mod hintbar;
 mod icons;
+mod keys;
+mod launch;
 mod preview;
+pub mod settings;
 mod textview;
+mod x11;
 
 use std::cell::{Cell, RefCell};
 use std::fs::File;
@@ -23,10 +28,13 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 
 use crate::args::Args;
-use crate::history::{DEFAULT_LIMIT, HistoryStore};
+use crate::config::{self, Config};
+use crate::history::HistoryStore;
 use crate::paths;
 use crate::session::{CloseOutcome, CloseRequest, Session};
-use crate::theme::ThemeChoice;
+use crate::shortcut::Action;
+use crate::storage;
+use crate::theme::{self, ThemeChoice};
 
 use self::behavior::EditState;
 use self::hintbar::HintBar;
@@ -34,14 +42,31 @@ use self::icons::Icon;
 
 /// 조합 중 저장 종료할 때 입력기의 확정을 기다리는 최대 시간 (EXIT-9).
 const PREEDIT_COMMIT_WAIT: Duration = Duration::from_millis(150);
+/// CFG-4 경고 문장. 이 경고가 뜨는 상황에서는 한글이 네모(□)로 보이므로 읽을 수 있는 영어를 앞에 둔다.
+/// 뒤의 한글은 시안 문장 그대로.
+const KOREAN_FONT_WARNING: &str = "No Korean font found. Set [appearance] font in config.toml · 한글 글꼴을 찾지 못했어요. 설정 파일에서 글꼴을 지정하세요.";
 /// 시스템 테마(포털) 응답을 기다려 창 표시를 미루는 최대 시간.
 const THEME_WAIT: Duration = Duration::from_millis(50);
 
-pub fn run(args: Args, saved_stdout: Option<File>, started: Instant) -> i32 {
+pub fn run(
+    args: Args,
+    loaded: config::Loaded,
+    saved_stdout: Option<File>,
+    started: Instant,
+) -> i32 {
     glib::set_prgname(Some("lmp"));
     glib::set_application_name("Let Me Prompt");
+    let notice = loaded.notice();
+    let cfg = loaded.config;
+    theme::set_fonts(theme::Fonts::new(
+        cfg.font.as_deref(),
+        cfg.mono_font.as_deref(),
+        cfg.font_size,
+    ));
+    crate::logging::log(&format!("글꼴: {:?}", theme::fonts()));
 
-    let history = paths::history_dir(&paths::real_env).map(|d| HistoryStore::new(d, DEFAULT_LIMIT));
+    let history =
+        paths::history_dir(&paths::real_env).map(|d| HistoryStore::new(d, cfg.history_limit));
     // 표준 출력 사본은 파이프 모드(INT-10)에서만 쓴다. 아니면 바로 닫는다.
     let stdout = if args.file.is_none() {
         saved_stdout
@@ -53,12 +78,16 @@ pub fn run(args: Args, saved_stdout: Option<File>, started: Instant) -> i32 {
         stdout,
         history,
     )));
+    session
+        .borrow_mut()
+        .set_history_enabled(cfg.history_enabled);
     if let Some(m) = session.borrow().load_error_message() {
         crate::logging::log(&m);
     }
 
     // 시스템 테마 조회를 GTK 초기화와 겹치려고 가장 먼저 보낸다 (응답은 메인 루프에서 받음).
-    let theme = args.theme.unwrap_or(ThemeChoice::System);
+    // 명령줄 `--theme`이 설정 파일보다 우선한다.
+    let theme = args.theme.unwrap_or(cfg.theme);
     let portal = if theme == ThemeChoice::System {
         appearance::PortalWatch::start()
     } else {
@@ -80,6 +109,8 @@ pub fn run(args: Args, saved_stdout: Option<File>, started: Instant) -> i32 {
                 theme,
                 portal.clone(),
                 started,
+                cfg.clone(),
+                notice.clone(),
             );
             let w = Rc::downgrade(&ed);
             ed.appearance.when_settled(THEME_WAIT, move || {
@@ -110,6 +141,9 @@ struct Editor {
     preview: Option<Rc<preview::Preview>>,
     /// 성능 측정 (로그를 켰을 때만): 마지막 키 입력 시각. 다음 프레임을 그린 뒤 지연을 로그에 남긴다 (NFR-3).
     key_at: Cell<Option<Instant>>,
+    config: Config,
+    /// 창을 연 크기. 닫을 때 바뀌었으면 기억한다 (WIN-9).
+    opened_size: (i32, i32),
 }
 
 thread_local! {
@@ -119,6 +153,8 @@ thread_local! {
 }
 
 impl Editor {
+    // 시작 때 한 번만 부르는 조립 함수라 인자를 묶을 구조체를 따로 두지 않는다.
+    #[allow(clippy::too_many_arguments)]
     fn build(
         app: &gtk::Application,
         session: Rc<RefCell<Session>>,
@@ -126,6 +162,8 @@ impl Editor {
         theme: ThemeChoice,
         portal: Option<Rc<appearance::PortalWatch>>,
         started: Instant,
+        cfg: Config,
+        notice: Option<String>,
     ) -> Rc<Self> {
         let display = gdk::Display::default().expect("디스플레이 없음");
         let appearance = appearance::Appearance::install(&display);
@@ -134,15 +172,33 @@ impl Editor {
         let window = gtk::ApplicationWindow::builder()
             .application(app)
             .title("Let Me Prompt")
-            .default_width(600)
-            .default_height(320)
             .build();
         window.add_css_class("lmp");
         // WIN-8: .desktop 파일(lmp.desktop)이 설치되어 있으면 그 아이콘을 쓴다.
         window.set_icon_name(Some("lmp"));
-        // §6.2, D7: Wayland에서는 위치·부모 창을 지정하지 않는다. (X11 배치는 다음 단계)
+        // WIN-3/9: 기본 크기 = 기억한 마지막 크기(설정에서 켰을 때) 또는 설정의 기본 창 크기.
+        let wanted = if cfg.remember_size {
+            remembered_size_file()
+                .as_deref()
+                .and_then(storage::read_window_size)
+                .unwrap_or((cfg.width, cfg.height))
+        } else {
+            (cfg.width, cfg.height)
+        };
+        // WIN-1/2: X11이면 포인터가 있는 모니터 작업 영역 가운데, 크기는 작업 영역에 맞춘다.
+        // §6.2, D7: Wayland에서는 위치·부모 창을 지정하지 않는다 (x11::prepare가 크기만 맞춤).
+        let size = x11::prepare(window.upcast_ref(), wanted);
+        window.set_default_size(size.0, size.1);
+        crate::logging::log(&format!(
+            "창 크기 {}x{} (요청 {}x{})",
+            size.0, size.1, wanted.0, wanted.1
+        ));
 
-        let (topbar, buttons) = build_topbar(&session.borrow().display_name());
+        let sc = &cfg.shortcuts;
+        let (topbar, buttons) = build_topbar(
+            &session.borrow().display_name(),
+            &format!("기록 열기 ({})", sc.open_history),
+        );
         window.set_titlebar(Some(&topbar));
 
         let buffer = gtk::TextBuffer::new(None);
@@ -154,10 +210,11 @@ impl Editor {
         view.set_right_margin(20);
         view.set_top_margin(12);
         view.set_bottom_margin(12);
-        // 줄 높이 1.55 근사 (14px 글자). 정확한 줄 높이는 라이브 프리뷰 태그(1b)에서 맞춘다.
-        view.set_pixels_above_lines(1);
-        view.set_pixels_below_lines(1);
-        view.set_pixels_inside_wrap(2);
+        // 줄 높이 1.55 근사 (14px 글자에서 1/1/2px, 글자 크기 설정에 비례).
+        let (line_gap, wrap_gap) = theme::fonts().line_spacing();
+        view.set_pixels_above_lines(line_gap);
+        view.set_pixels_below_lines(line_gap);
+        view.set_pixels_inside_wrap(wrap_gap);
         view.set_accepts_tab(true);
         view.set_monospace(false);
 
@@ -169,12 +226,13 @@ impl Editor {
         scroll.add_css_class("lmp-scroll");
 
         let hint = HintBar::new();
+        hint.set_shortcuts(&sc.save_close.to_string(), &sc.discard_close.to_string());
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.append(&scroll);
         root.append(&hint.root);
         window.set_child(Some(&root));
 
-        let state = EditState::new();
+        let state = EditState::new(cfg.list_continuation, cfg.indent.unit());
 
         // 처음 내용: 실행 취소로 지워지지 않게 되돌릴 수 없는 동작으로 넣는다.
         state.suppress.set(true);
@@ -204,6 +262,8 @@ impl Editor {
             appearance: appearance.clone(),
             preview,
             key_at: Cell::new(None),
+            config: cfg,
+            opened_size: size,
         });
         {
             let w = Rc::downgrade(&ed);
@@ -247,7 +307,16 @@ impl Editor {
                 }
             });
         }
-        // 이미지·기록·설정 버튼은 다음 단계에서 동작을 붙인다 (IMG-4, HIST-3, SET-2).
+        // SET-2: 설정 버튼 = `lmp --settings`를 따로 띄운다. 편집 창은 기다리지 않는다.
+        buttons.settings.connect_clicked(move |b| {
+            if let Err(e) = launch::spawn_settings(&b.display()) {
+                crate::logging::log(&format!("설정 창을 띄우지 못함: {e}"));
+            }
+        });
+        // 이미지·기록 버튼은 다음 단계에서 동작을 붙인다 (IMG-4, HIST-3).
+
+        // [명령 복사] (WIN-11).
+        buttons_copy(&ed);
 
         // [다시 시도] (EXIT-10).
         {
@@ -275,6 +344,7 @@ impl Editor {
         ed.attach_signals();
         ed.attach_first_frame_timer(started);
         ed.attach_latency_probe();
+        ed.attach_after_first_frame_checks(notice);
 
         EDITOR.with(|e| *e.borrow_mut() = Some(ed.clone()));
         install_panic_hook();
@@ -295,37 +365,119 @@ impl Editor {
         b.text(&b.start_iter(), &b.end_iter(), true).to_string()
     }
 
-    /// 단축키 (EXIT-2, EXIT-3, EXIT-4). 캡처 단계라서 입력기보다 먼저 받는다.
-    /// `Esc` 단독은 건드리지 않는다: 입력기로 그대로 간다 (EXIT-3).
+    /// 단축키 (EXIT-2, EXIT-3, EXIT-4, 설정 SET-5). 캡처 단계라서 입력기보다 먼저 받는다.
+    /// `Esc` 단독은 어떤 동작에도 지정할 수 없으므로(설정에서 거부) 입력기로 그대로 간다 (EXIT-3).
     fn attach_shortcuts(self: &Rc<Self>) {
         let key = gtk::EventControllerKey::new();
         key.set_propagation_phase(gtk::PropagationPhase::Capture);
         let w = Rc::downgrade(self);
-        key.connect_key_pressed(move |_, keyval, _, mods| {
+        key.connect_key_pressed(move |ctl, keyval, keycode, mods| {
             let Some(ed) = w.upgrade() else {
                 return glib::Propagation::Proceed;
             };
-            let m = mods
-                & (gdk::ModifierType::SHIFT_MASK
-                    | gdk::ModifierType::CONTROL_MASK
-                    | gdk::ModifierType::ALT_MASK
-                    | gdk::ModifierType::SUPER_MASK
-                    | gdk::ModifierType::META_MASK);
-            match keyval {
-                gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
-                    if m == gdk::ModifierType::CONTROL_MASK =>
-                {
+            let display = ctl
+                .widget()
+                .map(|w| w.display())
+                .or_else(gdk::Display::default);
+            let Some(display) = display else {
+                return glib::Propagation::Proceed;
+            };
+            let Ok(Some(pressed)) = keys::from_event(&display, keycode, keyval, mods) else {
+                return glib::Propagation::Proceed;
+            };
+            match ed.config.shortcuts.action_for(&pressed) {
+                Some(Action::SaveClose) => {
                     ed.request_close(CloseRequest::Save);
                     glib::Propagation::Stop
                 }
-                gdk::Key::Escape if m == gdk::ModifierType::SHIFT_MASK => {
+                Some(Action::DiscardClose) => {
                     ed.request_close(CloseRequest::Discard);
                     glib::Propagation::Stop
                 }
-                _ => glib::Propagation::Proceed,
+                Some(Action::OpenHistory) => {
+                    // 기록 패널(HIST-3)은 다음 단계. 단축키 자리만 잡아 둔다.
+                    crate::logging::log(&format!("{pressed}: 기록 열기 (아직 패널 없음)"));
+                    glib::Propagation::Stop
+                }
+                None => glib::Propagation::Proceed,
             }
         });
         self.window.add_controller(key);
+    }
+
+    /// 첫 프레임을 그린 뒤 확인할 것들 (첫 프레임을 늦추지 않게, NFR-2):
+    /// 설정 파일 값 오류(경고), 한글 글꼴(CFG-4 경고), GNOME 가운데 배치(WIN-11 정보).
+    fn attach_after_first_frame_checks(self: &Rc<Self>, notice: Option<String>) {
+        let w = Rc::downgrade(self);
+        let notice = RefCell::new(notice);
+        self.window.connect_map(move |win| {
+            let Some(clock) = win.frame_clock() else {
+                return;
+            };
+            let id: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
+            let id2 = id.clone();
+            let clock2 = clock.clone();
+            let w = w.clone();
+            let notice = notice.take();
+            let notice = RefCell::new(notice);
+            *id.borrow_mut() = Some(clock.connect_after_paint(move |_| {
+                if let Some(h) = id2.borrow_mut().take() {
+                    clock2.disconnect(h);
+                }
+                let w = w.clone();
+                let notice = notice.take();
+                glib::idle_add_local_full(glib::Priority::LOW, move || {
+                    if let Some(ed) = w.upgrade() {
+                        ed.run_checks(notice.clone());
+                    }
+                    glib::ControlFlow::Break
+                });
+            }));
+        });
+    }
+
+    fn run_checks(&self, notice: Option<String>) {
+        let t = Instant::now();
+        if !checks::has_korean_font(&self.view) {
+            self.hint.add_warning(KOREAN_FONT_WARNING);
+        }
+        if let Some(n) = notice {
+            self.hint.add_warning(&n);
+        }
+        if checks::should_check_center(&WidgetExt::display(&self.window)) {
+            let st = checks::center_new_windows();
+            crate::logging::log(&format!("center-new-windows: {st:?}"));
+            if st == checks::CenterState::Off {
+                self.hint.show_info(
+                    "창을 모니터 가운데 띄우려면 아래 설정을 한 번 켜 주세요.",
+                    checks::CENTER_COMMAND,
+                );
+            }
+        }
+        crate::logging::log(&format!(
+            "시작 뒤 확인 {:.1}ms",
+            t.elapsed().as_secs_f64() * 1000.0
+        ));
+    }
+
+    /// WIN-9: 닫을 때 창 크기를 기억한다 (설정에서 켰을 때, 최대화·전체 화면이 아닐 때, 바뀌었을 때만).
+    fn remember_size(&self) {
+        if !self.config.remember_size || self.window.is_maximized() || self.window.is_fullscreen() {
+            return;
+        }
+        let (w, h) = self.window.default_size();
+        crate::logging::log(&format!(
+            "닫을 때 창 크기: 기본 크기 {w}x{h}, 위젯 {}x{}",
+            self.window.width(),
+            self.window.height()
+        ));
+        if w <= 0 || h <= 0 || (w, h) == self.opened_size {
+            return;
+        }
+        if let Some(p) = remembered_size_file() {
+            let r = storage::write_window_size(&p, w, h);
+            crate::logging::log(&format!("창 크기 기억 {w}x{h}: {r:?}"));
+        }
     }
 
     /// EXIT-6: SIGTERM/SIGINT/SIGHUP → 저장 후 종료.
@@ -461,6 +613,7 @@ impl Editor {
         crate::logging::log(&format!("닫기 {req:?} → {outcome:?}"));
         match outcome {
             CloseOutcome::Exit(code) => {
+                self.remember_size();
                 self.exit.set(code);
                 self.finished.set(true);
                 self.window.close();
@@ -476,6 +629,26 @@ impl Editor {
 
 struct TopbarButtons {
     close: gtk::Button,
+    settings: gtk::Button,
+}
+
+/// [명령 복사]: 클립보드에 명령을 넣고 잠깐 "복사했어요"로 바꾼다 (WIN-11).
+fn buttons_copy(ed: &Rc<Editor>) {
+    ed.hint.copy.connect_clicked(|b| {
+        b.clipboard().set_text(checks::CENTER_COMMAND);
+        crate::logging::log("명령을 클립보드에 복사함");
+        b.set_label("복사했어요");
+        let b = b.downgrade();
+        glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+            if let Some(b) = b.upgrade() {
+                b.set_label("명령 복사");
+            }
+        });
+    });
+}
+
+fn remembered_size_file() -> Option<std::path::PathBuf> {
+    paths::state_dir(&paths::real_env).map(|d| d.join(storage::WINDOW_SIZE_FILE))
 }
 
 fn bar_button(icon: Icon, tooltip: &str) -> gtk::Button {
@@ -492,7 +665,7 @@ fn bar_button(icon: Icon, tooltip: &str) -> gtk::Button {
 
 /// 상단 바 (WIN-7): 앱 아이콘 · "Let Me Prompt" · 파일 이름 · 이미지/기록/설정 · ✕.
 /// `GtkWindowHandle`로 감싸 드래그 이동을 GTK에 맡긴다 (WIN-6).
-fn build_topbar(file_name: &str) -> (gtk::WindowHandle, TopbarButtons) {
+fn build_topbar(file_name: &str, history_tip: &str) -> (gtk::WindowHandle, TopbarButtons) {
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     bar.add_css_class("lmp-topbar");
 
@@ -512,15 +685,16 @@ fn build_topbar(file_name: &str) -> (gtk::WindowHandle, TopbarButtons) {
         Icon::Image,
         "이미지 넣기 (붙여넣기·끌어다 놓기도 됩니다)",
     ));
-    bar.append(&bar_button(Icon::History, "기록 열기 (Ctrl+R)"));
-    bar.append(&bar_button(Icon::Settings, "설정 열기"));
+    bar.append(&bar_button(Icon::History, history_tip));
+    let settings = bar_button(Icon::Settings, "설정 열기");
+    bar.append(&settings);
     let close = bar_button(Icon::Close, "저장하고 닫기");
     close.add_css_class("lmp-close");
     bar.append(&close);
 
     let handle = gtk::WindowHandle::new();
     handle.set_child(Some(&bar));
-    (handle, TopbarButtons { close })
+    (handle, TopbarButtons { close, settings })
 }
 
 /// 테마가 바뀌면 아이콘을 다시 그리게 모든 하위 위젯을 모은다.

@@ -22,6 +22,10 @@ pub struct Appearance {
     /// 첫 테마가 정해졌다 (포털 응답, 실패, 또는 강제 지정).
     settled: Cell<bool>,
     waiters: RefCell<Vec<Box<dyn FnOnce()>>>,
+    /// 지금 고른 테마 (설정 창에서 바꿀 수 있다).
+    choice: Cell<ThemeChoice>,
+    /// 포털에서 마지막으로 받은 color-scheme 값.
+    portal_value: Cell<Option<u32>>,
 }
 
 impl Appearance {
@@ -38,6 +42,8 @@ impl Appearance {
             on_change: RefCell::new(Vec::new()),
             settled: Cell::new(false),
             waiters: RefCell::new(Vec::new()),
+            choice: Cell::new(ThemeChoice::System),
+            portal_value: Cell::new(None),
         })
     }
 
@@ -97,31 +103,46 @@ impl Appearance {
     /// 테마를 정한다. `portal`이 있으면(시스템 따라가기) 그 값을 기다렸다 적용하고,
     /// 이후 바뀜도 따라간다.
     pub fn start(self: &Rc<Self>, choice: ThemeChoice, portal: Option<Rc<PortalWatch>>) {
-        match (choice, portal) {
-            (ThemeChoice::Light, _) => {
-                self.apply(Scheme::Light);
-                self.settle();
-            }
-            (ThemeChoice::Dark, _) => {
-                self.apply(Scheme::Dark);
-                self.settle();
-            }
-            (ThemeChoice::System, None) => {
-                self.apply(Scheme::Light);
-                self.settle();
-            }
-            (ThemeChoice::System, Some(portal)) => {
-                self.apply(Scheme::Light);
-                let weak = Rc::downgrade(self);
-                portal.listen(move |ev| {
-                    let Some(this) = weak.upgrade() else { return };
-                    if let PortalEvent::Value(v) = ev {
-                        this.apply(theme::scheme_from_portal(v));
-                    }
-                    this.settle();
-                });
-            }
+        self.choice.set(choice);
+        self.apply(match choice {
+            ThemeChoice::Dark => Scheme::Dark,
+            _ => Scheme::Light,
+        });
+        let Some(portal) = portal else {
+            self.settle();
+            return;
+        };
+        if choice != ThemeChoice::System {
+            self.settle();
         }
+        let weak = Rc::downgrade(self);
+        portal.listen(move |ev| {
+            let Some(this) = weak.upgrade() else { return };
+            if let PortalEvent::Value(v) = ev {
+                this.portal_value.set(Some(v));
+                if this.choice.get() == ThemeChoice::System {
+                    this.apply(theme::scheme_from_portal(v));
+                }
+            }
+            this.settle();
+        });
+    }
+}
+
+impl Appearance {
+    /// 테마 선택을 바꾼다 (설정 창에서 바로 적용). `start`에 포털을 넘겼으면 시스템 값은 계속 따라간다.
+    pub fn set_choice(&self, choice: ThemeChoice) {
+        self.choice.set(choice);
+        let scheme = match choice {
+            ThemeChoice::Light => Scheme::Light,
+            ThemeChoice::Dark => Scheme::Dark,
+            ThemeChoice::System => self
+                .portal_value
+                .get()
+                .map(theme::scheme_from_portal)
+                .unwrap_or(Scheme::Light),
+        };
+        self.apply(scheme);
     }
 }
 

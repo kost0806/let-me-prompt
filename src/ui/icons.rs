@@ -32,13 +32,23 @@ pub enum Icon {
     Close,
     /// 오류 (원 + ✕), 14px.
     Error,
+    /// 경고 (삼각형 + !), 14px. 안내 줄 경고 상태 (CFG-4).
+    Warning,
+    /// 정보 (원 + i), 14px. 안내 줄 정보 상태 (WIN-11).
+    Info,
+    /// 켜져 있음 (채운 원 + 흰 체크), 14px. 설정 창 가운데 배치 상태.
+    Ok,
+    /// −, 10px (설정 창 줄이기 버튼).
+    Minus,
+    /// +, 10px (설정 창 늘리기 버튼).
+    Plus,
 }
 
 impl Icon {
     fn size(self) -> i32 {
         match self {
             Icon::App => 16,
-            Icon::Close => 10,
+            Icon::Close | Icon::Minus | Icon::Plus => 10,
             _ => 14,
         }
     }
@@ -73,6 +83,11 @@ fn draw(icon: Icon, fg: &gdk::RGBA, cr: &cairo::Context) {
         Icon::Settings => draw_settings(cr),
         Icon::Close => draw_close(cr),
         Icon::Error => draw_error(cr),
+        Icon::Warning => draw_warning(cr),
+        Icon::Info => draw_info(cr),
+        Icon::Ok => draw_ok(cr),
+        Icon::Minus => draw_pm(cr, false),
+        Icon::Plus => draw_pm(cr, true),
     };
 }
 
@@ -181,5 +196,57 @@ fn draw_error(cr: &cairo::Context) -> Result<(), cairo::Error> {
     cr.line_to(9.1, 9.1);
     cr.move_to(9.1, 4.9);
     cr.line_to(4.9, 9.1);
+    cr.stroke()
+}
+
+fn draw_warning(cr: &cairo::Context) -> Result<(), cairo::Error> {
+    // M7 1.5l6 10.5H1z, M7 5.5v3, M7 10.2v.1
+    cr.set_line_width(1.4);
+    cr.move_to(7.0, 1.5);
+    cr.line_to(13.0, 12.0);
+    cr.line_to(1.0, 12.0);
+    cr.close_path();
+    cr.stroke()?;
+    cr.move_to(7.0, 5.5);
+    cr.line_to(7.0, 8.5);
+    cr.move_to(7.0, 10.2);
+    cr.line_to(7.0, 10.3);
+    cr.stroke()
+}
+
+fn draw_info(cr: &cairo::Context) -> Result<(), cairo::Error> {
+    // 원 r5.8, M7 6.3v3.6, M7 4.2v.1
+    cr.set_line_width(1.4);
+    cr.new_sub_path();
+    cr.arc(7.0, 7.0, 5.8, 0.0, 2.0 * PI);
+    cr.stroke()?;
+    cr.move_to(7.0, 6.3);
+    cr.line_to(7.0, 9.9);
+    cr.move_to(7.0, 4.2);
+    cr.line_to(7.0, 4.3);
+    cr.stroke()
+}
+
+fn draw_ok(cr: &cairo::Context) -> Result<(), cairo::Error> {
+    // 채운 원 r6 (CSS color) + 흰 체크 M4.2 7.2l1.9 1.9 3.7-4
+    cr.new_sub_path();
+    cr.arc(7.0, 7.0, 6.0, 0.0, 2.0 * PI);
+    cr.fill()?;
+    cr.set_source_rgb(1.0, 1.0, 1.0);
+    cr.set_line_width(1.6);
+    cr.move_to(4.2, 7.2);
+    cr.line_to(6.1, 9.1);
+    cr.line_to(9.8, 5.1);
+    cr.stroke()
+}
+
+fn draw_pm(cr: &cairo::Context, plus: bool) -> Result<(), cairo::Error> {
+    cr.set_line_width(1.5);
+    cr.move_to(2.0, 5.0);
+    cr.line_to(8.0, 5.0);
+    if plus {
+        cr.move_to(5.0, 2.0);
+        cr.line_to(5.0, 8.0);
+    }
     cr.stroke()
 }

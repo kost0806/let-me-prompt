@@ -43,11 +43,22 @@ pub fn run() -> i32 {
     let args = args::parse(std::env::args_os().skip(1));
     logging::log(&format!("인자: {args:?}"));
 
+    // CFG-1/2: 작은 파일 하나를 읽어 해석한다 (없으면 기본값). 시작 시간에 거의 영향 없음.
+    let config_path = paths::config_file(&paths::real_env);
+    let loaded = config::load(config_path.as_deref());
+    logging::log(&format!(
+        "설정: {:?} 경고 {:?} 오류 {:?} ({:.2}ms)",
+        config_path,
+        loaded.warnings,
+        loaded.error,
+        started.elapsed().as_secs_f64() * 1000.0
+    ));
+
     if args.settings {
-        // SET-1: 설정 창은 다음 단계에서 만든다. 지금은 아무것도 하지 않고 끝낸다.
-        logging::log("--settings: 설정 창은 아직 없음");
-        return exit_code::OK;
+        // SET-1: 설정 창만 연다 (별도 프로세스, D12).
+        drop(saved_stdout);
+        return ui::settings::run(args, loaded, config_path);
     }
 
-    ui::run(args, saved_stdout, started)
+    ui::run(args, loaded, saved_stdout, started)
 }

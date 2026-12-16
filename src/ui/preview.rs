@@ -736,17 +736,17 @@ fn create_tags(buffer: &gtk::TextBuffer) -> HashMap<Style, gtk::TextTag> {
     }
     add(Style::Comment, &|_| {});
     add(Style::Table, &|t| {
-        t.set_family(Some(crate::theme::MONO_FONTS));
+        t.set_family(Some(&crate::theme::fonts().mono_pango()));
         t.set_scale(TABLE_SCALE);
     });
     add(Style::CodeBlock, &|t| {
-        t.set_family(Some(crate::theme::MONO_FONTS));
+        t.set_family(Some(&crate::theme::fonts().mono_pango()));
         t.set_scale(CODE_SCALE);
         t.set_left_margin(MARGIN + CODE_INSET);
         t.set_right_margin(MARGIN + CODE_INSET);
     });
     add(Style::CodeFence, &|t| {
-        t.set_family(Some(crate::theme::MONO_FONTS));
+        t.set_family(Some(&crate::theme::fonts().mono_pango()));
         t.set_scale(CODE_SCALE);
         t.set_left_margin(MARGIN + CODE_INSET);
         t.set_right_margin(MARGIN + CODE_INSET);
@@ -773,7 +773,7 @@ fn create_tags(buffer: &gtk::TextBuffer) -> HashMap<Style, gtk::TextTag> {
         t.set_underline(gtk::pango::Underline::Single)
     });
     add(Style::Code, &|t| {
-        t.set_family(Some(crate::theme::MONO_FONTS));
+        t.set_family(Some(&crate::theme::fonts().mono_pango()));
         t.set_scale(CODE_SCALE);
     });
     add(Style::Syntax, &|_| {});
@@ -782,7 +782,7 @@ fn create_tags(buffer: &gtk::TextBuffer) -> HashMap<Style, gtk::TextTag> {
     });
     // `[ ]`·`[x]` 자리를 같은 너비(상자 14px + 간격 약 8px)로: 작은 고정폭 글꼴.
     add(Style::TaskBox, &|t| {
-        t.set_family(Some(crate::theme::MONO_FONTS));
+        t.set_family(Some(&crate::theme::fonts().mono_pango()));
         t.set_scale(0.75);
     });
     add(Style::BulletSlot, &|t| {

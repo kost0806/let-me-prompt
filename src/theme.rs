@@ -69,6 +69,39 @@ pub struct Palette {
     pub error_icon: &'static str,
     pub error_btn_border: &'static str,
     pub window_border: &'static str,
+    // 안내 줄 경고(노랑, CFG-4)·정보(파랑, WIN-11) 상태.
+    pub warn_bg: &'static str,
+    pub warn_border: &'static str,
+    pub warn_fg: &'static str,
+    pub warn_icon: &'static str,
+    pub warn_kbd_border: &'static str,
+    pub info_bg: &'static str,
+    pub info_border: &'static str,
+    pub info_fg: &'static str,
+    pub info_icon: &'static str,
+    pub info_btn_border: &'static str,
+    pub info_code: &'static str,
+    // 설정 창 (SET-*).
+    pub set_bg: &'static str,
+    pub set_bar_bg: &'static str,
+    pub set_bar_border: &'static str,
+    pub list_bg: &'static str,
+    pub list_border: &'static str,
+    pub row_sep: &'static str,
+    pub subtitle: &'static str,
+    pub heading: &'static str,
+    pub nav_bg: &'static str,
+    pub seg_bg: &'static str,
+    pub seg_active_bg: &'static str,
+    pub seg_fg: &'static str,
+    pub control_border: &'static str,
+    pub switch_off: &'static str,
+    pub capture_bg: &'static str,
+    pub capture_fg: &'static str,
+    pub ok_fg: &'static str,
+    pub ok_icon: &'static str,
+    pub danger_fg: &'static str,
+    pub danger_border: &'static str,
 }
 
 pub const LIGHT: Palette = Palette {
@@ -98,6 +131,37 @@ pub const LIGHT: Palette = Palette {
     error_icon: "#c01c28",
     error_btn_border: "#eba9a9",
     window_border: "rgba(0,0,0,0.14)",
+    warn_bg: "#fdf3dc",
+    warn_border: "#f0dca8",
+    warn_fg: "#6b4400",
+    warn_icon: "#9c6500",
+    warn_kbd_border: "#e0c98e",
+    info_bg: "#e8f0fb",
+    info_border: "#c5d8f3",
+    info_fg: "#1a4f8f",
+    info_icon: "#1c71d8",
+    info_btn_border: "#a9c5ec",
+    info_code: "#24242a",
+    set_bg: "#f6f6f8",
+    set_bar_bg: "#f0f0f3",
+    set_bar_border: "#e0e0e5",
+    list_bg: "#ffffff",
+    list_border: "#e3e3e8",
+    row_sep: "#ececf0",
+    subtitle: "#62626b",
+    heading: "#3d3d45",
+    nav_bg: "#e2e2e7",
+    seg_bg: "#ececf0",
+    seg_active_bg: "#ffffff",
+    seg_fg: "#3d3d45",
+    control_border: "#d6d6dc",
+    switch_off: "#d0d0d6",
+    capture_bg: "#f3f7fd",
+    capture_fg: "#1a5fb4",
+    ok_fg: "#1b6e3c",
+    ok_icon: "#26a269",
+    danger_fg: "#a51d2d",
+    danger_border: "#eba9a9",
 };
 
 /// 다크 값. 시안(Dark.dc.html)에 없는 오류 상태 색은 여기서 정했다 (§4.7 "구현 단계에서 정함").
@@ -128,6 +192,37 @@ pub const DARK: Palette = Palette {
     error_icon: "#ff7b84",
     error_btn_border: "#8c3d45",
     window_border: "rgba(255,255,255,0.10)",
+    warn_bg: "#3a3120",
+    warn_border: "#5f4c1e",
+    warn_fg: "#f6d58e",
+    warn_icon: "#e5a50a",
+    warn_kbd_border: "#6b5a2e",
+    info_bg: "#1f2d40",
+    info_border: "#2e4767",
+    info_fg: "#a9c9f2",
+    info_icon: "#78aeed",
+    info_btn_border: "#3e6191",
+    info_code: "#e9e9ec",
+    set_bg: "#242428",
+    set_bar_bg: "#2b2b30",
+    set_bar_border: "#36363c",
+    list_bg: "#1e1e22",
+    list_border: "#36363c",
+    row_sep: "#2e2e34",
+    subtitle: "#a3a3ad",
+    heading: "#c4c4cc",
+    nav_bg: "#36363c",
+    seg_bg: "#2e2e34",
+    seg_active_bg: "#4a4a52",
+    seg_fg: "#d0d0d6",
+    control_border: "#45454d",
+    switch_off: "#4a4a52",
+    capture_bg: "rgba(120,174,237,0.10)",
+    capture_fg: "#99c1f1",
+    ok_fg: "#8ff0a4",
+    ok_icon: "#26a269",
+    danger_fg: "#ff9ea5",
+    danger_border: "#8c3d45",
 };
 
 pub fn palette(s: Scheme) -> &'static Palette {
@@ -138,11 +233,115 @@ pub fn palette(s: Scheme) -> &'static Palette {
 }
 
 /// 본문 글꼴 후보 (CFG-4). fontconfig가 앞에서부터 있는 것을 고르고, 없으면 대체 글꼴을 쓴다.
-pub const BODY_FONTS: &str = "\"Noto Sans CJK KR\", \"Noto Sans KR\", \"Source Han Sans KR\", \"NanumGothic\", \"Nanum Gothic\", sans-serif";
-pub const MONO_FONTS: &str = "monospace";
+pub const BODY_FONTS: &[&str] = &[
+    "Noto Sans CJK KR",
+    "Noto Sans KR",
+    "Source Han Sans KR",
+    "NanumGothic",
+    "Nanum Gothic",
+    "sans-serif",
+];
+pub const MONO_FONTS: &[&str] = &["monospace"];
+
+/// 글꼴 설정 (CFG-2, CFG-4). 설정의 글꼴을 기본 후보 목록 앞에 붙인다.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fonts {
+    pub body: Vec<String>,
+    pub mono: Vec<String>,
+    /// 본문 글자 크기 (px).
+    pub size: u32,
+}
+
+impl Default for Fonts {
+    fn default() -> Self {
+        Self::new(None, None, 14)
+    }
+}
+
+fn family_list(first: Option<&str>, defaults: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    if let Some(f) = first.map(str::trim).filter(|f| !f.is_empty()) {
+        v.push(f.to_string());
+    }
+    for d in defaults {
+        if !v.iter().any(|x| x.eq_ignore_ascii_case(d)) {
+            v.push((*d).to_string());
+        }
+    }
+    v
+}
+
+fn css_quote(name: &str) -> String {
+    let generic = matches!(name, "sans-serif" | "serif" | "monospace");
+    if generic {
+        name.to_string()
+    } else {
+        format!("\"{}\"", name.replace(['"', '\\', ';', '{', '}'], ""))
+    }
+}
+
+impl Fonts {
+    pub fn new(body: Option<&str>, mono: Option<&str>, size: u32) -> Self {
+        Self {
+            body: family_list(body, BODY_FONTS),
+            mono: family_list(mono, MONO_FONTS),
+            size,
+        }
+    }
+    /// CSS `font-family` 값.
+    pub fn body_css(&self) -> String {
+        self.body
+            .iter()
+            .map(|f| css_quote(f))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+    pub fn mono_css(&self) -> String {
+        self.mono
+            .iter()
+            .map(|f| css_quote(f))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+    /// Pango 글꼴 이름 목록 (`TextTag::set_family`, `FontDescription`). 쉼표로 잇는다.
+    pub fn mono_pango(&self) -> String {
+        self.mono.join(",")
+    }
+    pub fn body_pango(&self) -> String {
+        self.body.join(",")
+    }
+    /// 줄 높이 1.55 근사에 쓰는 줄 간격 (위·아래, 줄바꿈 안). 14px에서 1/1/2px.
+    pub fn line_spacing(&self) -> (i32, i32) {
+        let s = self.size as f64 / 14.0;
+        (
+            (s).round().max(1.0) as i32,
+            (2.0 * s).round().max(1.0) as i32,
+        )
+    }
+}
+
+thread_local! {
+    static FONTS: std::cell::RefCell<Fonts> = std::cell::RefCell::new(Fonts::default());
+}
+
+/// 이 프로세스의 글꼴 설정을 정한다 (시작할 때 한 번).
+pub fn set_fonts(f: Fonts) {
+    FONTS.with(|x| *x.borrow_mut() = f);
+}
+
+pub fn fonts() -> Fonts {
+    FONTS.with(|x| x.borrow().clone())
+}
 
 /// 팔레트로 GTK CSS를 만든다.
 pub fn css(p: &Palette) -> String {
+    let f = fonts();
+    let mut out = editor_css(p, &f);
+    out.push_str(&settings_css(p, &f));
+    out
+}
+
+fn editor_css(p: &Palette, f: &Fonts) -> String {
     format!(
         r#"
 window.lmp {{
@@ -207,7 +406,7 @@ button.lmp-barbtn.lmp-close:hover {{
 }}
 textview.lmp-editor {{
   font-family: {body};
-  font-size: 14px;
+  font-size: {size}px;
   color: {text};
   background-color: {editor_bg};
 }}
@@ -271,14 +470,63 @@ button.lmp-retry {{
   box-shadow: none;
   color: {error_fg};
 }}
+.lmp-hintbar.lmp-warn {{
+  background-color: {warn_bg};
+  border-top: 1px solid {warn_border};
+  color: {warn_fg};
+}}
+.lmp-hintbar.lmp-warn .lmp-kbd {{
+  border-color: {warn_kbd_border};
+}}
+.lmp-hintbar .lmp-warn-icon {{
+  color: {warn_icon};
+}}
+.lmp-hintbar.lmp-info {{
+  background-color: {info_bg};
+  border-top: 1px solid {info_border};
+  color: {info_fg};
+  padding: 6px 12px;
+}}
+.lmp-hintbar .lmp-info-icon {{
+  color: {info_icon};
+}}
+.lmp-hintbar .lmp-info-cmd {{
+  font-family: {mono};
+  font-size: 10.5px;
+  color: {info_code};
+  padding-left: 20px;
+}}
+button.lmp-info-btn {{
+  font-size: 11px;
+  font-weight: 500;
+  min-height: 0;
+  padding: 1px 8px;
+  border-radius: 4px;
+  border: 1px solid {info_btn_border};
+  background: {kbd_bg};
+  box-shadow: none;
+  color: {info_fg};
+}}
 tooltip {{
   font-size: 12px;
 }}
 "#,
+        size = f.size,
+        warn_bg = p.warn_bg,
+        warn_border = p.warn_border,
+        warn_fg = p.warn_fg,
+        warn_icon = p.warn_icon,
+        warn_kbd_border = p.warn_kbd_border,
+        info_bg = p.info_bg,
+        info_border = p.info_border,
+        info_fg = p.info_fg,
+        info_icon = p.info_icon,
+        info_btn_border = p.info_btn_border,
+        info_code = p.info_code,
         editor_bg = p.editor_bg,
         text = p.text,
-        body = BODY_FONTS,
-        mono = MONO_FONTS,
+        body = f.body_css(),
+        mono = f.mono_css(),
         bar_bg = p.bar_bg,
         divider = p.divider,
         bar_fg = p.bar_fg,
@@ -296,6 +544,291 @@ tooltip {{
         kbd_fg = p.kbd_fg,
         hint_sep = p.hint_sep,
         error_btn_border = p.error_btn_border,
+    )
+}
+
+/// 설정 창 CSS (SET-*, 시안 SettingsGeneral/Edit/Storage).
+fn settings_css(p: &Palette, f: &Fonts) -> String {
+    format!(
+        r#"
+window.lmp-settings {{
+  background-color: {set_bg};
+  color: {text};
+  font-family: {body};
+  font-size: 13px;
+}}
+window.lmp-settings.csd {{
+  border-radius: 12px;
+}}
+window.lmp-settings.solid-csd, window.lmp-settings.maximized, window.lmp-settings.tiled {{
+  border-radius: 0;
+}}
+.lmp-set-bar {{
+  min-height: 46px;
+  padding: 0 8px 0 14px;
+  background-color: {set_bar_bg};
+  border-bottom: 1px solid {set_bar_border};
+  border-radius: 12px 12px 0 0;
+}}
+window.solid-csd .lmp-set-bar, window.maximized .lmp-set-bar {{
+  border-radius: 0;
+}}
+.lmp-set-title {{
+  font-size: 13px;
+  font-weight: 700;
+}}
+.lmp-nav {{
+  background-color: {nav_bg};
+  border-radius: 9px;
+  padding: 3px;
+}}
+.lmp-nav > button, .lmp-seg > button {{
+  min-height: 0;
+  min-width: 0;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  color: {seg_fg};
+  font-weight: 500;
+}}
+.lmp-nav > button {{
+  font-size: 12.5px;
+  padding: 4px 16px;
+  border-radius: 6px;
+}}
+.lmp-nav > button:checked, .lmp-seg > button:checked {{
+  background-color: {seg_active_bg};
+  color: {text};
+  font-weight: 700;
+  box-shadow: 0 1px 2px rgba(0,0,0,0.14);
+}}
+.lmp-seg {{
+  background-color: {seg_bg};
+  border-radius: 8px;
+  padding: 2px;
+}}
+.lmp-seg > button {{
+  font-size: 12px;
+  padding: 3px 12px;
+  border-radius: 6px;
+}}
+button.lmp-set-close {{
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: none;
+  box-shadow: none;
+  border-radius: 14px;
+  background-color: {nav_bg};
+  color: {bar_fg};
+}}
+.lmp-set-content {{
+  padding: 18px 24px 14px 24px;
+}}
+.lmp-set-heading {{
+  font-size: 12.5px;
+  font-weight: 700;
+  color: {heading};
+}}
+.lmp-list {{
+  background-color: {list_bg};
+  border: 1px solid {list_border};
+  border-radius: 10px;
+}}
+.lmp-row {{
+  /* GTK min-height는 내용 상자 기준. 시안은 행 50px(여백 8px + 글자 줄 높이 20·16px)인데
+     GTK 글자 줄 높이가 조금 커서 여백을 6px로 줄여 50px에 맞춘다. */
+  min-height: 38px;
+  padding: 6px 14px;
+}}
+.lmp-row.lmp-row-sep {{
+  border-top: 1px solid {row_sep};
+}}
+.lmp-row.lmp-capture {{
+  background-color: {capture_bg};
+}}
+.lmp-list > .lmp-row:last-child {{
+  border-radius: 0 0 10px 10px;
+}}
+.lmp-row-title {{
+  font-size: 13.5px;
+  font-weight: 500;
+}}
+.lmp-row-sub {{
+  font-size: 11.5px;
+  color: {subtitle};
+}}
+.lmp-code {{
+  font-family: {mono};
+  font-size: 11px;
+}}
+button.lmp-ctl, .lmp-settings dropdown > button {{
+  min-height: 0;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: normal;
+  color: {text};
+  background: {list_bg};
+  border: 1px solid {control_border};
+  border-radius: 6px;
+  box-shadow: none;
+}}
+.lmp-settings dropdown > button {{
+  font-size: 12.5px;
+  padding: 4px 10px;
+}}
+button.lmp-ctl:hover, .lmp-settings dropdown > button:hover {{
+  background: shade({list_bg}, 0.97);
+}}
+button.lmp-step {{
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+}}
+.lmp-step-value {{
+  min-width: 44px;
+  font-size: 12.5px;
+  font-weight: 500;
+}}
+entry.lmp-num {{
+  min-height: 0;
+  min-width: 0;
+  padding: 4px 8px;
+  font-size: 12.5px;
+  color: {text};
+  background: {list_bg};
+  border: 1px solid {control_border};
+  border-radius: 6px;
+  box-shadow: none;
+  outline: none;
+}}
+entry.lmp-num:focus-within {{
+  border-color: {accent};
+}}
+.lmp-times {{
+  color: {muted};
+  font-size: 12.5px;
+}}
+.lmp-settings switch {{
+  min-width: 42px;
+  min-height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 12px;
+  background-color: {switch_off};
+  box-shadow: none;
+}}
+.lmp-settings switch:checked {{
+  background-color: {accent};
+}}
+.lmp-settings switch > slider {{
+  min-width: 18px;
+  min-height: 18px;
+  margin: 3px;
+  border: none;
+  border-radius: 9px;
+  background-color: #ffffff;
+  box-shadow: 0 1px 2px rgba(0,0,0,0.25);
+}}
+.lmp-settings switch image {{
+  opacity: 0;
+}}
+.lmp-kbd-big {{
+  font-family: {mono};
+  font-size: 11.5px;
+  background-color: {bar_bg};
+  border: 1px solid {kbd_border};
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  padding: 0 6px;
+  color: {kbd_fg};
+}}
+.lmp-capture-text {{
+  font-size: 12px;
+  font-weight: 500;
+  color: {capture_fg};
+}}
+.lmp-capture-text.lmp-reject {{
+  color: {danger_fg};
+}}
+.lmp-ok {{
+  font-size: 12.5px;
+  font-weight: 500;
+  color: {ok_fg};
+}}
+.lmp-ok-icon {{
+  color: {ok_icon};
+}}
+.lmp-unknown {{
+  font-size: 12.5px;
+  font-weight: 500;
+  color: {muted};
+}}
+button.lmp-danger {{
+  color: {danger_fg};
+  border-color: {danger_border};
+  font-weight: 500;
+}}
+.lmp-note {{
+  font-size: 11.5px;
+  color: {muted};
+}}
+.lmp-footer {{
+  font-size: 11.5px;
+  color: {muted};
+}}
+.lmp-footer-path {{
+  font-family: {mono};
+  font-size: 11px;
+  color: {heading};
+}}
+button.lmp-link {{
+  min-height: 0;
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  color: {accent};
+  font-size: 11.5px;
+  font-weight: 500;
+}}
+button.lmp-link:hover {{
+  text-decoration: underline;
+}}
+.lmp-settings popover > contents {{
+  background-color: {list_bg};
+  color: {text};
+}}
+"#,
+        set_bg = p.set_bg,
+        text = p.text,
+        body = f.body_css(),
+        mono = f.mono_css(),
+        set_bar_bg = p.set_bar_bg,
+        set_bar_border = p.set_bar_border,
+        nav_bg = p.nav_bg,
+        seg_bg = p.seg_bg,
+        seg_active_bg = p.seg_active_bg,
+        seg_fg = p.seg_fg,
+        bar_fg = p.bar_fg,
+        heading = p.heading,
+        list_bg = p.list_bg,
+        list_border = p.list_border,
+        row_sep = p.row_sep,
+        capture_bg = p.capture_bg,
+        subtitle = p.subtitle,
+        control_border = p.control_border,
+        accent = p.accent,
+        muted = p.muted,
+        switch_off = p.switch_off,
+        bar_bg = p.bar_bg,
+        kbd_border = p.kbd_border,
+        kbd_fg = p.kbd_fg,
+        capture_fg = p.capture_fg,
+        danger_fg = p.danger_fg,
+        ok_fg = p.ok_fg,
+        ok_icon = p.ok_icon,
+        danger_border = p.danger_border,
     )
 }
 
@@ -323,5 +856,33 @@ mod tests {
         assert!(c.contains("min-height: 34px"));
         let d = css(&DARK);
         assert!(d.contains("#1e1e22"));
+    }
+
+    #[test]
+    fn fonts_from_config() {
+        let f = Fonts::new(Some("NanumGothic"), None, 16);
+        assert_eq!(f.body[0], "NanumGothic");
+        assert_eq!(
+            f.body
+                .iter()
+                .filter(|x| x.as_str() == "NanumGothic")
+                .count(),
+            1
+        );
+        assert!(
+            f.body_css()
+                .starts_with("\"NanumGothic\", \"Noto Sans CJK KR\"")
+        );
+        assert!(f.body_css().ends_with("sans-serif"));
+        assert_eq!(f.mono_css(), "monospace");
+        let f = Fonts::new(None, Some("JetBrains Mono"), 14);
+        assert_eq!(f.mono_pango(), "JetBrains Mono,monospace");
+        assert_eq!(f.line_spacing(), (1, 2));
+        assert_eq!(Fonts::new(None, None, 28).line_spacing(), (2, 4));
+        // 이상한 글자는 CSS에서 뺀다.
+        assert_eq!(css_quote("a\";}b"), "\"ab\"");
+        set_fonts(Fonts::new(None, None, 18));
+        assert!(css(&LIGHT).contains("font-size: 18px"));
+        set_fonts(Fonts::default());
     }
 }
