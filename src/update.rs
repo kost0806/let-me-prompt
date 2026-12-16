@@ -606,15 +606,18 @@ pub struct Response {
     pub body: Vec<u8>,
 }
 
-/// 0700 임시 폴더 (없어질 때 지움).
+/// 0700 임시 폴더 `$TMPDIR/lmp-update.<pid>.<ms>.<n>` (없어질 때 지움). 프로세스가 신호로 끝나 남으면
+/// 다음 실행의 [`clean_stale_all`]이 지운다 (D42 ③).
 pub struct TempDir(pub PathBuf);
+
+const TMP_PREFIX: &str = "lmp-update.";
 
 impl TempDir {
     pub fn new() -> io::Result<TempDir> {
         let base = std::env::temp_dir();
         for n in 0..32u32 {
             let p = base.join(format!(
-                "lmp-update.{}.{}.{n}",
+                "{TMP_PREFIX}{}.{}.{n}",
                 std::process::id(),
                 crate::timeutil::now_ms()
             ));
@@ -634,6 +637,109 @@ impl Drop for TempDir {
     }
 }
 
+/// 남은 임시 파일·폴더 정리 (D42 ③): 이름이 `<접두어><pid>.<…>`이고, 지금 사용자 것이고, 그 pid의
+/// 프로세스가 없을 때만 지운다. 링크는 따라가지도 지우지도 않는다. 지운 개수.
+pub fn clean_stale(dir: &Path, prefixes: &[&str]) -> usize {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(rd) = fs::read_dir(dir) else {
+        return 0;
+    };
+    // SAFETY: geteuid는 인자 없는 시스템 호출.
+    let uid = unsafe { libc::geteuid() };
+    let mut n = 0;
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        let Some(pid) = prefixes
+            .iter()
+            .find_map(|p| name.strip_prefix(p))
+            .and_then(stale_pid)
+        else {
+            continue;
+        };
+        if pid_alive(pid) {
+            continue;
+        }
+        let p = e.path();
+        let Ok(m) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if m.uid() != uid {
+            continue;
+        }
+        let removed = if m.is_dir() {
+            fs::remove_dir_all(&p).is_ok()
+        } else if m.is_file() {
+            fs::remove_file(&p).is_ok()
+        } else {
+            false
+        };
+        n += usize::from(removed);
+    }
+    n
+}
+
+/// `<pid>.<나머지>`에서 pid (나머지가 비어 있으면 `None`).
+fn stale_pid(rest: &str) -> Option<i32> {
+    let (p, tail) = rest.split_once('.')?;
+    if p.is_empty() || tail.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    p.parse::<i32>().ok().filter(|&p| p > 0)
+}
+
+/// 그 pid의 프로세스가 있는가 (다른 사용자 것이라 신호를 못 보내도 있음으로 본다).
+pub fn pid_alive(pid: i32) -> bool {
+    // SAFETY: 신호 0은 보내지 않고 있는지만 본다.
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return true;
+    }
+    io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+/// `lmp update`·편집 창 확인이 남길 수 있는 임시 파일 전부 (D42 ③, 리뷰 M2·L3): `$TMPDIR/lmp-update.*`(gh 확인용),
+/// 설치 폴더의 `.lmp.lmp-tmp.*`(교체 중), 데이터 폴더의 `lmp.prev`·`install.toml`, 상태 폴더의 확인 기록 임시 파일.
+pub fn clean_stale_all(env: EnvFn, bin_dir: Option<&Path>) -> usize {
+    let mut n = clean_stale(&std::env::temp_dir(), &[TMP_PREFIX]);
+    if let Some(d) = bin_dir {
+        n += clean_stale(d, &[".lmp.lmp-tmp."]);
+    }
+    if let Some(d) = crate::paths::data_dir(env) {
+        n += clean_stale(&d, &[".lmp.prev.lmp-tmp.", ".install.toml.lmp-tmp."]);
+    }
+    if let Some(d) = crate::paths::state_dir(env) {
+        n += clean_stale(&d, &[".update-check.toml.lmp-tmp."]);
+    }
+    n
+}
+
+/// 자식 프로세스가 lmp와 함께 끝나게 한다 (D42 ③): `PR_SET_PDEATHSIG`(SIGKILL). 그것을 설정하는 사이에 부모가
+/// 이미 끝났으면(경합) 실행하지 않는다. 신호는 자식을 만든 **스레드**가 끝날 때 가므로, 자식이 끝날 때까지
+/// 기다리는 스레드에서 실행한다 (여기서는 늘 그렇다).
+pub fn die_with_parent(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    let parent = std::process::id() as libc::pid_t;
+    // SAFETY: fork 뒤 exec 전에 비동기 신호 안전한 시스템 호출(prctl, getppid)만 부르고 할당하지 않는다.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::prctl(
+                libc::PR_SET_PDEATHSIG,
+                libc::SIGKILL as libc::c_ulong,
+                0,
+                0,
+                0,
+            ) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+}
+
 /// 자식 프로세스를 시간 한도 안에서 기다린다. 넘으면 끝내고 오류.
 pub fn wait_with_deadline(
     child: &mut std::process::Child,
@@ -644,8 +750,7 @@ pub fn wait_with_deadline(
         match child.try_wait() {
             Ok(Some(st)) => return Ok(st),
             Ok(None) if start.elapsed() >= limit => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_wait(child);
                 return Err(format!("시간 초과 ({}초)", limit.as_secs_f32()));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
@@ -654,11 +759,147 @@ pub fn wait_with_deadline(
     }
 }
 
+fn kill_wait(child: &mut std::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// [`run_capture`]가 받은 것.
+pub struct Captured {
+    pub status: std::process::ExitStatus,
+    pub out: Vec<u8>,
+    pub err: Vec<u8>,
+}
+
+/// 표준 오류는 앞의 이만큼만 남긴다 (나머지는 읽어서 버림).
+const ERR_KEEP: usize = 64 << 10;
+
+/// 자식을 실행하고 표준 출력·오류를 파이프로 받으며 시간 한도 안에서 기다린다 (임시 파일 없음, D42 ③).
+/// 표준 출력이 `max_out`바이트를 넘으면 그 자리에서 자식을 끝내고 오류 (D42 ①: 큰 응답을 끝까지 받지 않고,
+/// 메모리에는 한도 + 읽기 한 번(64KiB)까지만). 표준 입력은 `/dev/null`, 자식은 lmp와 함께 끝난다.
+pub fn run_capture(
+    cmd: &mut Command,
+    what: &str,
+    limit: Duration,
+    max_out: u64,
+) -> Result<Captured, String> {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    die_with_parent(cmd);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("{what}을(를) 실행하지 못했습니다: {e}"))?;
+    let start = Instant::now();
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut buf = vec![0u8; 64 << 10];
+    let mut exited = None;
+    loop {
+        let fds: Vec<libc::c_int> = [
+            stdout.as_ref().map(|p| p.as_raw_fd()),
+            stderr.as_ref().map(|p| p.as_raw_fd()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if fds.is_empty() {
+            break;
+        }
+        let left = limit.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            kill_wait(&mut child);
+            return Err(format!("시간 초과 ({:.1}초)", limit.as_secs_f64()));
+        }
+        let mut pfd: Vec<libc::pollfd> = fds
+            .iter()
+            .map(|&fd| libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect();
+        // 자식이 끝난 뒤에는 이미 파이프에 있는 것만 읽는다 (기다리지 않음).
+        let ms = if exited.is_some() {
+            0
+        } else {
+            left.as_millis().clamp(1, 100) as libc::c_int
+        };
+        // SAFETY: pfd는 이 호출 동안 살아 있는 배열이고 길이를 함께 넘긴다.
+        let r = unsafe { libc::poll(pfd.as_mut_ptr(), pfd.len() as libc::nfds_t, ms) };
+        if r < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            kill_wait(&mut child);
+            return Err(format!("{what}: {e}"));
+        }
+        if r == 0 {
+            // 자식은 끝났는데 (손자가) 파이프를 쥐고 있으면 더 기다리지 않는다. 끝난 것을 본 뒤 한 번 더
+            // 읽어 끝나기 직전에 쓴 것까지 받는다 (poll과 try_wait 사이에 쓰고 끝났을 수 있음).
+            if exited.is_some() {
+                break;
+            }
+            if let Ok(Some(st)) = child.try_wait() {
+                exited = Some(st);
+            }
+            continue;
+        }
+        for p in pfd.iter().filter(|p| p.revents != 0) {
+            let is_out = stdout.as_ref().is_some_and(|s| s.as_raw_fd() == p.fd);
+            let res = if is_out {
+                stdout.as_mut().map(|s| s.read(&mut buf))
+            } else {
+                stderr.as_mut().map(|s| s.read(&mut buf))
+            };
+            match res {
+                Some(Ok(n)) if n > 0 => {
+                    if is_out {
+                        out.extend_from_slice(&buf[..n]);
+                        if out.len() as u64 > max_out {
+                            kill_wait(&mut child);
+                            return Err(format!("응답이 너무 큽니다 (한도 {max_out}바이트)"));
+                        }
+                    } else {
+                        let room = ERR_KEEP.saturating_sub(err.len());
+                        err.extend_from_slice(&buf[..n.min(room)]);
+                    }
+                }
+                Some(Err(e)) if e.kind() == io::ErrorKind::Interrupted => {}
+                _ => {
+                    if is_out {
+                        stdout = None;
+                    } else {
+                        stderr = None;
+                    }
+                }
+            }
+        }
+    }
+    let status = match exited {
+        Some(st) => st,
+        None => wait_with_deadline(
+            &mut child,
+            limit
+                .saturating_sub(start.elapsed())
+                .max(Duration::from_millis(100)),
+        )?,
+    };
+    Ok(Captured { status, out, err })
+}
+
 pub struct Client {
     pub tool: Tool,
     /// 시험용 주소(`LMP_UPDATE_URL`)를 쓰는 중: loopback http 허용.
     pub test: bool,
 }
+
+/// curl `-w`가 표준 오류 끝에 쓰는 줄의 머리 (`%{stderr}`, curl 7.63 이상).
+const CURL_MARK: &str = "lmp-http: ";
 
 impl Client {
     pub fn new(env: EnvFn, test: bool) -> Option<Client> {
@@ -666,6 +907,7 @@ impl Client {
     }
 
     /// GET. 리다이렉트는 최대 5번, 한 단계마다 [`check_url`]. 2xx·404가 아니면 오류. 404는 `Ok(None)`.
+    /// 본문이 `max_bytes`를 넘으면 받는 도중에 끊고 오류 (D42 ①).
     pub fn get(
         &self,
         url: &str,
@@ -699,6 +941,7 @@ impl Client {
         Err("리다이렉트가 너무 많습니다".into())
     }
 
+    /// 요청 하나. 본문은 도구의 표준 출력(파이프)으로 받는다: 임시 파일이 없고, 한도를 넘으면 그 자리에서 끊는다.
     fn fetch_once(
         &self,
         url: &str,
@@ -706,10 +949,6 @@ impl Client {
         limit: Duration,
         max_bytes: u64,
     ) -> Result<Response, String> {
-        let dir = TempDir::new().map_err(|e| format!("임시 폴더: {e}"))?;
-        let body_path = dir.0.join("body");
-        let err_path = dir.0.join("err");
-        let out_path = dir.0.join("out");
         // 남은 시간 그대로 (curl·wget 모두 소수 초를 받는다).
         let secs = format!("{:.1}", limit.as_secs_f64().max(0.1));
         let ua = user_agent();
@@ -718,16 +957,16 @@ impl Client {
         match &self.tool {
             Tool::Curl(p) => {
                 cmd = Command::new(p);
-                // -q는 맨 앞이어야 한다: ~/.curlrc를 읽지 않는다.
-                cmd.arg("-q")
-                    .args(["--silent", "--show-error", "--proto"])
+                // -q는 맨 앞이어야 한다: ~/.curlrc를 읽지 않는다. -g: 주소의 {}·[]를 묶음으로 풀지 않는다.
+                cmd.args(["-q", "-g", "--silent", "--show-error", "--proto"])
                     .arg(if self.test { "=http,https" } else { "=https" })
                     .args(["--max-time", &secs, "--connect-timeout", &secs])
                     .args(["--max-filesize", &max_bytes.to_string()])
                     .args(["-H", &format!("Accept: {accept}"), "-A", &ua])
-                    .arg("-o")
-                    .arg(&body_path)
-                    .args(["-w", "%{http_code} %{redirect_url}"]);
+                    .args([
+                        "-w",
+                        &format!("%{{stderr}}\n{CURL_MARK}%{{http_code}} %{{redirect_url}}\n"),
+                    ]);
                 if loopback {
                     cmd.args(["--noproxy", "*"]);
                 }
@@ -741,40 +980,42 @@ impl Client {
                     .arg(format!("--timeout={secs}"))
                     .arg(format!("--header=Accept: {accept}"))
                     .arg(format!("--user-agent={ua}"))
-                    .arg("-O")
-                    .arg(&body_path);
+                    .args(["-O", "-"]);
                 if loopback {
                     cmd.arg("--no-proxy");
                 }
                 cmd.arg("--").arg(url);
             }
         }
-        let out = fs::File::create(&out_path).map_err(|e| e.to_string())?;
-        let err = fs::File::create(&err_path).map_err(|e| e.to_string())?;
-        cmd.stdin(Stdio::null()).stdout(out).stderr(err);
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("{}을(를) 실행하지 못했습니다: {e}", self.tool.name()))?;
         // 도구 자체 한도 + 여유 1초.
-        let status = wait_with_deadline(&mut child, limit + Duration::from_secs(1))?;
-        let stdout = fs::read_to_string(&out_path).unwrap_or_default();
-        let stderr = fs::read_to_string(&err_path).unwrap_or_default();
-        let body = || -> Result<Vec<u8>, String> {
-            let b = fs::read(&body_path).unwrap_or_default();
-            if b.len() as u64 > max_bytes {
-                return Err(format!("응답이 너무 큽니다 ({}바이트)", b.len()));
-            }
-            Ok(b)
-        };
+        let c = run_capture(
+            &mut cmd,
+            self.tool.name(),
+            limit + Duration::from_secs(1),
+            max_bytes,
+        )?;
+        let stderr = String::from_utf8_lossy(&c.err);
+        let too_big = || format!("응답이 너무 큽니다 (한도 {max_bytes}바이트)");
         match &self.tool {
             Tool::Curl(_) => {
-                let (code, redirect) = stdout.split_once(' ').unwrap_or((stdout.trim(), ""));
+                let mark = stderr
+                    .lines()
+                    .rev()
+                    .find_map(|l| l.strip_prefix(CURL_MARK))
+                    .unwrap_or("");
+                let (code, redirect) = mark.split_once(' ').unwrap_or((mark.trim(), ""));
                 let status_code: u16 = code.trim().parse().unwrap_or(0);
-                if status.code() == Some(28) {
-                    return Err(format!("시간 초과 ({secs}초)"));
+                match c.status.code() {
+                    Some(28) => return Err(format!("시간 초과 ({secs}초)")),
+                    Some(63) => return Err(too_big()),
+                    _ => {}
                 }
-                if !status.success() || status_code == 0 {
-                    let msg = first_line(&stderr).unwrap_or("연결하지 못했습니다");
+                if !c.status.success() || status_code == 0 {
+                    let msg = stderr
+                        .lines()
+                        .map(str::trim)
+                        .find(|l| !l.is_empty() && !l.starts_with(CURL_MARK.trim_end()))
+                        .unwrap_or("연결하지 못했습니다");
                     return Err(format!(
                         "curl: {}",
                         msg.strip_prefix("curl: ").unwrap_or(msg)
@@ -783,7 +1024,7 @@ impl Client {
                 Ok(Response {
                     status: status_code,
                     location: Some(redirect.trim().to_string()).filter(|s| !s.is_empty()),
-                    body: body()?,
+                    body: c.out,
                 })
             }
             Tool::Wget(_) => {
@@ -794,11 +1035,25 @@ impl Client {
                         last_line(&stderr).unwrap_or("연결하지 못했습니다")
                     ));
                 };
+                // 2xx인데 0이 아니면 잘린 응답 등 (리뷰 L2). 3xx·4xx·5xx는 8(서버 오류 응답)이 보통이다.
+                let rc = c.status.code();
+                let ok = if (200..300).contains(&code) {
+                    rc == Some(0)
+                } else {
+                    matches!(rc, Some(0) | Some(8))
+                };
+                if !ok {
+                    return Err(format!(
+                        "wget: 응답을 끝까지 받지 못했습니다 (HTTP {code}, 종료 코드 {}): {}",
+                        rc.map_or("신호".to_string(), |r| r.to_string()),
+                        last_line(&stderr).unwrap_or("")
+                    ));
+                }
                 Ok(Response {
                     status: code,
                     location,
                     body: if (200..300).contains(&code) {
-                        body()?
+                        c.out
                     } else {
                         Vec::new()
                     },
@@ -806,10 +1061,6 @@ impl Client {
             }
         }
     }
-}
-
-fn first_line(s: &str) -> Option<&str> {
-    s.lines().map(str::trim).find(|l| !l.is_empty())
 }
 
 fn last_line(s: &str) -> Option<&str> {
@@ -885,6 +1136,17 @@ pub fn background_check(env: EnvFn, now: i64) -> Option<Version> {
         log("업데이트 확인: 오늘 이미 확인함");
         return None;
     }
+    // 지난번에 끝나지 못한 lmp가 남긴 임시 파일 (D42 ③). 하루 한 번, 이 작업 스레드에서.
+    let bin = crate::install::Layout::from_env(env).map(|l| l.bin);
+    let cleaned = clean_stale_all(env, bin.as_deref().and_then(Path::parent));
+    if cleaned > 0 {
+        log(&format!("업데이트 확인: 남은 임시 파일 {cleaned}개 지움"));
+    }
+    // D42 ②: 받기 전에 시도 시각을 남긴다 (창을 닫아 확인이 중간에 끝나도 "하루 한 번"에 센다).
+    st.last_check = Some(now);
+    if let Err(e) = write_state(env, &st) {
+        log(&format!("업데이트 확인 기록을 쓰지 못함: {e}"));
+    }
     let (url, test) = latest_url(env);
     let Some(client) = Client::new(env, test) else {
         log("업데이트 확인: curl·wget이 없어 건너뜀");
@@ -892,7 +1154,6 @@ pub fn background_check(env: EnvFn, now: i64) -> Option<Version> {
     };
     let t = Instant::now();
     let res = fetch_latest(&client, &url, BACKGROUND_TIMEOUT);
-    st.last_check = Some(now);
     let out = match res {
         Ok(Some(r)) => {
             log(&format!(
@@ -923,6 +1184,44 @@ pub fn background_check(env: EnvFn, now: i64) -> Option<Version> {
         log(&format!("업데이트 확인 기록을 쓰지 못함: {e}"));
     }
     out
+}
+
+/// 실행 파일을 받는 곳의 앞부분: `https://github.com`. 시험용 `LMP_UPDATE_URL`이 loopback이면 그 주소의
+/// `http://127.0.0.1:<포트>` (가짜 서버가 같은 경로 모양으로 준다).
+pub fn download_origin(latest: &str, test: bool) -> String {
+    if test
+        && is_loopback_url(latest)
+        && let Some((scheme, rest)) = latest.split_once("://")
+    {
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        return format!("{scheme}://{}", &rest[..end]);
+    }
+    DOWNLOAD_ORIGIN.to_string()
+}
+
+pub const DOWNLOAD_ORIGIN: &str = "https://github.com";
+
+/// D42 ④: 이 저장소·이 태그의 자산 주소.
+pub fn expected_asset_url(origin: &str, tag: &str, name: &str) -> String {
+    format!("{origin}/{REPO}/releases/download/{tag}/{name}")
+}
+
+/// 릴리스의 실행 파일·`.sha256` 주소가 [`expected_asset_url`]과 정확히 같은지 (리뷰 L5). 맞으면 (실행 파일, sha256).
+pub fn checked_asset_urls(r: &Release, origin: &str) -> Result<(String, String), String> {
+    let one = |got: Option<&str>, name: &str| -> Result<String, String> {
+        let got = got.ok_or_else(|| format!("릴리스 {}에 {name}이 없습니다", r.tag))?;
+        let want = expected_asset_url(origin, &r.tag, name);
+        if got != want {
+            return Err(format!(
+                "릴리스의 {name} 주소가 이 저장소·태그의 것이 아닙니다: {got} (기대 {want})"
+            ));
+        }
+        Ok(want)
+    };
+    Ok((
+        one(r.asset_url.as_deref(), ASSET)?,
+        one(r.sha_url.as_deref(), ASSET_SHA)?,
+    ))
 }
 
 #[cfg(test)]
@@ -1049,6 +1348,208 @@ mod tests {
         assert!(check_url("https://github.com/x", true).is_ok());
         assert!(is_loopback_url("http://127.0.0.1:9/x"));
         assert!(!is_loopback_url("https://github.com/x"));
+    }
+
+    #[test]
+    fn asset_urls() {
+        let o = DOWNLOAD_ORIGIN;
+        let base = "https://github.com/kost0806/popup-editor/releases/download/v0.2.0";
+        let rel = |a: &str, s: &str| Release {
+            tag: "v0.2.0".into(),
+            version: v("0.2.0"),
+            asset_url: Some(a.into()),
+            asset_size: Some(10),
+            sha_url: Some(s.into()),
+        };
+        let good = rel(
+            &format!("{base}/lmp-x86_64-linux"),
+            &format!("{base}/lmp-x86_64-linux.sha256"),
+        );
+        assert_eq!(
+            checked_asset_urls(&good, o).unwrap(),
+            (
+                format!("{base}/lmp-x86_64-linux"),
+                format!("{base}/lmp-x86_64-linux.sha256")
+            )
+        );
+        // 다른 저장소·다른 태그·다른 이름·다른 호스트(허용 호스트여도)·대소문자·뒤에 붙은 것: 모두 거절 (리뷰 L5).
+        for bad in [
+            "https://github.com/attacker/x/releases/download/v0.2.0/lmp-x86_64-linux",
+            "https://github.com/kost0806/popup-editor/releases/download/v9/lmp-x86_64-linux",
+            "https://github.com/kost0806/popup-editor/releases/download/v0.2.0/other",
+            "https://objects.githubusercontent.com/kost0806/popup-editor/releases/download/v0.2.0/lmp-x86_64-linux",
+            "https://github.com/Kost0806/popup-editor/releases/download/v0.2.0/lmp-x86_64-linux",
+            "https://github.com/kost0806/popup-editor/releases/download/v0.2.0/lmp-x86_64-linux?x",
+            "http://github.com/kost0806/popup-editor/releases/download/v0.2.0/lmp-x86_64-linux",
+        ] {
+            let e = checked_asset_urls(&rel(bad, &format!("{base}/lmp-x86_64-linux.sha256")), o)
+                .unwrap_err();
+            assert!(e.contains("lmp-x86_64-linux 주소가"), "{bad}: {e}");
+            let e =
+                checked_asset_urls(&rel(&format!("{base}/lmp-x86_64-linux"), bad), o).unwrap_err();
+            assert!(e.contains("lmp-x86_64-linux.sha256 주소가"), "{bad}: {e}");
+        }
+        let mut none = good.clone();
+        none.sha_url = None;
+        assert!(
+            checked_asset_urls(&none, o)
+                .unwrap_err()
+                .contains("없습니다")
+        );
+        // 시험 모드: loopback 시험 주소면 같은 경로 모양의 loopback 주소. 그 밖에는 늘 github.com.
+        assert_eq!(
+            download_origin("http://127.0.0.1:4567/latest", true),
+            "http://127.0.0.1:4567"
+        );
+        assert_eq!(
+            download_origin("http://localhost:9/x?y", true),
+            "http://localhost:9"
+        );
+        assert_eq!(download_origin("http://127.0.0.1:4567/latest", false), o);
+        assert_eq!(download_origin(LATEST_URL, false), o);
+        assert_eq!(download_origin("https://api.github.com/x", true), o);
+        let lo = rel(
+            "http://127.0.0.1:4567/kost0806/popup-editor/releases/download/v0.2.0/lmp-x86_64-linux",
+            "http://127.0.0.1:4567/kost0806/popup-editor/releases/download/v0.2.0/lmp-x86_64-linux.sha256",
+        );
+        assert!(checked_asset_urls(&lo, "http://127.0.0.1:4567").is_ok());
+        assert!(checked_asset_urls(&lo, "http://127.0.0.1:4568").is_err());
+        assert!(checked_asset_urls(&lo, o).is_err());
+    }
+
+    #[test]
+    fn stale_temp_cleanup() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("lmp-upd-stale-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // 끝난 프로세스의 pid.
+        let mut c = Command::new("true").spawn().unwrap();
+        let dead = c.id();
+        c.wait().unwrap();
+        assert!(!pid_alive(dead as i32));
+        let me = std::process::id();
+        assert!(pid_alive(me as i32));
+        assert!(pid_alive(1)); // 다른 사용자(또는 init)라도 있음으로 본다
+        let f = |n: String| {
+            fs::write(dir.join(&n), b"x").unwrap();
+            n
+        };
+        let dead_file = f(format!(".lmp.lmp-tmp.{dead}.0"));
+        let live_file = f(format!(".lmp.lmp-tmp.{me}.0"));
+        let other = f(format!(".other.lmp-tmp.{dead}.0"));
+        let no_tail = f(format!(".lmp.lmp-tmp.{dead}"));
+        let not_pid = f(".lmp.lmp-tmp.12a.0".into());
+        let dead_dir = format!("lmp-update.{dead}.123.0");
+        fs::create_dir(dir.join(&dead_dir)).unwrap();
+        fs::write(dir.join(&dead_dir).join("lmp-x86_64-linux"), b"x").unwrap();
+        // 링크는 따라가지도 지우지도 않는다.
+        let target = f("target".into());
+        let link = format!(".lmp.lmp-tmp.{dead}.1");
+        symlink(dir.join(&target), dir.join(&link)).unwrap();
+        let n = clean_stale(&dir, &[".lmp.lmp-tmp.", "lmp-update."]);
+        assert_eq!(n, 2);
+        assert!(!dir.join(&dead_file).exists());
+        assert!(!dir.join(&dead_dir).exists());
+        for keep in [&live_file, &other, &no_tail, &not_pid, &target] {
+            assert!(dir.join(keep).exists(), "{keep}");
+        }
+        assert!(fs::symlink_metadata(dir.join(&link)).is_ok());
+        assert_eq!(stale_pid("123.0"), Some(123));
+        assert_eq!(stale_pid("123"), None);
+        assert_eq!(stale_pid("0.1"), None);
+        assert_eq!(stale_pid("-5.1"), None);
+        assert_eq!(stale_pid("99999999999.1"), None);
+        assert_eq!(clean_stale(&dir.join("없음"), &["x"]), 0);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn capture_limits() {
+        // 표준 출력·오류를 따로 받는다.
+        let c = run_capture(
+            Command::new("sh").args(["-c", "printf out; printf err >&2; exit 3"]),
+            "sh",
+            Duration::from_secs(10),
+            100,
+        )
+        .unwrap();
+        assert_eq!(
+            (c.out.as_slice(), c.err.as_slice()),
+            (&b"out"[..], &b"err"[..])
+        );
+        assert_eq!(c.status.code(), Some(3));
+        // 한도를 넘으면 받는 도중에 끝낸다 (끝까지 읽지 않음, D42 ①).
+        let t = Instant::now();
+        let e = run_capture(
+            Command::new("sh").args(["-c", "head -c 100000 /dev/zero; sleep 20"]),
+            "sh",
+            Duration::from_secs(30),
+            1000,
+        )
+        .err()
+        .unwrap();
+        assert!(e.contains("너무 큽니다") && e.contains("1000"), "{e}");
+        assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+        // 딱 한도까지는 된다.
+        let c = run_capture(
+            Command::new("head").args(["-c", "1000", "/dev/zero"]),
+            "head",
+            Duration::from_secs(10),
+            1000,
+        )
+        .unwrap();
+        assert_eq!(c.out.len(), 1000);
+        // 시간 한도.
+        let t = Instant::now();
+        let e = run_capture(
+            Command::new("sleep").arg("20"),
+            "sleep",
+            Duration::from_millis(300),
+            10,
+        )
+        .err()
+        .unwrap();
+        assert!(e.starts_with("시간 초과"), "{e}");
+        assert!(t.elapsed() < Duration::from_secs(5));
+        // 자식은 끝났는데 손자가 파이프를 쥐고 있어도 기다리지 않는다.
+        let t = Instant::now();
+        let c = run_capture(
+            Command::new("sh").args(["-c", "sleep 3 & echo hi"]),
+            "sh",
+            Duration::from_secs(10),
+            100,
+        )
+        .unwrap();
+        assert_eq!(c.out, b"hi\n");
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        assert!(
+            run_capture(
+                &mut Command::new("/없는/명령"),
+                "없는 명령",
+                Duration::from_secs(1),
+                1
+            )
+            .err()
+            .unwrap()
+            .contains("실행하지 못했습니다")
+        );
+    }
+
+    #[test]
+    fn child_dies_with_parent_thread() {
+        use std::os::unix::process::ExitStatusExt;
+        // PR_SET_PDEATHSIG: 자식을 만든 스레드가 (기다리지 않고) 끝나면 자식도 SIGKILL로 끝난다.
+        let mut child = std::thread::spawn(|| {
+            let mut cmd = Command::new("sleep");
+            cmd.arg("30").stdin(Stdio::null());
+            die_with_parent(&mut cmd);
+            cmd.spawn().unwrap()
+        })
+        .join()
+        .unwrap();
+        let st = wait_with_deadline(&mut child, Duration::from_secs(5)).unwrap();
+        assert_eq!(st.signal(), Some(libc::SIGKILL));
     }
 
     #[test]

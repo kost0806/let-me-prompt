@@ -467,6 +467,10 @@ upd_case() {
   EXTRA=("LMP_UPDATE_URL=$FR_URL/latest")
 }
 
+# running <pid>: 프로세스가 돌고 있나. 끝났지만 거둬지지 않은 좀비(부모가 끝나 init에 넘어간 자식)는 끝난 것으로 본다
+# (kill -0은 좀비에도 성공한다).
+running() { local s; s=$(ps -o stat= -p "$1" 2>/dev/null); [[ -n "$s" && "$s" != Z* ]]; }
+
 no_tmp_left() { [[ -z "$(find "$T/home" -name '*.lmp-tmp.*')" ]] || fail "임시 파일 남음: $(find "$T/home" -name '*.lmp-tmp.*')"; }
 
 # UPD-2: --install이 설치 기록을 남기고, --uninstall이 지운다. 기록이 없거나 모르는 키가 있어도 동작 (UPD-6).
@@ -505,7 +509,7 @@ t_update_latest() {
   expect_out "이미 최신입니다" || return 1
   cmp -s "$T/before" "$T/$LBIN" || fail "실행 파일이 바뀜" || return 1
   [[ ! -e "$T/$PREV" ]] || fail "lmp.prev를 만듦" || return 1
-  [[ "$(fr_requests /dl/lmp-x86_64-linux)" == 0 ]] || fail "최신인데 받음" || return 1
+  [[ "$(fr_requests "$FR_ASSET")" == 0 ]] || fail "최신인데 받음" || return 1
   grep -qF "GET /latest ua=lmp/$CUR_VER accept=application/vnd.github+json" "$T/srv/requests.log" \
     || fail "요청 머리글: $(cat "$T/srv/requests.log")" || return 1
   TDISPLAY="" run_lmp --update --check </dev/null; expect_rc 0 || return 1
@@ -585,13 +589,13 @@ t_update_no_release() {
 t_update_redirect() {
   upd_case update_redirect || return 1
   fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
-  fr_route /dl/lmp-x86_64-linux '{"status": 302, "location": "https://evil.example.com/lmp"}'
+  fr_route "$FR_ASSET" '{"status": 302, "location": "https://evil.example.com/lmp"}'
   run_lmp update --yes </dev/null
   expect_rc 1 || return 1
   expect_out "허용하지 않는 주소입니다: https://evil.example.com/lmp" || return 1
   cmp -s "$BIN" "$T/$LBIN" || fail "바뀜" || return 1
   # 허용된 곳(loopback) 안의 리다이렉트는 따라간다.
-  fr_route /dl/lmp-x86_64-linux '{"status": 302, "location": "/dl/real"}'
+  fr_route "$FR_ASSET" '{"status": 302, "location": "/dl/real"}'
   fr_route /dl/real '{"file": "asset"}'
   run_lmp update --yes </dev/null
   expect_rc 0 || return 1
@@ -599,8 +603,10 @@ t_update_redirect() {
   EXTRA=("LMP_UPDATE_URL=http://example.com/latest"); run_lmp update --check </dev/null
   expect_rc 1 || return 1
   expect_out "허용하지 않는 주소입니다: http://example.com/latest" || return 1
+  # 127.0.0.2는 loopback이지만 허용 목록 밖: 연결 거절(포트 1)이 아니라 주소 검사로 거절돼야 한다.
   EXTRA=("LMP_UPDATE_URL=http://127.0.0.2:1/latest"); run_lmp update --check </dev/null
-  expect_rc 1
+  expect_rc 1 || return 1
+  expect_out "허용하지 않는 주소입니다: http://127.0.0.2:1/latest"
 }
 
 # --rollback: lmp.prev로 되돌리고(바꾼 것은 다시 lmp.prev로), 진짜 lmp로 .desktop을 다시 쓴다.
@@ -637,7 +643,7 @@ t_update_foreign() {
   expect_out "LAMMPS" || return 1
   [[ ! -e "$T/home/lammps-ran" ]] || fail "LAMMPS를 실행함 (--version)" || return 1
   cmp -s "$T/lammps" "$T/$LBIN" || fail "LAMMPS를 덮어씀" || return 1
-  [[ "$(fr_requests /dl/lmp-x86_64-linux)" == 0 ]] || fail "받기까지 함" || return 1
+  [[ "$(fr_requests "$FR_ASSET")" == 0 ]] || fail "받기까지 함" || return 1
   cp "$T/new" "$T/$PREV"
   run_lmp update --rollback --yes </dev/null
   expect_rc 1 || return 1
@@ -666,26 +672,91 @@ t_update_d37() {
   run_lmp update --check --rollback </dev/null; expect_rc 2
 }
 
-# 소스 설치: cargo install --git … --tag v<최신> --locked --force 뒤 ~/.local/bin/lmp를 새 것으로. cargo가 없으면 안내.
+# fake_cargo <설치할 파일>: --root 폴더(없으면 ~/.cargo)의 bin/lmp에 임시 파일 + rename으로 설치하고 .crates.toml에
+# 적는 가짜 cargo. 받은 인자는 $T/cargo.log에.
+fake_cargo() {
+  cat >"$T/fake/cargo" <<EOS
+#!/bin/sh
+echo "\$*" >>"$T/cargo.log"
+root="\$HOME/.cargo"; prev=""
+for a in "\$@"; do [ "\$prev" = --root ] && root="\$a"; prev="\$a"; done
+/bin/mkdir -p "\$root/bin" && /bin/cp "$1" "\$root/bin/.lmp.new" && /bin/mv "\$root/bin/.lmp.new" "\$root/bin/lmp" || exit 1
+printf '[v1]\\n"lmp 9.9.9 (git+https://github.com/kost0806/popup-editor?tag=v9.9.9#0)" = ["lmp"]\\n' >"\$root/.crates.toml"
+EOS
+  chmod +x "$T/fake/cargo"
+  : >"$T/cargo.log"
+}
+
+# crates_toml <설치 폴더>: cargo가 그 폴더에 lmp를 설치했다고 적은 .crates.toml.
+crates_toml() {
+  printf '[v1]\n"lmp %s (git+https://github.com/kost0806/popup-editor#0)" = ["lmp"]\n' "$CUR_VER" >"$1/.crates.toml"
+}
+
+# 소스 설치: cargo install --git … --tag v<최신> --locked --force --root <cargo 설치 폴더> 뒤 ~/.local/bin/lmp를 새 것으로.
+# cargo가 없으면 안내. 덮어쓰기 전에 지금 실행 파일을 lmp.prev로 (D42 ⑦). 기록의 방식은 그대로.
 t_update_cargo() {
   upd_case update_cargo cargo || return 1
   fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
   run_lmp update --yes </dev/null
   expect_rc 1 || return 1
   expect_out "cargo를 찾을 수 없습니다" || return 1
-  cat >"$T/fake/cargo" <<EOS
-#!/bin/sh
-echo "\$*" >>"$T/cargo.log"
-/bin/mkdir -p "\$HOME/.cargo/bin" && /bin/cp "$T/new" "\$HOME/.cargo/bin/lmp"
-EOS
-  chmod +x "$T/fake/cargo"
+  fake_cargo "$T/new"
   run_lmp update --yes </dev/null
   expect_rc 0 || return 1
-  grep -qx "install --git https://github.com/kost0806/popup-editor --tag v9.9.9 --locked --force" "$T/cargo.log" \
+  # ~/.local/bin/lmp는 lmp --install이 복사한 파일이라 cargo 설치 폴더가 아니다: 기본 폴더를 --root로 준다.
+  grep -qx "install --git https://github.com/kost0806/popup-editor --tag v9.9.9 --locked --force --root $T/home/.cargo" "$T/cargo.log" \
     || fail "cargo 인자: $(cat "$T/cargo.log")" || return 1
+  cmp -s "$T/new" "$T/home/.cargo/bin/lmp" || fail "cargo가 설치한 곳에서 읽지 않음" || return 1
   cmp -s "$T/new" "$T/$LBIN" || fail "설치한 lmp를 바꾸지 않음" || return 1
   cmp -s "$BIN" "$T/$PREV" || fail "lmp.prev 없음" || return 1
-  [[ "$(fr_requests /dl/lmp-x86_64-linux)" == 0 ]] || fail "소스 설치인데 실행 파일을 받음"
+  [[ "$(fr_requests "$FR_ASSET")" == 0 ]] || fail "소스 설치인데 실행 파일을 받음" || return 1
+  grep -q '^method = "cargo"' "$T/$REC" || fail "기록의 방식이 바뀜: $(cat "$T/$REC")" || return 1
+  # CARGO_INSTALL_ROOT를 따른다 (설치한 lmp가 cargo 것이 아니면 기본 폴더 순서).
+  cp "$BIN" "$T/$LBIN"; : >"$T/cargo.log"
+  EXTRA+=("CARGO_INSTALL_ROOT=$T/croot"); run_lmp update --yes </dev/null
+  expect_rc 0 || return 1
+  grep -qx "install --git https://github.com/kost0806/popup-editor --tag v9.9.9 --locked --force --root $T/croot" "$T/cargo.log" \
+    || fail "CARGO_INSTALL_ROOT: $(cat "$T/cargo.log")" || return 1
+  cmp -s "$T/new" "$T/croot/bin/lmp" && cmp -s "$T/new" "$T/$LBIN" || fail "CARGO_INSTALL_ROOT에서 읽지 않음"
+}
+
+# ~/.local/bin/lmp가 cargo가 덮어쓸 바로 그 파일 (cargo 설정 install.root = ~/.local과 같은 경우, 리뷰 L7):
+# 그 폴더를 --root로 주고, 덮어쓰기 전에 lmp.prev를 남겨 되돌릴 수 있다 (D42 ⑦). cargo가 바꾼 뒤의 실패는
+# "지금 버전 그대로"라고 하지 않고 무엇이 바뀌었는지 알린다.
+t_update_cargo_inplace() {
+  upd_case update_cargo_inplace cargo || return 1
+  fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
+  crates_toml "$T/home/.local"
+  fake_cargo "$T/new"
+  run_lmp update --yes </dev/null
+  expect_rc 0 || return 1
+  grep -qx "install --git https://github.com/kost0806/popup-editor --tag v9.9.9 --locked --force --root $T/home/.local" "$T/cargo.log" \
+    || fail "cargo 인자: $(cat "$T/cargo.log")" || return 1
+  expect_out "설치한 lmp가 있는 곳" || return 1
+  cmp -s "$T/new" "$T/$LBIN" || fail "바뀌지 않음" || return 1
+  cmp -s "$BIN" "$T/$PREV" || fail "cargo가 덮어쓰기 전 실행 파일이 lmp.prev에 없음" || return 1
+  [[ ! -e "$T/home/.cargo/bin/lmp" ]] || fail "다른 곳(~/.cargo)에 설치함" || return 1
+  grep -qF -- "--install --refresh" "$T/home/fake-lmp.log" || fail "갱신하지 않음" || return 1
+  run_lmp update --rollback --yes </dev/null
+  expect_rc 0 || return 1
+  cmp -s "$BIN" "$T/$LBIN" || fail "되돌리지 않음" || return 1
+  # cargo가 만든 실행 파일의 버전이 다름: cargo가 이미 바꿨다.
+  fr_asset "$T/wrong" 9.9.8; fake_cargo "$T/wrong"
+  run_lmp update --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "버전이 9.9.8입니다" || return 1
+  ! grep -qF "지금 버전을 그대로 둡니다" "$T/out" || fail "cargo가 바꿨는데 그대로 둔다고 함" || return 1
+  expect_out "이미 바뀌었을 수 있습니다" || return 1
+  expect_out "lmp update --rollback" || return 1
+  cmp -s "$BIN" "$T/$PREV" || fail "lmp.prev가 바꾸기 전 실행 파일이 아님" || return 1
+  # cargo install 자체가 실패하면 cargo는 바꾸지 않으므로 그대로라고 한다.
+  printf '#!/bin/sh\nexit 101\n' >"$T/fake/cargo"
+  run_lmp update --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "cargo install이 실패했습니다" || return 1
+  expect_out "지금 버전을 그대로 둡니다" || return 1
+  cmp -s "$T/wrong" "$T/$LBIN" || fail "cargo가 실패했는데 실행 파일이 바뀜" || return 1
+  cmp -s "$BIN" "$T/$PREV" || fail "cargo가 실패했는데 lmp.prev가 바뀜 (그 전 버전으로 되돌릴 수 없음)"
 }
 
 # 표준 입력이 터미널이 아니고 --yes가 없으면 묻지 않고 바꾸지 않는다 (1).
@@ -705,7 +776,7 @@ t_update_wget() {
   upd_case update_wget || return 1
   fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
   mkdir -p "$T/onlywget"; ln -s "$(command -v wget)" "$T/onlywget/wget"
-  fr_route /dl/lmp-x86_64-linux '{"status": 302, "location": "https://evil.example.com/lmp"}'
+  fr_route "$FR_ASSET" '{"status": 302, "location": "https://evil.example.com/lmp"}'
   TPATH="$T/onlywget" run_lmp update --yes </dev/null
   expect_rc 1 || return 1
   expect_out "허용하지 않는 주소입니다" || return 1
@@ -719,29 +790,323 @@ t_update_wget() {
   expect_out "curl 또는 wget이 필요합니다"
 }
 
-# gh가 있으면 빌드 출처 증명을 확인하고, 실패하면 바꾸지 않는다 (가짜 gh).
+# fake_gh <auth status 종료 코드> <attestation verify 종료 코드> [verify 오류 문구]: 받은 인자는 $T/gh.log에.
+fake_gh() {
+  cat >"$T/fake/gh" <<EOS
+#!/bin/sh
+echo "\$*" >>"$T/gh.log"
+case "\$1 \$2" in
+  "auth status") exit $1 ;;
+  "attestation verify") echo "${3:-verification failed: no attestations}" >&2; exit $2 ;;
+esac
+exit 99
+EOS
+  chmod +x "$T/fake/gh"
+  : >"$T/gh.log"
+}
+
+# 빌드 출처 증명 (D42 ⑤, 가짜 gh): 로그인돼 있으면 release.yml·태그로 묶어 확인하고, 실패하면 멈춘다(오류 문구와
+# 상관없이, --skip-attestation 안내). gh auth status가 실패하면 건너뛰고 알린다. --skip-attestation이면 gh를 부르지 않고,
+# sha256은 그래도 확인한다.
 t_update_attestation() {
   upd_case update_attestation || return 1
+  mkdir -p "$T/tmp"; EXTRA+=("TMPDIR=$T/tmp")
   fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
-  printf '#!/bin/sh\necho "$*" >>"%s/gh.log"\necho "verification failed: no attestations" >&2\nexit 1\n' "$T" >"$T/fake/gh"
-  chmod +x "$T/fake/gh"
+  # 문구에 authentication이 있어도 로그인 상태(종료 코드 0)면 실패로 멈춘다 (리뷰 L4 a).
+  fake_gh 0 1 "HTTP 401: Requires authentication"
   run_lmp update --yes </dev/null
   expect_rc 1 || return 1
   expect_out "빌드 출처 증명을 확인하지 못했습니다" || return 1
+  expect_out "Requires authentication" || return 1
+  expect_out "lmp update --skip-attestation" || return 1
   cmp -s "$BIN" "$T/$LBIN" || fail "증명 실패인데 바꿈" || return 1
-  grep -qE "^attestation verify .*/lmp-x86_64-linux --repo kost0806/popup-editor$" "$T/gh.log" || fail "gh 인자: $(cat "$T/gh.log")" || return 1
-  printf '#!/bin/sh\nexit 0\n' >"$T/fake/gh"
+  [[ ! -e "$T/$PREV" ]] || fail "lmp.prev를 만듦" || return 1
+  no_tmp_left || return 1
+  [[ -z "$(ls -A "$T/tmp")" ]] || fail "TMPDIR에 남음: $(ls -A "$T/tmp")" || return 1
+  grep -qx "auth status --hostname github.com" "$T/gh.log" || fail "gh auth status 인자: $(cat "$T/gh.log")" || return 1
+  grep -qE "^attestation verify $T/tmp/lmp-update\.[0-9]+\.[0-9]+\.[0-9]+/lmp-x86_64-linux --hostname github.com --repo kost0806/popup-editor --signer-workflow kost0806/popup-editor/\.github/workflows/release\.yml --source-ref refs/tags/v9\.9\.9$" "$T/gh.log" \
+    || fail "gh verify 인자: $(cat "$T/gh.log")" || return 1
+  # 로그인돼 있지 않음(gh auth status 실패): 건너뛰고 바꾼다. verify는 부르지 않는다.
+  fake_gh 1 1
   run_lmp update --yes </dev/null
   expect_rc 0 || return 1
-  expect_out "빌드 출처 증명: 확인함" || return 1
-  cmp -s "$T/new" "$T/$LBIN" || fail "바꾸지 않음"
+  expect_out "로그인돼 있지 않아(gh auth status 실패) 건너뜀" || return 1
+  ! grep -q "^attestation" "$T/gh.log" || fail "로그인 없이 verify를 부름" || return 1
+  cmp -s "$T/new" "$T/$LBIN" || fail "건너뛰고 바꾸지 않음" || return 1
+  # --skip-attestation: 실패하는 gh도 부르지 않고 바꾼다.
+  cp "$BIN" "$T/$LBIN"; fake_gh 0 1
+  run_lmp update --yes --skip-attestation </dev/null
+  expect_rc 0 || return 1
+  expect_out "--skip-attestation이라 확인하지 않음" || return 1
+  [[ ! -s "$T/gh.log" ]] || fail "gh를 부름: $(cat "$T/gh.log")" || return 1
+  cmp -s "$T/new" "$T/$LBIN" || fail "--skip-attestation인데 바꾸지 않음" || return 1
+  # --skip-attestation이어도 sha256은 확인한다.
+  cp "$BIN" "$T/$LBIN"
+  printf '%064d  lmp-x86_64-linux\n' 0 >"$T/srv/asset.sha256"
+  run_lmp update --yes --skip-attestation </dev/null
+  expect_rc 1 || return 1
+  expect_out "sha256이 맞지 않습니다" || return 1
+  cmp -s "$BIN" "$T/$LBIN" || fail "sha256이 틀렸는데 바꿈" || return 1
+  # 확인 성공.
+  fr_release 9.9.9 "$T/new"; fake_gh 0 0
+  run_lmp update --yes </dev/null
+  expect_rc 0 || return 1
+  expect_out "빌드 출처 증명: 확인함 (kost0806/popup-editor/.github/workflows/release.yml, refs/tags/v9.9.9)" || return 1
+  cmp -s "$T/new" "$T/$LBIN" || fail "바꾸지 않음" || return 1
+  [[ -z "$(ls -A "$T/tmp")" ]] || fail "TMPDIR에 남음: $(ls -A "$T/tmp")"
+}
+
+# D42 ④ (리뷰 L5): 자산 주소는 이 저장소·이 태그의 것과 정확히 같아야 한다. 시험 모드에서는 같은 경로 모양의
+# loopback 주소와 비교한다. 틀리면 받지도 않는다 (실행 파일·sha256 모두).
+t_update_asset_url() {
+  upd_case update_asset_url || return 1
+  fr_asset "$T/new" 9.9.9
+  local bad
+  for bad in "/attacker/x/releases/download/v9.9.9/lmp-x86_64-linux" \
+             "/kost0806/popup-editor/releases/download/v9.9.8/lmp-x86_64-linux" \
+             "/kost0806/popup-editor/releases/download/v9.9.9/lmp-x86_64-linux.exe"; do
+    fr_release 9.9.9 "$T/new" "" "$FR_URL$bad"
+    fr_route "$bad" '{"file": "asset"}'
+    run_lmp update --yes </dev/null
+    expect_rc 1 || return 1
+    expect_out "릴리스의 lmp-x86_64-linux 주소가 이 저장소·태그의 것이 아닙니다: $FR_URL$bad" || return 1
+    [[ "$(fr_requests "$bad")" == 0 && "$(fr_requests "$FR_SHA")" == 0 ]] || fail "받기까지 함 ($bad)" || return 1
+    cmp -s "$BIN" "$T/$LBIN" || fail "바뀜 ($bad)" || return 1
+  done
+  # 다른 호스트(허용 목록 안이어도)를 가리키는 실행 파일 주소.
+  fr_release 9.9.9 "$T/new" "" "https://github.com/kost0806/popup-editor/releases/download/v9.9.9/lmp-x86_64-linux"
+  run_lmp update --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "주소가 이 저장소·태그의 것이 아닙니다" || return 1
+  # sha256 주소가 다름: 실행 파일도 받지 않는다.
+  fr_release 9.9.9 "$T/new" "" "" "$FR_URL/attacker/x/releases/download/v9.9.9/lmp-x86_64-linux.sha256"
+  run_lmp update --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "릴리스의 lmp-x86_64-linux.sha256 주소가 이 저장소·태그의 것이 아닙니다" || return 1
+  [[ "$(fr_requests "$FR_ASSET")" == 0 ]] || fail "sha256 주소가 틀렸는데 실행 파일을 받음" || return 1
+  # 맞는 주소면 바꾼다.
+  fr_release 9.9.9 "$T/new"
+  run_lmp update --yes </dev/null
+  expect_rc 0 || return 1
+  cmp -s "$T/new" "$T/$LBIN" || fail "맞는 주소인데 바꾸지 않음"
+}
+
+# upd_tools: 시험할 HTTP 도구 PATH 목록(UPD_TOOLS). curl(upd_case의 $T/sys)과, 있으면 wget만 있는 폴더.
+upd_tools() {
+  UPD_TOOLS=("$T/sys")
+  if command -v wget >/dev/null; then
+    mkdir -p "$T/onlywget"; ln -sf "$(command -v wget)" "$T/onlywget/wget"
+    UPD_TOOLS+=("$T/onlywget")
+  fi
+}
+
+# 서버가 stream_mb 경로로 실제로 보낸 바이트 수.
+sent_bytes() { cat "$T/srv/sent.log" 2>/dev/null || echo 0; }
+
+# D42 ① (리뷰 M1): 받는 크기 한도는 받는 도중에 적용한다 (curl·wget 모두). 확인 응답(JSON)은 2MiB, 실행 파일은
+# API가 알린 크기까지. 서버가 Content-Length 없이 200MiB를 보내도 lmp는 한도를 넘자마자 도구를 끝낸다
+# (서버가 실제로 보낸 양이 32MiB보다 적은지로 확인: 끝까지 받으면 200MiB). 알린 크기와 받은 크기가 다르면 거절.
+t_update_size() {
+  upd_case update_size || return 1
+  upd_tools
+  fr_asset "$T/new" 9.9.9
+  local size tp name max=$((32 << 20))
+  size=$(stat -c %s "$T/new")
+  for tp in "${UPD_TOOLS[@]}"; do
+    name=$(ls "$tp")
+    # 확인 응답이 끝없이 큼.
+    fr_release 9.9.9 "$T/new"; fr_route /latest '{"stream_mb": 200}'; : >"$T/srv/sent.log"
+    TPATH="$T/fake:$tp" run_lmp update --check </dev/null
+    expect_rc 1 || return 1
+    expect_out "응답이 너무 큽니다 (한도 2097152바이트)" || return 1
+    (( $(sent_bytes) < max )) || fail "$name: 확인 응답을 끝까지 받음 ($(sent_bytes)바이트)" || return 1
+    # 실행 파일이 알린 크기보다 큼 (Content-Length 없음).
+    fr_release 9.9.9 "$T/new"; fr_route "$FR_ASSET" '{"stream_mb": 200}'; : >"$T/srv/sent.log"
+    TPATH="$T/fake:$tp" run_lmp update --yes </dev/null
+    expect_rc 1 || return 1
+    expect_out "응답이 너무 큽니다 (한도 ${size}바이트)" || return 1
+    (( $(sent_bytes) < max )) || fail "$name: 실행 파일을 끝까지 받음 ($(sent_bytes)바이트)" || return 1
+    cmp -s "$BIN" "$T/$LBIN" || fail "$name: 바뀜" || return 1
+    # 알린 크기(작음)보다 큰 파일 (Content-Length 있음).
+    fr_release 9.9.9 "$T/new" 100
+    TPATH="$T/fake:$tp" run_lmp update --yes </dev/null
+    expect_rc 1 || return 1
+    expect_out "응답이 너무 큽니다 (한도 100바이트)" || return 1
+    # 알린 크기보다 작게 옴 (완전한 응답).
+    fr_release 9.9.9 "$T/new" $((size + 10))
+    TPATH="$T/fake:$tp" run_lmp update --yes </dev/null
+    expect_rc 1 || return 1
+    expect_out "받은 크기가 다릅니다 (${size}바이트, 릴리스 $((size + 10))바이트)" || return 1
+    cmp -s "$BIN" "$T/$LBIN" || fail "$name: 바뀜" || return 1
+    [[ ! -e "$T/$PREV" ]] || fail "$name: lmp.prev를 만듦" || return 1
+    no_tmp_left || return 1
+  done
+}
+
+# 잘린 응답(알린 Content-Length보다 짧게 끊김)은 curl·wget 모두 오류 (리뷰 L2: wget은 종료 코드로 안다).
+# 확인 응답은 잘린 앞부분만으로도 올바른 JSON이 되게 해서, 도구가 잘림을 알리지 않으면 통과해 버리는 경우를 잡는다.
+t_update_truncated() {
+  upd_case update_truncated || return 1
+  upd_tools
+  fr_asset "$T/new" 9.9.9
+  local tp name n
+  for tp in "${UPD_TOOLS[@]}"; do
+    name=$(ls "$tp")
+    fr_release 9.9.9 "$T/new"
+    n=$(stat -c %s "$T/srv/latest.json")
+    head -c 4000 /dev/zero | tr '\0' ' ' >>"$T/srv/latest.json"
+    fr_route /latest "{\"file\": \"latest.json\", \"truncate\": $n}"
+    TPATH="$T/fake:$tp" run_lmp update --check </dev/null
+    expect_rc 1 || return 1
+    expect_out "새 버전을 확인하지 못했습니다: $name:" || return 1
+    fr_release 9.9.9 "$T/new"
+    fr_route "$FR_ASSET" '{"file": "asset", "truncate": 100}'
+    TPATH="$T/fake:$tp" run_lmp update --yes </dev/null
+    expect_rc 1 || return 1
+    expect_out "오류: $name:" || return 1
+    cmp -s "$BIN" "$T/$LBIN" || fail "$name: 바뀜" || return 1
+  done
+}
+
+# 설치 폴더에 쓸 수 없으면 바꾸지 않는다 (임시 파일·lmp.prev 없음, 1). cargo 방식은 cargo 쪽이 이미 바뀌었으니 그렇게 알린다.
+# root는 권한을 무시하므로 nobody로 실행한다.
+t_update_readonly() {
+  upd_case update_readonly || return 1
+  fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
+  local as=""
+  if [[ "$(id -u)" = 0 ]]; then
+    command -v setpriv >/dev/null || { echo "  (setpriv 없음: 건너뜀)"; return 77; }
+    chmod 755 "$WORK"; chown -R 65534:65534 "$T"; chown 0:0 "$T/home/.local/bin"; chmod 755 "$T/home/.local/bin"
+    as="setpriv --reuid=65534 --regid=65534 --clear-groups"
+  else
+    chmod 555 "$T/home/.local/bin"
+  fi
+  TEXEC="$as" run_lmp update --yes </dev/null
+  # 폴더 권한을 되돌리기 전에 두 번 다 실행하고, 확인은 뒤에서 (중간에 끝나도 정리할 수 있게).
+  local rc1=$RC prev1=no same1=no
+  cp "$T/out" "$T/out1"
+  [[ -e "$T/$PREV" ]] && prev1=yes
+  cmp -s "$BIN" "$T/$LBIN" && same1=yes
+  # cargo 방식: cargo 쪽은 바뀌고 설치한 lmp만 그대로.
+  sed -i 's/^method = .*/method = "cargo"/' "$T/$REC"
+  fake_cargo "$T/new"; chmod 666 "$T/cargo.log"
+  TEXEC="$as" run_lmp update --yes </dev/null
+  chmod 755 "$T/home/.local/bin"
+  [[ "$rc1" == 1 ]] || { fail "종료 코드 기대 1, 실제 $rc1"; sed 's/^/    | /' "$T/out1"; return 1; }
+  grep -qF "임시 파일을 만들지 못했습니다" "$T/out1" && grep -qF "지금 버전을 그대로 둡니다" "$T/out1" \
+    || { fail "release 방식 출력"; sed 's/^/    | /' "$T/out1"; return 1; }
+  [[ "$same1" == yes ]] || fail "release 방식이 바꿈" || return 1
+  [[ "$prev1" == no ]] || fail "release 방식이 lmp.prev를 만듦" || return 1
+  expect_rc 1 || return 1
+  expect_out "는 새 버전 9.9.9로 바뀌었고" || return 1
+  ! grep -qF "지금 버전을 그대로 둡니다" "$T/out" || fail "cargo가 바꿨는데 그대로 둔다고 함" || return 1
+  cmp -s "$T/new" "$T/home/.cargo/bin/lmp" || fail "cargo 쪽이 새 것이 아님" || return 1
+  cmp -s "$BIN" "$T/$LBIN" || fail "설치한 lmp가 바뀜" || return 1
+  no_tmp_left
+}
+
+# D42 ⑥ (리뷰 L8): ~/.local/bin/lmp가 다른 도구(stow 등)가 만든 링크면 release 방식 업데이트·되돌리기는 건드리지 않고 1
+# (받지도 않음). cargo 방식은 cargo가 설치한 그 lmp를 가리키는 링크일 때만 바꾼다 (링크는 그대로, 대상이 새 것).
+t_update_symlink() {
+  upd_case update_symlink || return 1
+  fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
+  mkdir -p "$T/dotfiles"; mv "$T/$LBIN" "$T/dotfiles/lmp"; ln -s "$T/dotfiles/lmp" "$T/$LBIN"
+  run_lmp update --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "다른 곳을 가리키는 링크입니다 (→ $T/dotfiles/lmp)" || return 1
+  expect_out "stow" || return 1
+  [[ -L "$T/$LBIN" && "$(readlink "$T/$LBIN")" == "$T/dotfiles/lmp" ]] || fail "링크가 바뀜" || return 1
+  cmp -s "$BIN" "$T/dotfiles/lmp" || fail "링크 대상이 바뀜" || return 1
+  [[ "$(fr_requests "$FR_ASSET")" == 0 ]] || fail "받기까지 함" || return 1
+  [[ ! -e "$T/$PREV" ]] || fail "lmp.prev를 만듦" || return 1
+  cp "$T/new" "$T/$PREV"
+  run_lmp update --rollback --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "다른 곳을 가리키는 링크입니다" || return 1
+  [[ -L "$T/$LBIN" ]] && cmp -s "$BIN" "$T/dotfiles/lmp" || fail "되돌리기가 링크를 바꿈" || return 1
+  mv "$T/$PREV" "$T/prev.moved"
+  # cargo 방식, cargo와 상관없는 링크: cargo를 실행하지도 않는다.
+  sed -i 's/^method = .*/method = "cargo"/' "$T/$REC"
+  fake_cargo "$T/new"
+  run_lmp update --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "다른 곳을 가리키는 링크입니다" || return 1
+  [[ ! -s "$T/cargo.log" ]] || fail "cargo를 실행함" || return 1
+  # cargo가 설치한 lmp를 가리키는 링크.
+  mkdir -p "$T/home/.cargo/bin"; cp "$BIN" "$T/home/.cargo/bin/lmp"; crates_toml "$T/home/.cargo"
+  ln -sfn "$T/home/.cargo/bin/lmp" "$T/$LBIN"
+  run_lmp update --yes </dev/null
+  expect_rc 0 || return 1
+  [[ -L "$T/$LBIN" && "$(readlink "$T/$LBIN")" == "$T/home/.cargo/bin/lmp" ]] || fail "cargo 링크가 바뀜" || return 1
+  cmp -s "$T/new" "$T/home/.cargo/bin/lmp" || fail "cargo 쪽이 새 것이 아님" || return 1
+  cmp -s "$BIN" "$T/$PREV" || fail "cargo가 덮어쓰기 전 실행 파일이 lmp.prev에 없음 (D42 ⑦)"
+}
+
+# D42 ⑧ (리뷰 L6): 바꾼 뒤에도 설치 기록의 방식은 그대로. 새 실행 파일의 --install --refresh가 방식을 cargo로 적어도
+# (릴리스 빌드에 표시가 빠진 경우) release로 고쳐 둔다. 되돌린 실행 파일(이 빌드)의 --refresh도 기록의 방식을 지킨다.
+t_update_keep_method() {
+  upd_case update_keep_method || return 1
+  cat >"$T/new" <<'EOF'
+#!/bin/sh
+# StartupWMClass=lmp (시험용 가짜: --refresh가 방식 cargo를 적는다)
+case "$1" in
+  --version) echo "lmp 9.9.9" ;;
+  --install) printf 'method = "cargo"\nversion = "9.9.9"\n' >"$HOME/.local/share/lmp/install.toml"; echo "갱신"; echo "  설치 기록: 방식 cargo" ;;
+esac
+EOF
+  chmod 755 "$T/new"; fr_release 9.9.9 "$T/new"
+  run_lmp update --yes </dev/null
+  expect_rc 0 || return 1
+  expect_out "방식 release 그대로, 버전 9.9.9" || return 1
+  grep -qx 'method = "release"  # release | cargo' "$T/$REC" && grep -qx 'version = "9.9.9"' "$T/$REC" \
+    || fail "기록: $(cat "$T/$REC")" || return 1
+  run_lmp update --rollback --yes </dev/null
+  expect_rc 0 || return 1
+  grep -qx 'method = "release"  # release | cargo' "$T/$REC" && grep -qx "version = \"$CUR_VER\"" "$T/$REC" \
+    || fail "되돌린 뒤 기록: $(cat "$T/$REC")" || return 1
+  ! grep -qF "그대로, 버전" "$T/out" || fail "이 빌드의 --refresh가 방식을 바꿈"
+}
+
+# D42 ③ (리뷰 L3): Ctrl-C 등 신호로 끝난 lmp update가 남긴 임시 파일(설치 폴더의 .lmp.lmp-tmp.<pid>.*, $TMPDIR/lmp-update.<pid>.*)은
+# 다음 실행이 지운다 (만든 프로세스가 끝났고 내 것만). 확인 중이던 자식(받은 실행 파일의 --version)도 lmp와 함께 끝난다.
+t_update_interrupted() {
+  upd_case update_interrupted || return 1
+  mkdir -p "$T/tmp"; EXTRA+=("TMPDIR=$T/tmp")
+  cat >"$T/new" <<'EOF'
+#!/bin/sh
+# StartupWMClass=lmp (시험용 가짜: --version에서 멈춘다)
+case "$1" in --version) echo $$ >"$HOME/version-pid.tmp"; /bin/mv "$HOME/version-pid.tmp" "$HOME/version-pid"; exec /bin/sleep 60 ;; esac
+EOF
+  chmod 755 "$T/new"; fr_release 9.9.9 "$T/new"
+  TEXEC="exec" lmp_env "$BIN" update --yes </dev/null >"$T/out" 2>"$T/err" &
+  local pid=$! _ child tmpf f
+  for _ in $(seq 200); do [[ -s "$T/home/version-pid" ]] && break; sleep 0.05; done
+  child=$(cat "$T/home/version-pid" 2>/dev/null)
+  [[ -n "$child" ]] || { kill "$pid"; fail "--version 단계에 오지 않음: $(cat "$T/out")"; return 1; }
+  tmpf=""
+  for f in "$T/home/.local/bin/.lmp.lmp-tmp.$pid".*; do [[ -f "$f" ]] && tmpf=$f; done
+  [[ -n "$tmpf" ]] || { kill "$pid"; fail "교체용 임시 파일이 없음 (시험 전제)"; return 1; }
+  # Ctrl-C처럼 신호로 끝낸다. 비대화형 셸의 백그라운드 작업은 SIGINT를 무시한 채 시작하므로, 기본 동작이 같은 SIGTERM.
+  kill -TERM "$pid"; wait "$pid"
+  for _ in $(seq 20); do running "$child" || break; sleep 0.05; done
+  ! running "$child" || { kill "$child"; fail "lmp가 끝났는데 자식(--version)이 남음"; return 1; }
+  [[ -e "$tmpf" ]] || fail "신호로 끝났는데 임시 파일이 없음 (시험 전제)" || return 1
+  # 끝난 pid의 임시 폴더와, 살아 있는 pid(이 시험 셸)의 것.
+  mkdir "$T/tmp/lmp-update.$pid.1.0" "$T/tmp/lmp-update.$$.1.0"
+  run_lmp update --check </dev/null
+  expect_rc 0 || return 1
+  expect_out "남긴 임시 파일 2개를 지웠습니다" || return 1
+  [[ ! -e "$tmpf" && ! -e "$T/tmp/lmp-update.$pid.1.0" ]] || fail "남은 임시 파일을 지우지 않음" || return 1
+  [[ -d "$T/tmp/lmp-update.$$.1.0" ]] || fail "살아 있는 프로세스의 임시 폴더를 지움"
 }
 
 ALL=(install_yes install_twice noninteractive interactive no_shell_no_gnome gnome_paths zsh_fish_xdg
   shell_rc_symlink foreign_binary uninstall purge help_version fallback_exec fallback_vi fallback_loop headless_modes
   headless_install
   install_record update_latest update_replace update_sha_mismatch update_version_fail update_no_release update_redirect
-  update_rollback update_foreign update_d37 update_cargo update_noninteractive update_wget update_attestation)
+  update_rollback update_foreign update_d37 update_cargo update_noninteractive update_wget update_attestation
+  update_cargo_inplace update_asset_url update_size update_truncated update_readonly update_symlink update_keep_method
+  update_interrupted)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")

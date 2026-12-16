@@ -52,6 +52,18 @@ jobs:
       - run: cargo build --locked --release
         env:
           LMP_BUILD_SOURCE: release   # UPD-2: 실행 파일이 Releases 빌드임을 안다 (option_env!)
+      - name: 릴리스 빌드 표시 확인 (UPD-2, D42)
+        # 표시가 빠지면 lmp update가 Releases 설치를 소스 설치로 잘못 볼 수 있다. 설치 방식을 고르는 실제 경로로 확인한다:
+        # 빈 HOME에서 --install --refresh가 남긴 설치 기록의 방식이 release여야 한다.
+        run: |
+          home="$(mktemp -d)"
+          env -i HOME="$home" PATH=/usr/bin:/bin LMP_UPDATE_CHECK=0 target/release/lmp --install --refresh
+          rec="$home/.local/share/lmp/install.toml"
+          cat "$rec"
+          if ! grep -q '^method = "release"' "$rec"; then
+            echo "::error::릴리스 빌드인데 설치 기록의 방식이 release가 아닙니다 (LMP_BUILD_SOURCE 확인)"
+            exit 1
+          fi
       - name: 최소 GTK 버전 확인 (INS-5)
         run: tests/gtk_min_version.py target/release/lmp
       - name: 올릴 파일

@@ -896,7 +896,8 @@ impl Editor {
 
     /// UPD-5: 하루 한 번 새 버전 확인. 첫 화면 뒤(`run_checks` 다음)에 백그라운드 스레드에서 하고,
     /// 새 버전이 있으면 안내 줄 정보 상태로 알린다. 실패는 로그만. 창을 닫을 때 기다리지 않는다
-    /// (프로세스가 끝나면 스레드도 끝남). 시험용 `LMP_UPDATE_CHECK=0`이면 끈다.
+    /// (프로세스가 끝나면 스레드도 끝나고, curl·wget은 `PR_SET_PDEATHSIG`로 함께 끝남, D42 ③).
+    /// 시험용 `LMP_UPDATE_CHECK=0`이면 끈다.
     fn start_update_check(self: &Rc<Self>) {
         if !self.config.update_check {
             crate::logging::log("업데이트 확인: 설정에서 꺼짐");
@@ -906,6 +907,8 @@ impl Editor {
             crate::logging::log("업데이트 확인: LMP_UPDATE_CHECK=0이라 끔");
             return;
         }
+        // 시험(update_notice)이 첫 프레임 로그보다 뒤인지 본다.
+        crate::logging::log("업데이트 확인 시작");
         let w = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
             let found = gio::spawn_blocking(|| {
