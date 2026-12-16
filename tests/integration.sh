@@ -1243,39 +1243,88 @@ t_table_click_big() {   # MD-R6 + G3, D45 ①: 허용하는 가장 큰 격자 �
   return 0
 }
 
-t_table_grid_gap() {   # TBL-1·2: 격자 바로 아래(아래 바깥 여백 4px 뒤)에서 다음 줄이 시작한다 — 접은 줄(줄마다 약 2px)이 빈칸으로 남지 않음 (200행·2행 표)
+t_table_grid_gap() {   # TBL-1·2: 격자 바로 아래(아래 바깥 여백 4px 뒤)에서 다음 줄이 시작한다 — 접은 줄이 빈칸으로 남거나 격자를 덮지 않음 (200행·2행 표; 배율 2, 한글 없는 본문 글꼴)
   new_case table_grid_gap
-  local R i after y2 ya h gap dark
-  for R in 199 2; do
-    { printf '머리\n\n| 번호 | 값 |\n|---|---|\n'; for i in $(seq "$R"); do printf '| r%d | 값 %d |\n' "$i" "$i"; done; printf '\n끝\n'; } >"$T/p$R.md"
-    after=$(( 4 + R ))   # 표 바로 다음 빈 줄
-    export LMP_LOG_LINE_Y="2,$after"
-    start "$T/p$R.md" || return 1
-    key ctrl+End
-    sleep 0.6
-    h=$(grep -a '표 격자: 줄 2 ' "$T/log" | tail -1 | sed 's/.* 높이 \([0-9]*\) .*/\1/')
-    y2=$(line_y 2); ya=$(line_y "$after")
-    [[ "$h" =~ ^[0-9]+$ && "$y2" =~ ^-?[0-9]+$ && "$ya" =~ ^-?[0-9]+$ ]] || { echo "  $R행: 위치 로그 없음 (높이 $h, $(grep -a '줄 위치 ' "$T/log" | tail -1))"; return 1; }
-    # 격자 위 = 첫 행 y − 위 바깥 여백 6px. 격자 아래 = 격자 위 + 높이(바깥 여백 포함).
-    gap=$(( ya - (y2 - 6) - h ))
-    (( gap >= -1 && gap <= 2 )) || { echo "  $R행: 격자 아래와 다음 줄 사이 ${gap}px (격자 첫 행 $y2, 높이 $h, 다음 줄 $ya)"; return 1; }
-    # 격자 아래쪽(접은 줄이 있는 자리)도 그려졌는가: 다음 줄 바로 위 40px 띠에 셀 글자(어두운 점)가 있다.
-    import -window "$WID" "$T/g$R.png" 2>/dev/null
-    [[ -n "${SHOT_DIR:-}" ]] && cp "$T/g$R.png" "$SHOT_DIR/table_grid_gap_$R.png"
-    dark=$(python3 - "$T/g$R.png" $(( WIN_X0 + 20 )) $(( WIN_Y0 + ya - 40 )) $(( WIN_Y0 + ya - 6 )) <<'PY'
+  local R i after y2 ya h gap dark v sc font
+  # 변형: "배율 글꼴". 접은 줄 높이는 배율·대체 글꼴에 따라 줄마다 다르다 (배율 2는 0px, DejaVu Sans 본문의 한글 줄은 대체 글꼴 높이).
+  # 높이를 올림으로 잡던 빌드는 배율 2·DejaVu Sans에서 200행 표 뒤 글이 격자를 약 200px 덮었다.
+  for v in "1 " "2 " "1 DejaVu Sans"; do
+    sc=${v%% *}; font=${v#* }
+    rm -rf "$T/home/.config"
+    [[ -n "$font" ]] && printf '[appearance]\nfont = "%s"\n' "$font" | write_config
+    for R in 199 2; do
+      { printf '머리\n\n| 번호 | 값 |\n|---|---|\n'; for i in $(seq "$R"); do printf '| r%d 가 | 값 %d 😀 |\n' "$i" "$i"; done; printf '\n끝\n'; } >"$T/p$R.md"
+      after=$(( 4 + R ))   # 표 바로 다음 빈 줄
+      export LMP_LOG_LINE_Y="2,$after"
+      EXTRA_ENV="GDK_SCALE=$sc" start "$T/p$R.md" || return 1
+      key ctrl+End
+      sleep 0.6
+      h=$(grep -a '표 격자: 줄 2 ' "$T/log" | tail -1 | sed 's/.* 높이 \([0-9]*\) .*/\1/')
+      y2=$(line_y 2); ya=$(line_y "$after")
+      [[ "$h" =~ ^[0-9]+$ && "$y2" =~ ^-?[0-9]+$ && "$ya" =~ ^-?[0-9]+$ ]] || { echo "  배율 $sc '$font' $R행: 위치 로그 없음 (높이 $h, $(grep -a '줄 위치 ' "$T/log" | tail -1))"; return 1; }
+      # 격자 위 = 첫 행 y − 위 바깥 여백 6px. 격자 아래 = 격자 위 + 높이(바깥 여백 포함).
+      gap=$(( ya - (y2 - 6) - h ))
+      (( gap >= -1 && gap <= 2 )) || { echo "  배율 $sc '$font' $R행: 격자 아래와 다음 줄 사이 ${gap}px (격자 첫 행 $y2, 높이 $h, 다음 줄 $ya)"; return 1; }
+      # 격자 아래쪽(접은 줄이 있는 자리)도 그려졌는가: 다음 줄 바로 위 40px 띠에 셀 글자(어두운 점)가 있다. 스크린샷은 장치 px.
+      import -window "$WID" "$T/g$R.png" 2>/dev/null
+      [[ -n "${SHOT_DIR:-}" ]] && cp "$T/g$R.png" "$SHOT_DIR/table_grid_gap_${sc}_${font// /}_$R.png"
+      dark=$(python3 - "$T/g$R.png" $(( (WIN_X0 + 20) * sc )) $(( (WIN_Y0 + ya - 40) * sc )) $(( (WIN_Y0 + ya - 6) * sc )) $(( 300 * sc )) <<'PY'
 import sys
 from PIL import Image
 im = Image.open(sys.argv[1]).convert("L")
-x0, y0, y1 = int(sys.argv[2]), max(0, int(sys.argv[3])), int(sys.argv[4])
-print(sum(1 for y in range(y0, y1) for x in range(x0, x0 + 300) if im.getpixel((x, y)) < 110))
+x0, y0, y1, w = int(sys.argv[2]), max(0, int(sys.argv[3])), int(sys.argv[4]), int(sys.argv[5])
+print(sum(1 for y in range(y0, y1) for x in range(x0, min(im.width, x0 + w)) if im.getpixel((x, y)) < 110))
 PY
 )
-    (( dark > 20 )) || { echo "  $R행: 다음 줄 바로 위에 격자가 안 보임 (어두운 점 $dark)"; return 1; }
-    key ctrl+Return; wait_exit
-    expect_rc 0 || return 1
+      (( dark > 20 )) || { echo "  배율 $sc '$font' $R행: 다음 줄 바로 위에 격자가 안 보임 (어두운 점 $dark)"; return 1; }
+      key ctrl+Return; wait_exit
+      expect_rc 0 || return 1
+    done
   done
   unset LMP_LOG_LINE_Y
   expect_quiet
+}
+
+t_table_click_tall() {   # MD-R6 + G3, D45 ①: 칸이 여러 줄로 감겨 원문이 아주 긴 200행 표의 아래쪽 행을 표 끝이 화면 위쪽에 있을 때 눌러도 누른 행은 그대로
+  # 커서 줄 고정은 표 첫 줄부터 커서 줄까지 한 화면씩 재는데, 걸음 수를 64번으로 묶던 빌드는 여기서 끝까지 닿지 못해 누른 행이 80px쯤 밀렸다.
+  new_case table_click_tall
+  local R=199 i long
+  long=$(printf 'word%d ' $(seq 70))
+  { printf '머리\n\n| 번호 | 값 |\n|---|---|\n'; for i in $(seq "$R"); do printf '| r%d | %s|\n' "$i" "$long"; done; printf '\n끝1\n끝2\n'; } >"$T/p.md"
+  local last=$(( 3 + R )) lines="" k
+  for k in $(seq 1 6); do lines+="$(( last - k + 1 )),"; done
+  export LMP_LOG_LINE_Y="${lines%,}"
+  local try step ly pick y yy ln after f
+  for try in 1 2; do
+    start "$T/p.md" || return 1
+    key ctrl+End
+    sleep 0.6
+    for step in $(seq 1 40); do
+      xdotool mousemove --window "$WID" 300 150 click 4; sleep 0.15
+      ly=$(line_y "$last")
+      [[ -n "$ly" && "$ly" != "?" ]] && (( ly > 20 )) && break
+    done
+    sleep 0.4
+    pick=""; y=""
+    for k in $(seq 1 6); do
+      ln=$(( last - k + 1 )); yy=$(line_y "$ln")
+      if [[ -n "$yy" && "$yy" != "?" ]] && (( yy > 10 && yy < 200 )); then pick=$ln; y=$yy; break; fi
+    done
+    [[ -n "$pick" ]] || { echo "  $try: 보이는 행 없음: $(grep -a '줄 위치 ' "$T/log" | tail -1)"; return 1; }
+    local n0; n0=$(grep -ac '줄 위치 ' "$T/log")
+    click_at $(( WIN_X0 + 35 )) $(( WIN_Y0 + y + 13 ))
+    grep -a '블록 클릭' "$T/log" | tail -1 | grep -q "→ $pick:" || { echo "  $try: 클릭 위치: $(grep -a '블록 클릭' "$T/log" | tail -1) (기대 줄 $pick)"; return 1; }
+    sleep 1.2
+    after=$(line_y "$pick")
+    (( after - y <= 2 && y - after <= 2 )) || { echo "  $try: 누른 행 $pick이 화면에서 움직임: $y → $after"; return 1; }
+    # 누른 뒤 그린 프레임마다 (표가 원문으로 바뀐 뒤 줄 높이를 다시 재는 동안에도) 그 자리.
+    for f in $(grep -a '줄 위치 ' "$T/log" | tail -n +$(( n0 + 1 )) | grep -o " $pick=[-0-9]*" | cut -d= -f2 | uniq); do
+      (( f - y <= 2 && y - f <= 2 )) || { echo "  $try: 누른 뒤 한 프레임에서 행 $pick이 $y → $f"; return 1; }
+    done
+    kill_case
+  done
+  unset LMP_LOG_LINE_Y
+  return 0
 }
 
 t_table_bytes_unchanged() {   # INT-5: 표가 있는 문서(CRLF, BOM)를 격자↔원문으로 오가고 눌러도 저장 바이트·수정 시각 그대로, 실행 취소도 안 건드림
@@ -3686,7 +3735,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   file_panel_defer file_close_wait file_settings syntax_inserted_file
   file_preedit_insert file_lone_cr file_unreadable file_drop_url file_replace_selection file_in_code_block
   preedit_late_commit file_request_during_settle file_in_code_closing
-  git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep table_click_big table_grid_gap
+  git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep table_click_big table_click_tall table_grid_gap
 
   update_notice update_check_off update_no_notice update_state_corrupt)
 

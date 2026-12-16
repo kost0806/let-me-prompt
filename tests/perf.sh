@@ -133,7 +133,8 @@ if [[ "${PERF_IMAGES:-0}" -gt 0 ]]; then
 fi
 if [[ -n "${PERF_BIGTABLE:-}" ]]; then
   # D32: 아주 큰 표(기본 300행 × 6열)를 붙여 넣는다. 격자를 만들지 않고 원문으로 두므로 붙여넣기·그 뒤 입력이 NFR-3 안이어야 한다.
-  IFS=x read -r BT_ROWS BT_COLS <<<"${PERF_BIGTABLE/#1/300x6}"
+  [[ $PERF_BIGTABLE == 1 ]] && PERF_BIGTABLE=300x6
+  IFS=x read -r BT_ROWS BT_COLS <<<"$PERF_BIGTABLE"
   python3 - "$BT_ROWS" "$BT_COLS" >"$WORK/bigtable.md" <<'PY'
 import sys
 rows, cols = int(sys.argv[1]), int(sys.argv[2])
