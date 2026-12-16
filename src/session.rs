@@ -44,6 +44,9 @@ pub struct Session {
     history: Option<HistoryStore>,
     /// 설정 "기록 남기기" (HIST-7). 꺼져 있어도 저장 실패·신호·패닉 종료는 기록한다 (D11).
     history_enabled: bool,
+    /// 저장에 실패해 남긴 기록 (id, 그때 바이트). [다시 시도]로 같은 내용을 저장하면 그 항목을
+    /// "저장"으로 고친다 (D20).
+    failed_record: Option<(String, Vec<u8>)>,
 }
 
 impl Session {
@@ -59,12 +62,22 @@ impl Session {
             target,
             history,
             history_enabled: true,
+            failed_record: None,
         }
     }
 
     /// 설정 "기록 남기기"를 끈다/켠다 (HIST-7).
     pub fn set_history_enabled(&mut self, on: bool) {
         self.history_enabled = on;
+    }
+
+    pub fn history_enabled(&self) -> bool {
+        self.history_enabled
+    }
+
+    /// 기록 저장소 (기록 패널 HIST-3이 쓴다). `HOME`을 못 정했으면 없음.
+    pub fn history(&self) -> Option<&HistoryStore> {
+        self.history.as_ref()
     }
 
     /// 버퍼에 넣을 처음 문자열. 읽기 실패면 빈 문자열.
@@ -186,14 +199,30 @@ impl Session {
         // HIST-1: 원본을 먼저 저장하고 기록은 그 뒤에.
         match self.write_target(&bytes) {
             Ok(()) => {
-                let _ = self.record(&bytes, text, ClosedBy::Saved, trigger);
+                match self.failed_record.take() {
+                    // D20: 실패 때 남긴 항목과 같은 내용을 저장했다 → 그 항목을 "저장"으로 고친다.
+                    Some((id, failed)) if failed == bytes => {
+                        let r = self
+                            .history
+                            .as_ref()
+                            .map(|h| h.set_closed_by(&id, ClosedBy::Saved));
+                        crate::logging::log(&format!(
+                            "다시 시도 성공: 기록 {id}를 저장으로 ({r:?})"
+                        ));
+                    }
+                    _ => {
+                        let _ = self.record(&bytes, text, ClosedBy::Saved, trigger);
+                    }
+                }
                 CloseOutcome::Exit(exit_code::OK)
             }
             Err(e) => {
                 crate::logging::log(&format!("저장 실패: {e}"));
-                let recorded = self
-                    .record(&bytes, text, ClosedBy::SaveFailed, trigger)
-                    .is_ok();
+                let r = self.record(&bytes, text, ClosedBy::SaveFailed, trigger);
+                if let Ok(RecordOutcome::Written(id)) = &r {
+                    self.failed_record = Some((id.clone(), bytes.clone()));
+                }
+                let recorded = r.is_ok();
                 match req {
                     CloseRequest::Save => CloseOutcome::Stay {
                         message: save_failed_message(&document::save_error_reason(&e), recorded),
@@ -319,8 +348,51 @@ mod tests {
             CloseOutcome::Exit(0)
         );
         assert_eq!(fs::read(&p).unwrap(), "소중한 글".as_bytes());
-        // 같은 내용이라 두 번째 기록은 생략된다.
-        assert_eq!(env.history().len(), 1);
+        // 같은 내용이라 두 번째 기록은 생략되고, 실패 항목이 "저장"으로 고쳐진다 (D20).
+        let h = env.history();
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].0.closed_by, ClosedBy::Saved);
+        assert_eq!(h[0].1, "소중한 글".as_bytes());
+    }
+
+    #[test]
+    fn retry_with_changed_text_keeps_failed_entry() {
+        // D20은 "그 항목"만 고친다: 실패 뒤 글을 더 쓰고 저장하면 실패 항목은 그대로, 새 항목은 저장.
+        let env = Env::new("retry-changed");
+        let p = env.dir.join("gone").join("p.md");
+        let mut s = Session::open(Some(&p), None, Some(env.store()));
+        assert!(matches!(
+            s.close(CloseRequest::Save, "첫 글"),
+            CloseOutcome::Stay { .. }
+        ));
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        assert_eq!(
+            s.close(CloseRequest::Save, "첫 글 + 더"),
+            CloseOutcome::Exit(0)
+        );
+        let h = env.history();
+        assert_eq!(h.len(), 2);
+        assert_eq!(h[0].0.closed_by, ClosedBy::Saved);
+        assert_eq!(h[0].1, "첫 글 + 더".as_bytes());
+        assert_eq!(h[1].0.closed_by, ClosedBy::SaveFailed);
+    }
+
+    #[test]
+    fn retry_success_with_history_disabled_still_fixes_entry() {
+        // 기록을 꺼도 실패는 남는다 (D11). 다시 시도에 성공하면 그 항목도 "저장"으로 (D20).
+        let env = Env::new("retry-off");
+        let p = env.dir.join("gone").join("p.md");
+        let mut s = Session::open(Some(&p), None, Some(env.store()));
+        s.set_history_enabled(false);
+        assert!(matches!(
+            s.close(CloseRequest::Save, "x"),
+            CloseOutcome::Stay { .. }
+        ));
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        assert_eq!(s.close(CloseRequest::Save, "x"), CloseOutcome::Exit(0));
+        let h = env.history();
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].0.closed_by, ClosedBy::Saved);
     }
 
     #[test]

@@ -27,6 +27,25 @@ pub fn image_paths(text: &str) -> Vec<String> {
     out
 }
 
+/// 문서가 참조하는 이미지 중 이미지 폴더(`$XDG_CACHE_HOME/lmp/images/`) 아래를 가리키는 것 (HIST-2).
+/// IMG-7 정리가 "고정한 기록이 참조하는 이미지는 남긴다"에 쓰고, 기록 목록의 "이미지 N"도 이 값이다.
+/// 비교는 경로 구성 요소 단위다 (`images-old/` 같은 이웃 폴더는 아님). `file://` 주소도 받는다.
+/// `..`가 들어간 경로는 폴더 밖을 가리킬 수 있어 넣지 않는다.
+pub fn image_refs(text: &str, image_dir: &Path) -> Vec<String> {
+    image_paths(text)
+        .into_iter()
+        .filter(|s| {
+            let p = Path::new(s.strip_prefix("file://").unwrap_or(s));
+            p.is_absolute()
+                && p.starts_with(image_dir)
+                && p != image_dir
+                && !p
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+        })
+        .collect()
+}
+
 /// 파일 이름으로 정하는 편집 모드 (INT-11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileMode {
@@ -119,6 +138,26 @@ mod tests {
             vec!["/home/u/.cache/lmp/images/a.png", "/a b.png"]
         );
         assert!(image_paths("```\n![x](y.png)\n```").is_empty());
+    }
+
+    #[test]
+    fn image_refs_only_in_image_dir() {
+        let dir = Path::new("/home/u/.cache/lmp/images");
+        let t = "![이미지 1](/home/u/.cache/lmp/images/20261216-101010-ab12.png)\n\
+                 ![b](/tmp/x.png) ![c](/home/u/.cache/lmp/images-old/c.png)\n\
+                 ![d](</home/u/.cache/lmp/images/a b.png>) ![e](/home/u/.cache/lmp/images/../e.png)\n\
+                 ![f](relative.png) ![g](file:///home/u/.cache/lmp/images/g.png)\n\
+                 [링크](/home/u/.cache/lmp/images/link.png)\n\
+                 `![코드](/home/u/.cache/lmp/images/code.png)`\n";
+        assert_eq!(
+            image_refs(t, dir),
+            vec![
+                "/home/u/.cache/lmp/images/20261216-101010-ab12.png",
+                "/home/u/.cache/lmp/images/a b.png",
+                "file:///home/u/.cache/lmp/images/g.png",
+            ]
+        );
+        assert!(image_refs("글만", dir).is_empty());
     }
 
     #[test]

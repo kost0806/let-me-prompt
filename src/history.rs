@@ -60,7 +60,8 @@ pub struct EntryMeta {
     pub trigger: Trigger,
     /// ★ 고정 (HIST-6). 고정한 항목은 정리에서 빠진다.
     pub pinned: bool,
-    /// 본문이 참조하는 이미지 경로 (IMG-7 정리 때 고정 항목의 이미지를 남기려고).
+    /// 본문이 참조하는 이미지 중 이미지 폴더 아래의 경로 (HIST-2, [`crate::markdown::image_refs`]).
+    /// IMG-7 정리 때 고정 항목의 이미지를 남기고, 기록 목록의 "이미지 N"에 쓴다.
     pub images: Vec<String>,
     /// 본문 바이트 수.
     pub bytes: usize,
@@ -92,11 +93,27 @@ pub enum RecordOutcome {
 pub struct HistoryStore {
     dir: PathBuf,
     limit: usize,
+    /// 이미지 폴더 (`$XDG_CACHE_HOME/lmp/images`). 메타데이터 `images`는 이 아래 경로만 담는다.
+    image_dir: Option<PathBuf>,
 }
 
 impl HistoryStore {
     pub fn new(dir: PathBuf, limit: usize) -> Self {
-        Self { dir, limit }
+        Self {
+            dir,
+            limit,
+            image_dir: None,
+        }
+    }
+
+    /// 이미지 폴더를 알려 준다 (HIST-2: 이 아래를 가리키는 이미지 링크만 메타데이터에 남긴다).
+    pub fn with_image_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.image_dir = dir;
+        self
+    }
+
+    pub fn limit(&self) -> usize {
+        self.limit
     }
 
     pub fn dir(&self) -> &Path {
@@ -181,7 +198,11 @@ impl HistoryStore {
             closed_by: e.closed_by,
             trigger: e.trigger,
             pinned: false,
-            images: crate::markdown::image_paths(e.text),
+            images: self
+                .image_dir
+                .as_deref()
+                .map(|d| crate::markdown::image_refs(e.text, d))
+                .unwrap_or_default(),
             bytes: e.content.len(),
         };
         let write = (|| -> io::Result<()> {
@@ -256,14 +277,35 @@ impl HistoryStore {
         Ok(v)
     }
 
-    /// ★ 고정/해제 (HIST-6).
+    /// 기록 패널용: 모든 항목의 메타데이터와 본문 (HIST-8: 패널을 열 때만 부른다).
+    /// 읽지 못하는 파일은 건너뛴다. 순서는 id 순(오래된 것 먼저).
+    pub fn read_all(&self) -> io::Result<Vec<(EntryMeta, Vec<u8>)>> {
+        Ok(self
+            .entry_ids()?
+            .iter()
+            .filter_map(|id| self.read(id).ok())
+            .collect())
+    }
+
+    /// ★ 고정/해제 (HIST-6). 바로 디스크에 쓴다.
     pub fn set_pinned(&self, id: &str, pinned: bool) -> io::Result<()> {
+        self.rewrite_meta(id, |m| m.pinned = pinned)
+    }
+
+    /// 닫은 방식을 고친다 (D20: 저장 실패 뒤 [다시 시도]로 저장에 성공하면 "저장"으로).
+    pub fn set_closed_by(&self, id: &str, closed_by: ClosedBy) -> io::Result<()> {
+        self.rewrite_meta(id, |m| m.closed_by = closed_by)
+    }
+
+    /// 메타데이터만 바꿔 다시 쓴다 (본문 바이트는 그대로). 바뀐 것이 없으면 쓰지 않는다.
+    fn rewrite_meta(&self, id: &str, change: impl FnOnce(&mut EntryMeta)) -> io::Result<()> {
         let (mut meta, content) = self.read(id)?;
-        if meta.pinned == pinned {
+        let before = meta.clone();
+        change(&mut meta);
+        if meta == before {
             return Ok(());
         }
-        meta.pinned = pinned;
-        let tmp = self.dir.join(format!(".{id}.pin.tmp"));
+        let tmp = self.dir.join(format!(".{id}.meta.tmp"));
         let mut f = OpenOptions::new()
             .write(true)
             .create(true)
@@ -378,10 +420,10 @@ mod tests {
 
     #[test]
     fn writes_with_permissions_and_metadata() {
-        let s = store("perm", 200);
+        let s = store("perm", 200).with_image_dir(Some(PathBuf::from("/x")));
         let out = s
             .record(&entry(
-                "# 제목\n![a](/x/a.png)\n",
+                "# 제목\n![a](/x/a.png) ![b](/y/b.png)\n",
                 1_000,
                 ClosedBy::Discarded,
             ))
@@ -393,7 +435,10 @@ mod tests {
         let p = s.dir().join(format!("{id}.entry"));
         assert_eq!(fs::metadata(&p).unwrap().mode() & 0o777, 0o600);
         let (meta, content) = s.read(&id).unwrap();
-        assert_eq!(content, "# 제목\n![a](/x/a.png)\n".as_bytes());
+        assert_eq!(
+            content,
+            "# 제목\n![a](/x/a.png) ![b](/y/b.png)\n".as_bytes()
+        );
         assert_eq!(meta.closed_by, ClosedBy::Discarded);
         assert_eq!(meta.file_name.as_deref(), Some("claude-prompt-1.md"));
         assert_eq!(meta.images, vec!["/x/a.png"]);
@@ -484,6 +529,36 @@ mod tests {
         s.set_pinned(&ids[1], false).unwrap();
         assert_eq!(s.prune().unwrap(), 1);
         assert_eq!(s.list().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn closed_by_rewrite_keeps_body() {
+        let s = store("closedby", 200);
+        let RecordOutcome::Written(id) = s
+            .record(&entry("글\r\n", 10, ClosedBy::SaveFailed))
+            .unwrap()
+        else {
+            panic!()
+        };
+        s.set_closed_by(&id, ClosedBy::Saved).unwrap();
+        let (m, body) = s.read(&id).unwrap();
+        assert_eq!(m.closed_by, ClosedBy::Saved);
+        assert_eq!(body, "글\r\n".as_bytes());
+        assert_eq!(
+            fs::metadata(s.dir().join(format!("{id}.entry")))
+                .unwrap()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        // 임시 파일이 남지 않는다.
+        let left: Vec<_> = fs::read_dir(s.dir())
+            .unwrap()
+            .filter_map(|d| d.ok())
+            .filter(|d| d.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(left.is_empty());
+        assert_eq!(s.read_all().unwrap().len(), 1);
     }
 
     #[test]
