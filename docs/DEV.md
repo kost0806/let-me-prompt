@@ -87,12 +87,12 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (275개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (276개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (146개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 4개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (147개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -791,7 +791,7 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
 
 ### 12. 안내 줄 상태와 시작 뒤 확인 (CFG-4, WIN-11)
 
-- `ui/hintbar.rs`: 우선순위 **잠깐 알림(IMG-6, 15절) > 오류 > 기록 패널(HIST-5, 14절) > 경고(노랑) > 정보(파랑, 두 줄: 문구 + 명령 + [명령 복사]) > 기본(단축키 칩)**
+- `ui/hintbar.rs`: 우선순위 **잠깐 알림(IMG-6, 15절) > 오류 > 기록 패널(HIST-5, 14절) > 경고(노랑) > 정보(파랑, 두 줄: 문구 + 명령 + [명령 복사], 명령이 없으면 문구만, D47) > 기본(단축키 칩)**
   (D36, 순수 함수 `hintbar::pick_state`, 단위 테스트 `hintbar::tests::priority`).
   칩 글자는 설정의 단축키. 상태 이름(로그 "안내 줄 상태: …")은 `notice`/`error`/`panel`/`warning`/`info`/`default`.
   잠깐 알림은 방금 한 동작의 결과라 몇 초 동안 오류 위에도 보이고, 사라지면 그 아래 상태(오류가 걸려 있으면 오류, 패널이 열려 있으면 패널 안내)로 돌아간다.
@@ -1576,7 +1576,7 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
   정한 직후, 받기 전·묻기 전에 거절하고, `--check`는 확인한 뒤 "이 설치는 lmp update로 바꿀 수 없습니다: …"를 알린다 (0).
   예외는 cargo 설치 폴더의 `bin/lmp`를 가리키는 링크(`cargo_link_target`): 업데이트(cargo가 대상을 바꿈)도 `--rollback`도 그 대상
   자리(정규화한 `…/bin/lmp`)에서 바꾸고 링크는 그대로 둔다 (`swap_path`). 그래서 업데이트 뒤 "되돌리려면: lmp update --rollback"
-  안내가 그대로 맞는다.
+  안내가 그대로 맞는다. 판정은 `update_cli::is_foreign_link` 하나이고, 편집 창의 새 버전 알림도 이것으로 문구를 고른다 (D47, 아래 "편집 창 알림").
 
 ### 확인과 받기 (UPD-3)
 
@@ -1680,15 +1680,20 @@ Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시�
 - `Editor::start_update_check`: 첫 프레임 `after-paint` 뒤 LOW idle의 `run_checks` 바로 다음. 설정 `[update] check = false`
   (기본 true, `Config::update_check`, 설정 창 일반 탭 "업데이트" 절의 스위치)나 `LMP_UPDATE_CHECK=0`이면 로그만 남기고 끝.
 - `gio::spawn_blocking`(GLib 작업 스레드)에서 `update::background_check`, 결과는 `MainContext::spawn_local`의 await로 받아
-  메인 스레드에서 `hint.show_info("새 버전 x.y.z가 있어요", "lmp update")`. 창이 이미 닫혔으면 버린다. 닫을 때 기다리지 않는다
+  메인 스레드에서 `hint.show_info("새 버전 x.y.z가 있어요", Some("lmp update"))`. 창이 이미 닫혔으면 버린다. 닫을 때 기다리지 않는다
   (`std::process::exit`가 스레드와 함께 끝내고, 받던 curl·wget은 `PR_SET_PDEATHSIG`로 바로 끝남. 받는 데 임시 파일을 쓰지 않음).
   작업 스레드로 넘기기 직전에 로그 "업데이트 확인 시작" (시험이 첫 프레임 로그보다 뒤인지 본다).
+- 외부 링크 설치 (D47): 알릴 새 버전이 있을 때만 같은 작업 스레드에서 `update_cli::is_foreign_link`(`lmp update`가 거절하는 규칙 그대로,
+  readlink·메타데이터만)를 보고, 참이면 `update::notice`가 "새 버전 x.y.z가 있어요 · 설치한 도구(stow 등)로 업데이트하세요"와 명령 없음을 준다.
+  명령이 없으면 안내 줄은 명령 줄과 [명령 복사]를 숨긴다 (아무것도 복사하지 않음). cargo 설치를 가리키는 링크·일반 파일은 그대로 `lmp update`.
+  로그 "업데이트 알림: <문구> (명령 lmp update|없음)", "안내 줄 정보: 명령 복사 버튼 보임|숨김".
 - 하루 한 번: `$XDG_STATE_HOME/lmp/update-check.toml`(0600, 폴더 0700, 임시 파일 + rename)에 `last_check`(유닉스 초, **받기 전에**
   먼저 적는다: 실패·시간 초과·창을 닫아 중간에 끝난 확인도 하루 한 번에 센다, D42 ②),
   `latest`, `notified_version`, `notified_at`. 24시간 안이면 묻지 않고 받아 둔 `latest`로만 판단. 같은 버전 알림은 24시간에 한 번
   (`should_notify`). 시계가 뒤로 가면(기록이 미래) 다시 확인. 시간 한도 3초(curl `--max-time`, 남은 시간을 소수 초로).
   실패(오프라인·시간 초과·404·도구 없음)는 로그 "업데이트 확인 실패: …"만.
-- [명령 복사]는 지금 정보 상태의 명령을 복사한다 (`HintBar::info_command`: center-new-windows 안내면 gsettings 명령, 업데이트면 `lmp update`).
+- [명령 복사]는 지금 정보 상태의 명령을 복사한다 (`HintBar::info_command`: center-new-windows 안내면 gsettings 명령, 업데이트면 `lmp update`,
+  외부 링크 설치의 업데이트 알림은 명령이 없어 버튼도 없음).
   정보 상태는 한 칸이라 둘 다 있으면 나중에 온 업데이트 알림이 보인다.
 
 ### 테스트
@@ -1718,13 +1723,15 @@ Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시�
   자식도 끝남, 남은 `.lmp.lmp-tmp.<pid>.<n>`·`lmp-update.<pid>.<ms>.<n>`은 1시간 전이면 두고 지난 뒤 지움, 살아 있는 pid·0700이 아닌 폴더·
   모양이 다른 이름은 둠). `update_redirect`의
   `http://127.0.0.2:1`은 연결 거절이 아니라 주소 검사 문구로 확인.
-- `tests/integration.sh` (+4개): `update_notice`(첫 프레임 로그 뒤에 "업데이트 확인 시작" → 정보 상태 + [명령 복사] "lmp update", 상태 파일 0600,
+- `tests/integration.sh` (+5개): `update_notice`(첫 프레임 로그 뒤에 "업데이트 확인 시작" → 정보 상태 + [명령 복사] "lmp update", 상태 파일 0600,
   같은 날 두 번째 창은 요청·알림 없음, 하루 지난 뒤 응답 없는 서버 → 3초 시간 초과 로그만, 확인 중에 닫아도 1.5초 안에 끝나고 그때 시도 시각이
   남았고 받던 curl이 남지 않고 TMPDIR이 비어 있음), `update_check_off`(설정·환경 변수), `update_no_notice`(최신 = 지금, 최신 < 지금: 알림·정보
   상태 없음, `latest`는 적음), `update_state_corrupt`(깨진 상태 파일 → 처음처럼 확인·알림 후 0600으로 다시 씀, 상태 파일 자리가 폴더 → 알림은 되고
-  쓰기 실패 로그만, 둘 다 편집·종료 그대로).
+  쓰기 실패 로그만, 둘 다 편집·종료 그대로), `update_notice_foreign_link`(D47: `~/.local/bin/lmp`가 cargo 설치 폴더 밖 파일을 가리키는 링크 →
+  `lmp update`는 받기 전에 1로 거절, 편집 창 알림은 "설치한 도구(stow 등)로 업데이트하세요"·[명령 복사] 숨김·그 자리를 눌러도 클립보드 그대로,
+  cargo 설치를 가리키는 링크와 일반 파일은 예전 문구·[명령 복사] "lmp update").
 - 단위 테스트: semver, 응답 파싱, sha256 파일, 호스트·리다이렉트, 자산 주소, wget 머리글, 설치 기록, 상태·일정, 상태 파일 권한, 옵션, D37 모드,
-  cargo 폴더·설치 폴더 찾기·외부 링크·cargo 링크의 바꿀 자리, 남은 임시 파일 정리(이름 모양·종류·나이), `gh --version`·cobra 오류 판별,
+  cargo 폴더·설치 폴더 찾기·외부 링크(`is_foreign_link`, 없는 곳을 가리키는 링크 포함)·cargo 링크의 바꿀 자리, 알림 문구(`update::notice`), 남은 임시 파일 정리(이름 모양·종류·나이), `gh --version`·cobra 오류 판별,
   `run_capture`(한도·시간·손자), `PR_SET_PDEATHSIG`, SHA-256 벡터(블록 경계 55·56·63·64·65바이트).
 
 ### 실제 릴리스가 공개된 뒤 확인할 것

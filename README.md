@@ -195,7 +195,8 @@ lmp update --skip-attestation  # 빌드 출처 증명이 실패해도 바꾼다 
 ### 새 버전 알림 끄기
 
 편집 창은 다 뜬 뒤 하루 한 번 GitHub에 최신 버전을 물어보고, 새 버전이 있으면 아래 안내 줄에
-"새 버전 x.y.z가 있어요 · `lmp update`"를 보여 줍니다 (같은 버전은 하루 한 번까지). 보내는 것은 HTTP 요청
+"새 버전 x.y.z가 있어요 · `lmp update`"를 보여 줍니다 (같은 버전은 하루 한 번까지). `~/.local/bin/lmp`가 stow·home-manager
+같은 도구가 만든 링크라 `lmp update`가 바꾸지 않는 설치면 "설치한 도구(stow 등)로 업데이트하세요"라고 알리고 [명령 복사]는 없습니다. 보내는 것은 HTTP 요청
 (`User-Agent: lmp/버전`)뿐이고, 실패해도 화면에는 아무것도 나오지 않습니다. 끄려면:
 
 - 설정 창 → 일반 → 업데이트 → "새 버전 확인" 끄기, 또는 `~/.config/lmp/config.toml`에

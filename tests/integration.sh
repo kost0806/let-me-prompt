@@ -907,6 +907,66 @@ t_update_notice() {   # UPD-5: 첫 화면 뒤 백그라운드 확인 → 정보 
   [[ -z "$(ls -A "$T/tmp")" ]] || { echo "  임시 파일이 남음: $(ls -A "$T/tmp")"; return 1; }
 }
 
+t_update_notice_foreign_link() {   # UPD-5·D47: ~/.local/bin/lmp가 다른 도구(stow 등)의 링크면 lmp update를 권하지 않고 [명령 복사]도 없다
+  new_case update_notice_foreign_link
+  fr_start "$T/srv" || return 1
+  fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
+  printf 'x' >"$T/p.md"
+  local st="$T/home/.local/state/lmp/update-check.toml" bin="$T/home/.local/bin/lmp" i
+  # stow가 만든 것 같은 링크: cargo 설치 폴더가 아닌 곳의 lmp를 가리킨다.
+  mkdir -p "$T/stow/lmp/bin" "$T/home/.local/bin"
+  cp "$BIN" "$T/stow/lmp/bin/lmp"
+  ln -s "$T/stow/lmp/bin/lmp" "$bin"
+  # (같은 규칙) lmp update는 이 설치를 받기 전에 거절한다.
+  HOME="$T/home" XDG_DATA_HOME="$T/data" LMP_UPDATE_URL="$FR_URL/latest" "$BIN" update --yes </dev/null >"$T/ustdout" 2>"$T/ustderr"; RC=$?
+  expect_rc 1 || { cat "$T/ustdout" "$T/ustderr"; return 1; }
+  grep -q 'stow' "$T/ustdout" "$T/ustderr" || { echo "  lmp update가 외부 링크라고 말하지 않음"; cat "$T/ustdout" "$T/ustderr"; return 1; }
+  [[ -L "$bin" && "$(fr_requests /latest)" == 0 ]] || { echo "  lmp update가 링크를 바꾸거나 확인함"; return 1; }
+  # (xclip은 클립보드를 내줄 때까지 남으므로 출력을 닫아 둔다: 테스트 출력 파이프를 붙잡지 않게.)
+  if command -v xclip >/dev/null; then printf '그대로' | xclip -selection clipboard >/dev/null 2>&1; fi
+  EXTRA_ENV="LMP_UPDATE_CHECK=1 LMP_UPDATE_URL=$FR_URL/latest" start "$T/p.md" || return 1
+  for i in $(seq 40); do grep -q '업데이트 알림' "$T/log" && break; sleep 0.1; done
+  grep -qx '.*업데이트 알림: 새 버전 9.9.9가 있어요 · 설치한 도구(stow 등)로 업데이트하세요 (명령 없음)' "$T/log" \
+    || { echo "  외부 링크 알림 문구가 아님"; grep 업데이트 "$T/log"; return 1; }
+  grep -q '안내 줄 상태: info' "$T/log" || { echo "  정보 상태가 아님"; return 1; }
+  grep -q '안내 줄 정보: 명령 복사 버튼 숨김' "$T/log" || { echo "  [명령 복사]가 숨겨지지 않음"; grep '안내 줄' "$T/log"; return 1; }
+  ! grep -q '명령 복사 버튼 보임' "$T/log" || { echo "  [명령 복사]가 보임"; return 1; }
+  shot update_notice_foreign_link
+  # 평소 [명령 복사] 자리를 눌러도 아무것도 복사하지 않는다.
+  xdotool mousemove --window "$WID" 553 281 click 1; sleep 0.3
+  ! grep -q '명령을 클립보드에 복사함' "$T/log" || { echo "  외부 링크인데 명령을 복사함"; return 1; }
+  if command -v xclip >/dev/null; then
+    [[ "$(xclip -o -selection clipboard)" = "그대로" ]] || { echo "  클립보드가 바뀜: $(xclip -o -selection clipboard)"; return 1; }
+  fi
+  xdotool windowfocus --sync "$WID"; typ 'y'; key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'xy' || return 1
+  expect_quiet || return 1
+  [[ "$(fr_requests /latest)" == 1 ]] || { echo "  요청 수 $(fr_requests /latest)"; return 1; }
+  # cargo가 설치한 lmp를 가리키는 링크(D44 ③)와 일반 파일은 그대로: lmp update를 권하고 [명령 복사]가 있다.
+  mkdir -p "$T/cargo/bin"
+  cp "$BIN" "$T/cargo/bin/lmp"
+  printf '[v1]\n"lmp 0.1.0 (git+https://github.com/kost0806/popup-editor?tag=v0.1.0#ab)" = ["lmp"]\n' >"$T/cargo/.crates.toml"
+  local kind
+  for kind in cargo_link plain; do
+    rm -f "$bin"
+    if [[ $kind == cargo_link ]]; then ln -s "$T/cargo/bin/lmp" "$bin"; else cp "$BIN" "$bin"; fi
+    mv "$T/log" "$T/log.$kind.before"
+    sed -i 's/^last_check = .*/last_check = 1/; s/^notified_at = .*/notified_at = 1/' "$st"
+    EXTRA_ENV="LMP_UPDATE_CHECK=1 LMP_UPDATE_URL=$FR_URL/latest" start "$T/p.md" || return 1
+    for i in $(seq 40); do grep -q '업데이트 알림' "$T/log" && break; sleep 0.1; done
+    grep -qx '.*업데이트 알림: 새 버전 9.9.9가 있어요 (명령 lmp update)' "$T/log" \
+      || { echo "  $kind: 알림 문구가 다름"; grep 업데이트 "$T/log"; return 1; }
+    grep -q '안내 줄 정보: 명령 복사 버튼 보임' "$T/log" || { echo "  $kind: [명령 복사]가 없음"; return 1; }
+    xdotool mousemove --window "$WID" 553 281 click 1; sleep 0.3
+    grep -q '명령을 클립보드에 복사함' "$T/log" || { echo "  $kind: [명령 복사]가 눌리지 않음"; return 1; }
+    if command -v xclip >/dev/null; then
+      [[ "$(xclip -o -selection clipboard)" = "lmp update" ]] || { echo "  $kind: 클립보드 내용 다름"; return 1; }
+    fi
+    xdotool windowfocus --sync "$WID"; key ctrl+Return; wait_exit; expect_rc 0 || return 1
+    expect_quiet || return 1
+  done
+}
+
 # running_curl <주소>: 그 주소를 받는 curl이 (좀비가 아니게) 돌고 있나.
 running_curl() {
   local p s
@@ -3653,7 +3713,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   preedit_late_commit file_request_during_settle file_in_code_closing
   git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep table_click_big
 
-  update_notice update_check_off update_no_notice update_state_corrupt)
+  update_notice update_notice_foreign_link update_check_off update_no_notice update_state_corrupt)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")

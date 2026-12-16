@@ -1244,6 +1244,23 @@ pub fn background_check(env: EnvFn, now: i64) -> Option<Version> {
     out
 }
 
+/// 새 버전 알림의 명령 (UPD-5): [명령 복사]가 복사한다.
+pub const UPDATE_COMMAND: &str = "lmp update";
+
+/// 편집 창 새 버전 알림의 문구와 [명령 복사]의 명령 (UPD-5, D47). `foreign_link`는 설치 자리가 다른 도구가 만든
+/// 링크인가([`crate::update_cli::is_foreign_link`], `lmp update`가 거절하는 규칙)이고, 그러면 거절될 명령을 권하지 않고
+/// 명령도 없다 (버튼을 숨김).
+pub fn notice(v: &Version, foreign_link: bool) -> (String, Option<&'static str>) {
+    if foreign_link {
+        (
+            format!("새 버전 {v}가 있어요 · 설치한 도구(stow 등)로 업데이트하세요"),
+            None,
+        )
+    } else {
+        (format!("새 버전 {v}가 있어요"), Some(UPDATE_COMMAND))
+    }
+}
+
 /// 실행 파일을 받는 곳의 앞부분: `https://github.com`. 시험용 `LMP_UPDATE_URL`이 loopback이면 그 주소의
 /// `http://127.0.0.1:<포트>` (가짜 서버가 같은 경로 모양으로 준다).
 pub fn download_origin(latest: &str, test: bool) -> String {
@@ -1289,6 +1306,21 @@ mod tests {
 
     fn v(s: &str) -> Version {
         Version::parse(s).unwrap()
+    }
+
+    #[test]
+    fn notice_text() {
+        assert_eq!(
+            notice(&v("1.2.3"), false),
+            ("새 버전 1.2.3가 있어요".to_string(), Some("lmp update"))
+        );
+        assert_eq!(
+            notice(&v("1.2.3"), true),
+            (
+                "새 버전 1.2.3가 있어요 · 설치한 도구(stow 등)로 업데이트하세요".to_string(),
+                None
+            )
+        );
     }
 
     #[test]
