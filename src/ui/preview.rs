@@ -27,10 +27,14 @@ use super::textview::LmpTextView;
 
 /// 본문 글자 크기 (CSS 14px) 기준 비율. §4.7: 제목 1 20px, 제목 2 15.5px, 코드 12.5px, 표 13px.
 const H_SCALE: [f64; 6] = [20.0 / 14.0, 15.5 / 14.0, 14.5 / 14.0, 1.0, 1.0, 1.0];
+/// 기록 미리 보기(§4.7: 제목 15px · 본문 12.5px, 시안 History 제목 2·3은 13px 안팎) 제목 비율.
+const H_SCALE_COMPACT: [f64; 6] = [15.0 / 12.5, 13.5 / 12.5, 13.0 / 12.5, 1.0, 1.0, 1.0];
+/// 기록 미리 보기에서 빈 줄 높이 비율 (문단 사이를 좁혀 한 화면에 더 보이게, 시안 History).
+const BLANK_SCALE_COMPACT: f64 = 0.45;
 const CODE_SCALE: f64 = 12.5 / 14.0;
 const TABLE_SCALE: f64 = super::blocks::TABLE_SCALE;
-/// 편집 영역 좌우 여백 (ui/mod.rs의 set_left_margin과 같은 값).
-const MARGIN: i32 = 20;
+/// 편집 영역 좌우 여백 (ui/mod.rs의 set_left_margin과 같은 값). 기록 패널 미리 보기는 따로 준다.
+pub const MARGIN: i32 = 20;
 /// 원문 줄 배경이 글자 밖으로 나오는 폭 (시안: margin 0 -8px).
 const BG_OUTSET: f32 = 8.0;
 const QUOTE_STEP: i32 = 14;
@@ -150,7 +154,26 @@ pub struct Preview {
     sweep_scheduled: Cell<bool>,
     /// 마지막으로 그린 편집 영역 너비 (바뀌면 블록 크기를 다시 잰다).
     last_width: Cell<i32>,
+    /// 좌우 여백 px (편집 창 [`MARGIN`], 기록 미리 보기는 더 좁게).
+    margin: i32,
+    /// 읽기 전용 미리 보기 (기록 패널 HIST-3): 원문 줄이 없고(모두 렌더링), 클릭으로 바꾸지 않는다.
+    read_only: bool,
+    /// 본문 글자 크기 비율 (기록 미리 보기 12.5/14). 블록(표) 여백 계산에 쓴다.
+    font_scale: f64,
+    /// 제목 크기 비율 (편집 창 [`H_SCALE`], 기록 미리 보기 [`H_SCALE_COMPACT`]).
+    h_scale: [f64; 6],
+    /// 기록 미리 보기: 빈 줄을 낮게 접는 태그.
+    blank_tag: Option<gtk::TextTag>,
     me: Weak<Self>,
+}
+
+/// 읽기 전용 미리 보기 설정 ([`Preview::attach_with`]).
+pub struct ViewOpts {
+    pub margin: i32,
+    pub read_only: bool,
+    pub font_scale: f64,
+    /// 제목을 작게, 빈 줄을 낮게 (기록 미리 보기, §4.7).
+    pub compact: bool,
 }
 
 impl Preview {
@@ -162,6 +185,28 @@ impl Preview {
         mode: FileMode,
         palette: &Palette,
     ) -> Rc<Self> {
+        Self::attach_with(
+            view,
+            state,
+            mode,
+            palette,
+            ViewOpts {
+                margin: MARGIN,
+                read_only: false,
+                font_scale: 1.0,
+                compact: false,
+            },
+        )
+    }
+
+    /// 여백·읽기 전용을 정해 붙인다. 기록 패널의 미리 보기가 같은 렌더러를 읽기 전용으로 쓴다 (HIST-3).
+    pub fn attach_with(
+        view: &LmpTextView,
+        state: &Rc<EditState>,
+        mode: FileMode,
+        palette: &Palette,
+        opts: ViewOpts,
+    ) -> Rc<Self> {
         let buffer = view.buffer();
         let base_tags = (0..BASE_TAGS)
             .map(|i| {
@@ -170,7 +215,18 @@ impl Preview {
                 t
             })
             .collect();
-        let tags = create_tags(&buffer);
+        let h_scale = if opts.compact {
+            H_SCALE_COMPACT
+        } else {
+            H_SCALE
+        };
+        let tags = create_tags(&buffer, opts.margin, &h_scale);
+        let blank_tag = opts.compact.then(|| {
+            let t = gtk::TextTag::new(Some("lmp-blank"));
+            t.set_scale(BLANK_SCALE_COMPACT);
+            buffer.tag_table().add(&t);
+            t
+        });
         let this = Rc::new_cyclic(|me| Self {
             view: view.clone().upcast(),
             state: state.clone(),
@@ -201,6 +257,11 @@ impl Preview {
             sweep: Cell::new(None),
             sweep_scheduled: Cell::new(false),
             last_width: Cell::new(0),
+            margin: opts.margin,
+            read_only: opts.read_only,
+            font_scale: opts.font_scale,
+            h_scale,
+            blank_tag,
             me: me.clone(),
         });
         this.set_palette(palette);
@@ -498,7 +559,11 @@ impl Preview {
         let ins = buffer.iter_at_mark(&buffer.get_insert());
         let sel = buffer.iter_at_mark(&buffer.selection_bound());
         let (l0, l1) = (ins.line().max(0) as usize, sel.line().max(0) as usize);
-        let raw = inner.analysis.raw_lines(l0.min(l1), l0.max(l1));
+        let raw = if self.read_only {
+            0..0
+        } else {
+            inner.analysis.raw_lines(l0.min(l1), l0.max(l1))
+        };
         let old_raw = inner.raw.clone();
         // 커서만 움직여 원문 줄이 바뀌면, 바뀌기 전 새 커서 줄이 보이던 화면 위치를 기억한다 (MD-R3).
         // 표 격자 안을 눌렀으면 격자에서 그 행이 있던 자리다.
@@ -703,7 +768,7 @@ impl Preview {
         let f = Rc::new(FontBase {
             body,
             mono_family: fonts.mono_pango(),
-            size_px: fonts.size as f64,
+            size_px: fonts.size as f64 * self.font_scale,
         });
         *self.font_base.borrow_mut() = Some(f.clone());
         f
@@ -718,7 +783,7 @@ impl Preview {
     ) -> Option<Rc<dyn BlockView>> {
         let unit = analysis.unit(uid)?;
         let w = self.view.width();
-        let avail = (w > 0).then(|| w - left_margin(r) - MARGIN);
+        let avail = (w > 0).then(|| w - left_margin(r, self.margin) - self.margin);
         let base = self.font_base();
         let accent = self.colors.borrow().accent;
         self.blocks.borrow_mut().get(
@@ -865,6 +930,13 @@ impl Preview {
         buffer.remove_all_tags(&start, &end);
         buffer.apply_tag(&self.base_tags[base as usize], &start, &end);
         let total = start.bytes_in_line().max(0) as u32;
+        if let Some(t) = &self.blank_tag
+            && p.r.spans.is_empty()
+            && p.block_h == 0
+            && buffer.text(&start, &end, true).trim().is_empty()
+        {
+            buffer.apply_tag(t, &start, &end);
+        }
         let at = |off: u32| {
             if off >= total {
                 end
@@ -955,7 +1027,7 @@ impl Preview {
                 self.resweep();
             }
         }
-        let bg_x = MARGIN as f32 - BG_OUTSET;
+        let bg_x = self.margin as f32 - BG_OUTSET;
         let bg_w = (width - 2.0 * bg_x).max(0.0);
         let vis = view.visible_rect();
         let bottom = vis.y() + vis.height();
@@ -1042,7 +1114,7 @@ impl Preview {
                 }
                 Deco::QuoteBar { depth } => {
                     for k in 0..depth as i32 {
-                        let x = (MARGIN + k * QUOTE_STEP) as f32 + 1.0;
+                        let x = (self.margin + k * QUOTE_STEP) as f32 + 1.0;
                         snap.append_color(
                             &c.line,
                             &graphene::Rect::new(x, y as f32, 3.0, h as f32),
@@ -1051,7 +1123,7 @@ impl Preview {
                 }
                 Deco::Rule => {
                     let cy = y as f32 + h as f32 / 2.0;
-                    let x0 = MARGIN as f32;
+                    let x0 = self.margin as f32;
                     let w = (width - 2.0 * x0).max(0.0);
                     snap.append_color(&c.line, &graphene::Rect::new(x0, cy.floor(), w, 1.0));
                 }
@@ -1132,7 +1204,7 @@ impl Preview {
                 let mut color = &c.text;
                 for s in &p.r.spans {
                     match s.style {
-                        Style::Heading(h) => scale = H_SCALE[h as usize - 1],
+                        Style::Heading(h) => scale = self.h_scale[h as usize - 1],
                         Style::Muted | Style::Quote(_) | Style::Comment => color = &c.muted,
                         _ => {}
                     }
@@ -1290,7 +1362,7 @@ fn pad_segment(seg: &str, base: u32, pad: i32, out: &mut Pads) {
 }
 
 /// 렌더링된 줄의 왼쪽 여백 (인용 깊이 반영). 블록이 쓸 수 있는 너비를 정한다.
-fn left_margin(r: &LineRender) -> i32 {
+fn left_margin(r: &LineRender, margin: i32) -> i32 {
     let depth = r
         .spans
         .iter()
@@ -1300,7 +1372,7 @@ fn left_margin(r: &LineRender) -> i32 {
         })
         .max()
         .unwrap_or(0);
-    MARGIN + QUOTE_STEP * depth
+    margin + QUOTE_STEP * depth
 }
 
 /// 본문 글꼴의 (ascent, 취소선 위치(기준선 위), 두께) px.
@@ -1387,7 +1459,11 @@ fn draw_checkbox(snap: &gtk::Snapshot, x: f32, y: f32, checked: bool, c: &Colors
 }
 
 /// 태그를 만든다. 나중에 만든 태그가 우선순위가 높다: 줄 단위(인용·코드·제목) → 글자 단위 → 기호·숨김.
-fn create_tags(buffer: &gtk::TextBuffer) -> HashMap<Style, gtk::TextTag> {
+fn create_tags(
+    buffer: &gtk::TextBuffer,
+    margin: i32,
+    h_scale: &[f64; 6],
+) -> HashMap<Style, gtk::TextTag> {
     let table = buffer.tag_table();
     let mut map = HashMap::new();
     let mut add = |style: Style, f: &dyn Fn(&gtk::TextTag)| {
@@ -1398,7 +1474,7 @@ fn create_tags(buffer: &gtk::TextBuffer) -> HashMap<Style, gtk::TextTag> {
     };
     for d in 1..=3u8 {
         add(Style::Quote(d), &|t| {
-            t.set_left_margin(MARGIN + QUOTE_STEP * d as i32);
+            t.set_left_margin(margin + QUOTE_STEP * d as i32);
         });
     }
     add(Style::Comment, &|_| {});
@@ -1415,18 +1491,18 @@ fn create_tags(buffer: &gtk::TextBuffer) -> HashMap<Style, gtk::TextTag> {
     add(Style::CodeBlock, &|t| {
         t.set_family(Some(&crate::theme::fonts().mono_pango()));
         t.set_scale(CODE_SCALE);
-        t.set_left_margin(MARGIN + CODE_INSET);
-        t.set_right_margin(MARGIN + CODE_INSET);
+        t.set_left_margin(margin + CODE_INSET);
+        t.set_right_margin(margin + CODE_INSET);
     });
     add(Style::CodeFence, &|t| {
         t.set_family(Some(&crate::theme::fonts().mono_pango()));
         t.set_scale(CODE_SCALE);
-        t.set_left_margin(MARGIN + CODE_INSET);
-        t.set_right_margin(MARGIN + CODE_INSET);
+        t.set_left_margin(margin + CODE_INSET);
+        t.set_right_margin(margin + CODE_INSET);
     });
     for h in 1..=6u8 {
         add(Style::Heading(h), &|t| {
-            t.set_scale(H_SCALE[h as usize - 1]);
+            t.set_scale(h_scale[h as usize - 1]);
             t.set_weight(700);
             t.set_pixels_below_lines(match h {
                 1 => 4,

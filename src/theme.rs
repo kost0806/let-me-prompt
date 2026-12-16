@@ -102,6 +102,18 @@ pub struct Palette {
     pub ok_icon: &'static str,
     pub danger_fg: &'static str,
     pub danger_border: &'static str,
+    // 기록 패널 (HIST-3, 시안 History). 다크 값은 §4.7 "구현 단계에서 정함".
+    pub hist_bg: &'static str,
+    pub hist_sel_bg: &'static str,
+    pub hist_sel_meta: &'static str,
+    pub pin: &'static str,
+    /// 눌린 상단 바 버튼 (기록 패널이 열린 동안의 기록 버튼).
+    pub active_btn_bg: &'static str,
+    pub active_btn_fg: &'static str,
+    pub placeholder: &'static str,
+    pub primary_bg: &'static str,
+    pub primary_border: &'static str,
+    pub primary_fg: &'static str,
 }
 
 pub const LIGHT: Palette = Palette {
@@ -162,6 +174,16 @@ pub const LIGHT: Palette = Palette {
     ok_icon: "#26a269",
     danger_fg: "#a51d2d",
     danger_border: "#eba9a9",
+    hist_bg: "#fbfbfc",
+    hist_sel_bg: "#e3edfb",
+    hist_sel_meta: "#3d4f6a",
+    pin: "#c88800",
+    active_btn_bg: "#e3edfb",
+    active_btn_fg: "#1a5fb4",
+    placeholder: "#75757e",
+    primary_bg: "#1c71d8",
+    primary_border: "#1a5fb4",
+    primary_fg: "#ffffff",
 };
 
 /// 다크 값. 시안(Dark.dc.html)에 없는 오류 상태 색은 여기서 정했다 (§4.7 "구현 단계에서 정함").
@@ -223,6 +245,17 @@ pub const DARK: Palette = Palette {
     ok_icon: "#26a269",
     danger_fg: "#ff9ea5",
     danger_border: "#8c3d45",
+    hist_bg: "#232327",
+    hist_sel_bg: "#263852",
+    hist_sel_meta: "#b9cbe6",
+    pin: "#e5a50a",
+    active_btn_bg: "#263852",
+    active_btn_fg: "#99c1f1",
+    placeholder: "#8b8b95",
+    // 다크에서도 흰 글자 대비 4.5:1을 지키려고 라이트와 같은 진한 강조색 바탕을 쓴다.
+    primary_bg: "#1c71d8",
+    primary_border: "#3584e4",
+    primary_fg: "#ffffff",
 };
 
 pub fn palette(s: Scheme) -> &'static Palette {
@@ -337,8 +370,204 @@ pub fn fonts() -> Fonts {
 pub fn css(p: &Palette) -> String {
     let f = fonts();
     let mut out = editor_css(p, &f);
+    out.push_str(&history_css(p, &f));
     out.push_str(&settings_css(p, &f));
     out
+}
+
+/// 기록 패널 CSS (HIST-3, 시안 History.dc.html, §4.7 기록 패널 크기).
+fn history_css(p: &Palette, f: &Fonts) -> String {
+    format!(
+        r#"
+button.lmp-barbtn.lmp-active, button.lmp-barbtn.lmp-active:hover {{
+  background-color: {active_btn_bg};
+}}
+button.lmp-barbtn.lmp-active .lmp-icon {{
+  color: {active_btn_fg};
+}}
+.lmp-hist {{
+  background-color: {hist_bg};
+  padding: 8px 12px;
+}}
+.lmp-hist-search {{
+  min-height: 27px;
+  padding: 0 10px;
+  background-color: {editor_bg};
+  border: 1.5px solid {control_border};
+  border-radius: 8px;
+}}
+.lmp-hist-search.lmp-focus {{
+  border-color: {accent};
+  box-shadow: 0 0 0 3px alpha({accent}, 0.16);
+}}
+.lmp-hist-search .lmp-icon {{
+  color: {muted};
+}}
+.lmp-hist-search text {{
+  font-size: 13px;
+  color: {text};
+  caret-color: {accent};
+  background: none;
+}}
+.lmp-hist-search text > placeholder {{
+  color: {placeholder};
+}}
+.lmp-hist-count {{
+  font-size: 11px;
+  color: {subtitle};
+}}
+.lmp-hist-list, .lmp-hist-list > row {{
+  background: none;
+}}
+scrolledwindow.lmp-hist-listscroll {{
+  background: none;
+}}
+.lmp-hist-list > row {{
+  min-height: 32px;
+  padding: 3px 8px;
+  margin-bottom: 1px;
+  border-radius: 6px;
+  outline: none;
+}}
+.lmp-hist-list > row:hover {{
+  background-color: alpha({text}, 0.04);
+}}
+.lmp-hist-list > row:selected {{
+  background-color: {hist_sel_bg};
+  box-shadow: inset 2px 0 0 {accent};
+}}
+.lmp-hist-title {{
+  font-size: 13px;
+  font-weight: 500;
+  color: {text};
+}}
+.lmp-hist-list > row:selected .lmp-hist-title {{
+  font-weight: 700;
+}}
+.lmp-hist-meta {{
+  font-size: 11px;
+  color: {subtitle};
+}}
+.lmp-hist-list > row:selected .lmp-hist-meta {{
+  color: {hist_sel_meta};
+}}
+.lmp-pin {{
+  color: {pin};
+}}
+.lmp-hist-preview {{
+  background-color: {editor_bg};
+  border: 1px solid {divider};
+  border-radius: 8px;
+  padding: 8px 0 8px 0;
+}}
+.lmp-hist-pmeta {{
+  font-size: 11px;
+  color: {subtitle};
+  padding: 0 12px;
+}}
+textview.lmp-hist-view, textview.lmp-hist-view > text {{
+  font-family: {body};
+  font-size: {view_size}px;
+  color: {text};
+  background-color: {editor_bg};
+}}
+.lmp-hist-buttons {{
+  padding: 0 12px;
+}}
+button.lmp-hist-btn {{
+  font-size: 12px;
+  min-height: 24px;
+  padding: 0 10px;
+  border: 1px solid {control_border};
+  border-radius: 6px;
+  background: {editor_bg};
+  box-shadow: none;
+  color: {text};
+}}
+button.lmp-hist-btn:hover {{
+  background: shade({editor_bg}, 0.97);
+}}
+button.lmp-hist-btn.lmp-icon-btn {{
+  min-width: 26px;
+  padding: 0;
+}}
+button.lmp-hist-btn.lmp-icon-btn .lmp-icon {{
+  color: {heading};
+}}
+button.lmp-hist-btn.lmp-icon-btn.lmp-pinned .lmp-icon {{
+  color: {pin};
+}}
+button.lmp-hist-btn.lmp-primary {{
+  font-weight: 500;
+  background: {primary_bg};
+  border-color: {primary_border};
+  color: {primary_fg};
+}}
+button.lmp-hist-btn.lmp-primary:hover {{
+  background: shade({primary_bg}, 0.92);
+}}
+button.lmp-hist-btn:disabled {{
+  opacity: 0.5;
+}}
+.lmp-hist-empty {{
+  font-size: 13px;
+  color: {subtitle};
+}}
+.lmp-hist-empty-title {{
+  font-size: 14px;
+  font-weight: 700;
+  color: {text};
+}}
+.lmp-hist-notice {{
+  font-size: 12px;
+  color: {info_fg};
+  background-color: {info_bg};
+  border: 1px solid {info_border};
+  border-radius: 8px;
+  padding: 4px 10px;
+}}
+button.lmp-link {{
+  font-size: 12px;
+  font-weight: 500;
+  min-height: 0;
+  padding: 0 2px;
+  border: none;
+  background: none;
+  box-shadow: none;
+  color: {accent};
+}}
+button.lmp-link:hover {{
+  text-decoration: underline;
+}}
+.lmp-hintbar .lmp-hist-hint {{
+  color: {hint_fg};
+}}
+"#,
+        active_btn_bg = p.active_btn_bg,
+        active_btn_fg = p.active_btn_fg,
+        hist_bg = p.hist_bg,
+        editor_bg = p.editor_bg,
+        control_border = p.control_border,
+        accent = p.accent,
+        muted = p.muted,
+        text = p.text,
+        placeholder = p.placeholder,
+        subtitle = p.subtitle,
+        hist_sel_bg = p.hist_sel_bg,
+        hist_sel_meta = p.hist_sel_meta,
+        pin = p.pin,
+        divider = p.divider,
+        body = f.body_css(),
+        view_size = f.size as f64 * 12.5 / 14.0,
+        heading = p.heading,
+        primary_bg = p.primary_bg,
+        primary_border = p.primary_border,
+        primary_fg = p.primary_fg,
+        info_fg = p.info_fg,
+        info_bg = p.info_bg,
+        info_border = p.info_border,
+        hint_fg = p.hint_fg,
+    )
 }
 
 fn editor_css(p: &Palette, f: &Fonts) -> String {

@@ -1,7 +1,8 @@
 //! 하단 안내 줄 (WIN-7, EXIT-8, EXIT-10, CFG-4, WIN-11, §4.7 안내 줄 상태).
 //!
 //! 상태는 여럿이 동시에 걸릴 수 있다. 보이는 것은 우선순위가 가장 높은 하나:
-//! 오류(빨강) > 경고(노랑) > 정보(파랑) > 기본(회색).
+//! 오류(빨강) > 기록 패널(회색, HIST-5) > 경고(노랑) > 정보(파랑) > 기본(회색).
+//! 기록 패널 상태는 패널이 열려 있는 동안만이고, 저장 실패 오류([다시 시도])는 패널 위에서도 보여야 해서 오류보다 아래다.
 
 use std::cell::RefCell;
 
@@ -24,6 +25,11 @@ pub struct HintBar {
     info_label: gtk::Label,
     info_cmd: gtk::Label,
     pub copy: gtk::Button,
+    panel_box: gtk::Box,
+    panel_label: gtk::Label,
+    panel_close_chip: gtk::Label,
+    /// 기록 패널이 열려 있음 (보관 한도 값).
+    panel: RefCell<Option<usize>>,
     error: RefCell<Option<String>>,
     warnings: RefCell<Vec<String>>,
     info: RefCell<Option<(String, String)>>,
@@ -130,8 +136,37 @@ impl HintBar {
         info_box.set_visible(false);
         root.append(&info_box);
 
+        // 기록 패널 (HIST-5, 시안 History): "기록 · 최근 N개까지" + ↑↓ 고르기 · Enter 넣기 · Ctrl+R 닫기.
+        let panel_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        panel_box.set_hexpand(true);
+        let panel_label = gtk::Label::new(None);
+        panel_label.add_css_class("lmp-hist-hint");
+        panel_box.append(&panel_label);
+        panel_box.append(&spacer());
+        let panel_close_chip = kbd("Ctrl+R");
+        let items: [(gtk::Label, &str); 3] = [
+            (kbd("↑↓"), "고르기"),
+            (kbd("Enter"), "넣기"),
+            (panel_close_chip.clone(), "닫기"),
+        ];
+        for (i, (chip, what)) in items.into_iter().enumerate() {
+            if i > 0 {
+                let sep = gtk::Label::new(Some("·"));
+                sep.add_css_class("lmp-sep");
+                panel_box.append(&sep);
+            }
+            panel_box.append(&chip);
+            panel_box.append(&gtk::Label::new(Some(what)));
+        }
+        panel_box.set_visible(false);
+        root.append(&panel_box);
+
         Self {
             root,
+            panel_box,
+            panel_label,
+            panel_close_chip,
+            panel: RefCell::new(None),
             default_box,
             count,
             chips: vec![(save_chip, discard_chip), (warn_save, warn_discard)],
@@ -162,6 +197,17 @@ impl HintBar {
         }
     }
 
+    /// 기록 패널 상태 (HIST-5). `limit` = 설정의 보관 개수, `close` = 기록 열기/닫기 단축키 표기.
+    /// `None`이면 패널 상태를 끈다.
+    pub fn set_panel(&self, limit: Option<usize>, close: &str) {
+        if let Some(n) = limit {
+            self.panel_label.set_text(&format!("기록 · 최근 {n}개까지"));
+            self.panel_close_chip.set_text(close);
+        }
+        *self.panel.borrow_mut() = limit;
+        self.refresh();
+    }
+
     /// 오류 상태(빨간색). `retry`가 거짓이면 [다시 시도] 버튼을 숨긴다 (읽기 실패).
     pub fn show_error(&self, message: &str, retry: bool) {
         self.error_label.set_text(message);
@@ -187,6 +233,8 @@ impl HintBar {
     pub fn state_name(&self) -> &'static str {
         if self.error.borrow().is_some() {
             "error"
+        } else if self.panel.borrow().is_some() {
+            "panel"
         } else if !self.warnings.borrow().is_empty() {
             "warning"
         } else if self.info.borrow().is_some() {
@@ -202,6 +250,7 @@ impl HintBar {
             self.root.remove_css_class(c);
         }
         self.default_box.set_visible(state == "default");
+        self.panel_box.set_visible(state == "panel");
         self.error_box.set_visible(state == "error");
         self.warn_box.set_visible(state == "warning");
         self.info_box.set_visible(state == "info");

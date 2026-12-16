@@ -12,6 +12,7 @@ mod behavior;
 mod blocks;
 mod checks;
 mod hintbar;
+mod history_panel;
 mod icons;
 mod keys;
 mod launch;
@@ -39,6 +40,7 @@ use crate::theme::{self, ThemeChoice};
 
 use self::behavior::EditState;
 use self::hintbar::HintBar;
+use self::history_panel::{HistoryPanel, Reuse};
 use self::icons::Icon;
 
 /// 조합 중 저장 종료할 때 입력기의 확정을 기다리는 최대 시간 (EXIT-9).
@@ -66,8 +68,10 @@ pub fn run(
     ));
     crate::logging::log(&format!("글꼴: {:?}", theme::fonts()));
 
-    let history =
-        paths::history_dir(&paths::real_env).map(|d| HistoryStore::new(d, cfg.history_limit));
+    // HIST-2: 이미지 폴더 아래를 가리키는 이미지 링크만 메타데이터에 남긴다.
+    let history = paths::history_dir(&paths::real_env).map(|d| {
+        HistoryStore::new(d, cfg.history_limit).with_image_dir(paths::image_dir(&paths::real_env))
+    });
     // 표준 출력 사본은 파이프 모드(INT-10)에서만 쓴다. 아니면 바로 닫는다.
     let stdout = if args.file.is_none() {
         saved_stdout
@@ -145,6 +149,25 @@ struct Editor {
     config: Config,
     /// 창을 연 크기. 닫을 때 바뀌었으면 기억한다 (WIN-9).
     opened_size: (i32, i32),
+    /// 편집 영역 / 기록 패널을 바꿔 끼우는 자리 (HIST-3).
+    stack: gtk::Stack,
+    history_btn: gtk::Button,
+    panel: Rc<HistoryPanel>,
+    panel_open: Cell<bool>,
+    /// `Alt+↑`/`Alt+↓` 바로 불러오기 상태 (HIST-9).
+    nav: RefCell<Option<HistNav>>,
+}
+
+/// `Alt+↑`/`Alt+↓` 바로 불러오기 (HIST-9, 셸 기록처럼).
+struct HistNav {
+    /// 기록 id, 최신 먼저 (고정 여부와 상관없이 시간순).
+    ids: Vec<String>,
+    /// 지금 보이는 기록 번호. `None` = 처음 문서.
+    pos: Option<usize>,
+    /// 불러오기 전 문서 (`Alt+↓`로 끝까지 오면 되돌린다).
+    original: String,
+    /// 마지막으로 넣은 문자열. 사용자가 그 뒤에 고쳤으면 새로 시작한다.
+    last_set: String,
 }
 
 thread_local! {
@@ -198,7 +221,7 @@ impl Editor {
         let sc = &cfg.shortcuts;
         let (topbar, buttons) = build_topbar(
             &session.borrow().display_name(),
-            &format!("기록 열기 ({})", sc.open_history),
+            &history_tip(false, &sc.open_history.to_string()),
         );
         window.set_titlebar(Some(&topbar));
 
@@ -228,8 +251,16 @@ impl Editor {
 
         let hint = HintBar::new();
         hint.set_shortcuts(&sc.save_close.to_string(), &sc.discard_close.to_string());
+        // HIST-3: 기록 패널은 편집 영역 자리에 뜬다. 위젯은 미리 만들어 두고 기록은 열 때 읽는다 (HIST-8).
+        let panel = HistoryPanel::new(appearance.palette());
+        let stack = gtk::Stack::new();
+        stack.set_transition_type(gtk::StackTransitionType::None);
+        stack.set_vexpand(true);
+        stack.add_named(&scroll, Some("edit"));
+        stack.add_named(&panel.root, Some("history"));
+        stack.set_visible_child_name("edit");
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        root.append(&scroll);
+        root.append(&stack);
         root.append(&hint.root);
         window.set_child(Some(&root));
 
@@ -265,6 +296,11 @@ impl Editor {
             key_at: Cell::new(None),
             config: cfg,
             opened_size: size,
+            stack,
+            history_btn: buttons.history.clone(),
+            panel,
+            panel_open: Cell::new(false),
+            nav: RefCell::new(None),
         });
         {
             let w = Rc::downgrade(&ed);
@@ -273,6 +309,7 @@ impl Editor {
                     if let Some(p) = &ed.preview {
                         p.set_palette(ed.appearance.palette());
                     }
+                    ed.panel.set_palette(ed.appearance.palette());
                     ed.window.queue_draw();
                     for b in queue_children(&ed.window) {
                         b.queue_draw();
@@ -314,7 +351,31 @@ impl Editor {
                 crate::logging::log(&format!("설정 창을 띄우지 못함: {e}"));
             }
         });
-        // 이미지·기록 버튼은 다음 단계에서 동작을 붙인다 (IMG-4, HIST-3).
+        // HIST-3: 기록 버튼 = 패널 열기/닫기. 이미지 버튼은 다음 단계 (IMG-4).
+        {
+            let w = Rc::downgrade(&ed);
+            buttons.history.connect_clicked(move |_| {
+                if let Some(ed) = w.upgrade() {
+                    ed.toggle_history();
+                }
+            });
+        }
+        {
+            let w = Rc::downgrade(&ed);
+            ed.panel.on_reuse(move |how, text| {
+                if let Some(ed) = w.upgrade() {
+                    ed.reuse(how, &text);
+                }
+            });
+        }
+        // 기록이 꺼져 있을 때 [설정 열기] (설정 버튼과 같은 경로, SET-2).
+        for link in &ed.panel.settings_links {
+            link.connect_clicked(move |b| {
+                if let Err(e) = launch::spawn_settings(&b.display()) {
+                    crate::logging::log(&format!("설정 창을 띄우지 못함: {e}"));
+                }
+            });
+        }
 
         // [명령 복사] (WIN-11).
         buttons_copy(&ed);
@@ -396,14 +457,209 @@ impl Editor {
                     glib::Propagation::Stop
                 }
                 Some(Action::OpenHistory) => {
-                    // 기록 패널(HIST-3)은 다음 단계. 단축키 자리만 잡아 둔다.
-                    crate::logging::log(&format!("{pressed}: 기록 열기 (아직 패널 없음)"));
+                    ed.toggle_history();
                     glib::Propagation::Stop
                 }
-                None => glib::Propagation::Proceed,
+                None => ed.panel_or_nav_key(keyval, mods),
             }
         });
         self.window.add_controller(key);
+    }
+
+    /// 단축키가 아닌 키 중 기록 패널(HIST-5)·바로 불러오기(HIST-9)가 받는 것.
+    /// 캡처 단계라서 검색 창이 포커스를 가져도 여기서 먼저 받는다.
+    fn panel_or_nav_key(
+        self: &Rc<Self>,
+        keyval: gdk::Key,
+        mods: gdk::ModifierType,
+    ) -> glib::Propagation {
+        let m = mods
+            & (gdk::ModifierType::CONTROL_MASK
+                | gdk::ModifierType::ALT_MASK
+                | gdk::ModifierType::SHIFT_MASK
+                | gdk::ModifierType::SUPER_MASK
+                | gdk::ModifierType::META_MASK);
+        let up = matches!(keyval, gdk::Key::Up | gdk::Key::KP_Up);
+        let down = matches!(keyval, gdk::Key::Down | gdk::Key::KP_Down);
+        if self.panel_open.get() {
+            if m.is_empty() && (up || down) {
+                self.panel.move_selection(if up { -1 } else { 1 });
+                return glib::Propagation::Stop;
+            }
+            if m.is_empty()
+                && matches!(
+                    keyval,
+                    gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
+                )
+            {
+                self.panel.reuse(Reuse::AtCursor);
+                return glib::Propagation::Stop;
+            }
+            return glib::Propagation::Proceed;
+        }
+        if m == gdk::ModifierType::ALT_MASK && (up || down) && !self.state.composing() {
+            self.nav_history(up);
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    }
+
+    /// 기록 패널 열기/닫기 (HIST-3, HIST-5: 단축키나 기록 버튼을 다시 누르면 닫힘).
+    fn toggle_history(self: &Rc<Self>) {
+        if self.panel_open.get() {
+            self.close_history();
+        } else {
+            self.open_history();
+        }
+    }
+
+    fn open_history(self: &Rc<Self>) {
+        if self.finished.get() || self.busy.get() {
+            return;
+        }
+        // 편집 영역에서 조합 중이었으면 먼저 확정한다 (패널에 가려진 채 조합이 남지 않게).
+        if self.state.composing() {
+            let pending = self.state.preedit.borrow().clone();
+            let before = self.text();
+            self.view.reset_im_context();
+            self.insert_if_not_committed(&before, &pending);
+        }
+        let (store, enabled) = {
+            let s = self.session.borrow();
+            (s.history().cloned(), s.history_enabled())
+        };
+        self.panel_open.set(true);
+        self.panel.open(store, enabled, self.view.is_editable());
+        self.stack.set_visible_child_name("history");
+        let sc = self.config.shortcuts.open_history.to_string();
+        self.history_btn.add_css_class("lmp-active");
+        let tip = history_tip(true, &sc);
+        self.history_btn.set_tooltip_text(Some(&tip));
+        self.history_btn
+            .update_property(&[gtk::accessible::Property::Label(&tip)]);
+        self.hint.set_panel(Some(self.config.history_limit), &sc);
+        self.panel.search.grab_focus();
+    }
+
+    fn close_history(self: &Rc<Self>) {
+        if !self.panel_open.replace(false) {
+            return;
+        }
+        self.panel.close();
+        self.stack.set_visible_child_name("edit");
+        let sc = self.config.shortcuts.open_history.to_string();
+        self.history_btn.remove_css_class("lmp-active");
+        let tip = history_tip(false, &sc);
+        self.history_btn.set_tooltip_text(Some(&tip));
+        self.history_btn
+            .update_property(&[gtk::accessible::Property::Label(&tip)]);
+        self.hint.set_panel(None, &sc);
+        self.view.grab_focus();
+        crate::logging::log("기록 패널 닫기");
+    }
+
+    /// HIST-4: 기록 내용을 커서 위치에 넣거나 문서 전체를 바꾼다. 실행 취소 한 번으로 되돌아가게
+    /// 사용자 동작 하나로 묶는다. 넣고 나면 패널을 닫고 편집으로 돌아간다.
+    fn reuse(self: &Rc<Self>, how: Reuse, text: &str) {
+        self.close_history();
+        if !self.view.is_editable() {
+            return;
+        }
+        self.replace_text(how, text);
+        crate::logging::log(&format!("기록 넣기 {how:?}: {}바이트", text.len()));
+    }
+
+    fn replace_text(&self, how: Reuse, text: &str) {
+        let b = self.view.buffer();
+        self.state.suppress.set(true);
+        b.begin_user_action();
+        match how {
+            Reuse::AtCursor => {
+                b.delete_selection(true, true);
+                b.insert_at_cursor(text);
+            }
+            Reuse::ReplaceAll => {
+                let (mut s, mut e) = b.bounds();
+                b.delete(&mut s, &mut e);
+                b.insert_at_cursor(text);
+            }
+        }
+        b.end_user_action();
+        self.state.suppress.set(false);
+        self.view.scroll_mark_onscreen(&b.get_insert());
+    }
+
+    /// HIST-9: `Alt+↑` = 하나 이전 기록, `Alt+↓` = 하나 다음(끝까지 오면 처음 문서). 문서 전체를 바꾸고,
+    /// 바꿀 때마다 실행 취소 한 단계다. 그 사이 사용자가 고쳤으면 고친 문서에서 새로 시작한다.
+    fn nav_history(&self, older: bool) {
+        if !self.view.is_editable() {
+            return;
+        }
+        let current = self.text();
+        let mut nav = self.nav.borrow_mut();
+        if nav.as_ref().is_none_or(|n| n.last_set != current) {
+            if !older {
+                return;
+            }
+            let Some(store) = self.session.borrow().history().cloned() else {
+                return;
+            };
+            let mut ids: Vec<String> = store
+                .list()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|m| m.id)
+                .collect();
+            ids.sort_by(|a, b| b.cmp(a));
+            *nav = Some(HistNav {
+                ids,
+                pos: None,
+                original: current.clone(),
+                last_set: current.clone(),
+            });
+        }
+        let Some(n) = nav.as_mut() else { return };
+        let store = self.session.borrow().history().cloned();
+        let read = |i: usize| -> Option<String> {
+            let (_, bytes) = store.as_ref()?.read(n.ids.get(i)?).ok()?;
+            Some(crate::history_index::insert_text_from_bytes(&bytes))
+        };
+        // 지금 문서와 같은 기록은 건너뛴다 (방금 닫은 내용 등).
+        let mut pos = n.pos;
+        let next = loop {
+            pos = if older {
+                Some(pos.map_or(0, |p| p + 1))
+            } else {
+                match pos {
+                    None => break None,
+                    Some(0) => break Some((None, n.original.clone())),
+                    Some(p) => Some(p - 1),
+                }
+            };
+            let Some(p) = pos else { break None };
+            if p >= n.ids.len() {
+                break None;
+            }
+            match read(p) {
+                Some(t) if t != current => break Some((Some(p), t)),
+                _ => continue,
+            }
+        };
+        let Some((p, text)) = next else {
+            crate::logging::log(&format!("기록 바로 불러오기: 더 없음 (older={older})"));
+            return;
+        };
+        n.pos = p;
+        n.last_set = text.clone();
+        drop(nav);
+        self.replace_text(Reuse::ReplaceAll, &text);
+        let b = self.view.buffer();
+        b.place_cursor(&b.end_iter());
+        // 버퍼 문자열이 같은지는 다음 단계에서 비교하므로 실제 버퍼 값을 기억한다.
+        if let Some(n) = self.nav.borrow_mut().as_mut() {
+            n.last_set = self.text();
+        }
+        crate::logging::log(&format!("기록 바로 불러오기: {p:?}"));
     }
 
     /// 첫 프레임을 그린 뒤 확인할 것들 (첫 프레임을 늦추지 않게, NFR-2):
@@ -631,6 +887,16 @@ impl Editor {
 struct TopbarButtons {
     close: gtk::Button,
     settings: gtk::Button,
+    history: gtk::Button,
+}
+
+/// 기록 버튼 툴팁 (WIN-7): 열려 있으면 "기록 닫기".
+fn history_tip(open: bool, shortcut: &str) -> String {
+    if open {
+        format!("기록 닫기 ({shortcut})")
+    } else {
+        format!("기록 열기 ({shortcut})")
+    }
 }
 
 /// [명령 복사]: 클립보드에 명령을 넣고 잠깐 "복사했어요"로 바꾼다 (WIN-11).
@@ -686,7 +952,8 @@ fn build_topbar(file_name: &str, history_tip: &str) -> (gtk::WindowHandle, Topba
         Icon::Image,
         "이미지 넣기 (붙여넣기·끌어다 놓기도 됩니다)",
     ));
-    bar.append(&bar_button(Icon::History, history_tip));
+    let history = bar_button(Icon::History, history_tip);
+    bar.append(&history);
     let settings = bar_button(Icon::Settings, "설정 열기");
     bar.append(&settings);
     let close = bar_button(Icon::Close, "저장하고 닫기");
@@ -695,7 +962,14 @@ fn build_topbar(file_name: &str, history_tip: &str) -> (gtk::WindowHandle, Topba
 
     let handle = gtk::WindowHandle::new();
     handle.set_child(Some(&bar));
-    (handle, TopbarButtons { close, settings })
+    (
+        handle,
+        TopbarButtons {
+            close,
+            settings,
+            history,
+        },
+    )
 }
 
 /// 테마가 바뀌면 아이콘을 다시 그리게 모든 하위 위젯을 모은다.

@@ -42,6 +42,14 @@ pub enum Icon {
     Minus,
     /// +, 10px (설정 창 늘리기 버튼).
     Plus,
+    /// 돋보기, 13px (기록 검색 창).
+    Search,
+    /// 빈 별, 13px (기록 미리 보기 [☆ 고정] 버튼).
+    Star,
+    /// 채운 별, 11px (고정한 기록, 색은 CSS `color`).
+    StarFilled,
+    /// 채운 별, 13px ([☆ 고정] 버튼이 눌린 상태).
+    StarFilledBig,
 }
 
 impl Icon {
@@ -49,6 +57,8 @@ impl Icon {
         match self {
             Icon::App => 16,
             Icon::Close | Icon::Minus | Icon::Plus => 10,
+            Icon::Search | Icon::Star | Icon::StarFilledBig => 13,
+            Icon::StarFilled => 11,
             _ => 14,
         }
     }
@@ -88,6 +98,10 @@ fn draw(icon: Icon, fg: &gdk::RGBA, cr: &cairo::Context) {
         Icon::Ok => draw_ok(cr),
         Icon::Minus => draw_pm(cr, false),
         Icon::Plus => draw_pm(cr, true),
+        Icon::Search => draw_search(cr),
+        Icon::Star => draw_star(cr, 13.0, false),
+        Icon::StarFilled => draw_star(cr, 11.0, true),
+        Icon::StarFilledBig => draw_star(cr, 13.0, true),
     };
 }
 
@@ -249,4 +263,63 @@ fn draw_pm(cr: &cairo::Context, plus: bool) -> Result<(), cairo::Error> {
         cr.line_to(5.0, 8.0);
     }
     cr.stroke()
+}
+
+fn draw_search(cr: &cairo::Context) -> Result<(), cairo::Error> {
+    // 원 (5.5, 5.5) r4, M8.6 8.6l3 3 (시안 History 검색 창)
+    cr.set_line_width(1.4);
+    cr.new_sub_path();
+    cr.arc(5.5, 5.5, 4.0, 0.0, 2.0 * PI);
+    cr.stroke()?;
+    cr.move_to(8.6, 8.6);
+    cr.line_to(11.6, 11.6);
+    cr.stroke()
+}
+
+/// 별 (시안 History, viewBox 12). `size` px로 늘려 그린다. 채운 별과 빈 별은 시안 경로가 조금 다르다.
+fn draw_star(cr: &cairo::Context, size: f64, filled: bool) -> Result<(), cairo::Error> {
+    const OUTLINE: [(f64, f64); 10] = [
+        (6.0, 1.2),
+        (7.45, 4.15),
+        (10.7, 4.62),
+        (8.35, 6.92),
+        (8.9, 10.16),
+        (6.0, 8.63),
+        (3.1, 10.16),
+        (3.65, 6.92),
+        (1.3, 4.62),
+        (4.55, 4.15),
+    ];
+    const FILLED: [(f64, f64); 10] = [
+        (6.0, 0.9),
+        (7.55, 4.1),
+        (11.05, 4.6),
+        (8.5, 7.05),
+        (9.12, 10.55),
+        (6.0, 8.9),
+        (2.88, 10.55),
+        (3.5, 7.05),
+        (0.95, 4.6),
+        (4.45, 4.1),
+    ];
+    cr.save()?;
+    cr.scale(size / 12.0, size / 12.0);
+    let pts = if filled { &FILLED } else { &OUTLINE };
+    cr.new_path();
+    for (i, (x, y)) in pts.iter().enumerate() {
+        if i == 0 {
+            cr.move_to(*x, *y);
+        } else {
+            cr.line_to(*x, *y);
+        }
+    }
+    cr.close_path();
+    let r = if filled {
+        cr.fill()
+    } else {
+        cr.set_line_width(1.1);
+        cr.stroke()
+    };
+    cr.restore()?;
+    r
 }
