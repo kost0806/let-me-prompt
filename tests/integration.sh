@@ -965,6 +965,243 @@ t_settings_button_pipe() {   # SET-2: 파이프 모드에서 설정 창이 떠 �
   kill "$sp" 2>/dev/null; true
 }
 
+# --- 3단계: 표 격자·라이브 프리뷰 결함·설정 창 하나만 ------------------------------
+
+# 창 기준 좌표: 보이는 영역 위 기준 y(LMP_LOG_LINE_Y 로그 값) → 창 y는 +51, 버퍼 x → 창 x는 +5
+# (Xvfb, 창 관리자 없음, 600×320, 상단 바 34px. 레이아웃을 바꾸면 다시 잴 것.)
+WIN_Y0=51
+WIN_X0=5
+# 마지막 "줄 위치" 로그에서 줄 $1의 y (보이는 영역 위 기준).
+line_y() { grep -a '줄 위치 ' "$T/log" | tail -1 | grep -o " $1=[-0-9?]*" | cut -d= -f2; }
+# 마지막 "표 격자" 로그의 열 너비 목록 (공백으로).
+grid_cols() { grep -a '표 격자' "$T/log" | tail -1 | sed 's/.*열 너비 \[\([^]]*\)\].*/\1/' | tr -d ',' ; }
+
+TABLE_DOC='| 환경 | 결과 |\n|:---|---:|\n| Chrome 131 | 재현됨 |\n| Firefox 133 | **정상** |\n\n끝'
+
+t_table_grid_toggle() {   # TBL-1·2, MD-R2: 커서 밖 표는 격자(줄 숨김·접기·자리), 커서가 들어가면 표 전체 원문
+  new_case table_toggle
+  printf -- "$TABLE_DOC" >"$T/p.md"
+  export LMP_LOG_TAGS=1
+  start "$T/p.md" || return 1
+  local t; t=$(tags_at 0:0)
+  [[ "$t" == *lmp-Hidden* && "$t" == *lmp-Collapse* && "$t" == *lmp-blockh-* ]] || { echo "  커서 밖 표가 격자 상태가 아님: $t"; return 1; }
+  t=$(tags_at 3:0)
+  [[ "$t" == *lmp-Hidden* && "$t" == *lmp-Collapse* && "$t" != *lmp-blockh-* ]] || { echo "  표 아래 줄이 접히지 않음: $t"; return 1; }
+  grep -aq '표 격자: 줄 0' "$T/log" || { echo "  격자를 재지 않음"; return 1; }
+  key Up Up          # 빈 줄 → 표 마지막 행
+  t=$(tags_at 0:0)
+  [[ "$t" == *lmp-Table* && "$t" == *lmp-Syntax* && "$t" != *lmp-Hidden* && "$t" != *lmp-blockh-* ]] || { echo "  표 안인데 첫 행이 원문이 아님: $t"; return 1; }
+  t=$(tags_at 1:0)
+  [[ "$t" == *lmp-Table* && "$t" == *lmp-Syntax* ]] || { echo "  구분 줄이 원문이 아님: $t"; return 1; }
+  # TBL-3: 원문 상태에서 칸 너비를 맞추는 여백 태그 (텍스트는 그대로).
+  grep -a '태그 ' "$T/log" | tail -1 | grep -q 'lmp-pad-' || { echo "  칸 맞춤 여백 없음"; return 1; }
+  shot table_raw
+  key ctrl+End
+  t=$(tags_at 0:0)
+  [[ "$t" == *lmp-blockh-* ]] || { echo "  표를 나왔는데 격자로 돌아가지 않음: $t"; return 1; }
+  shot table_grid
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" "$TABLE_DOC" && expect_quiet
+}
+
+t_table_click_cell() {   # MD-R6: 격자 셀을 누르면 그 글자의 원문 위치로 커서, 표는 원문, 누른 행은 화면에서 그대로
+  new_case table_click
+  printf -- "$TABLE_DOC" >"$T/p.md"
+  export LMP_LOG_LINE_Y=2,3
+  start "$T/p.md" || return 1
+  local y3 y2 cols w0
+  y3=$(line_y 3); y2=$(line_y 2); cols=($(grid_cols)); w0=${cols[0]%.*}
+  [[ -n "$y3" && -n "$w0" ]] || { echo "  격자 위치 로그 없음"; return 1; }
+  # 셋째 행 첫 칸 글자 왼쪽 ('F' 앞): x = 여백 20 + 테두리 1 + 셀 여백 12 + 2
+  click_at $(( WIN_X0 + 35 )) $(( WIN_Y0 + y3 + 13 ))
+  grep -aq '블록 클릭 → 3:2$' "$T/log" || { echo "  클릭 위치: $(grep -a '블록 클릭' "$T/log" | tail -1)"; return 1; }
+  sleep 0.2
+  local after; after=$(line_y 3)
+  (( after - y3 <= 2 && y3 - after <= 2 )) || { echo "  누른 행이 화면에서 움직임: $y3 → $after"; return 1; }
+  typ 'Z'
+  key ctrl+End
+  sleep 0.2
+  # 둘째 행 둘째 칸 (오른쪽 정렬 '재현됨'의 오른쪽 끝 → '됨' 뒤).
+  local x1=$(( WIN_X0 + 20 + 1 + 12 + w0 + 12 + 1 + 12 ))
+  cols=($(grid_cols)); local w1=${cols[1]%.*}
+  y2=$(line_y 2)
+  click_at $(( x1 + w1 - 1 )) $(( WIN_Y0 + y2 + 13 ))
+  typ 'Y'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '| 환경 | 결과 |\n|:---|---:|\n| Chrome 131 | 재현됨Y |\n| ZFirefox 133 | **정상** |\n\n끝'
+}
+
+t_table_bytes_unchanged() {   # INT-5: 표가 있는 문서(CRLF, BOM)를 격자↔원문으로 오가고 눌러도 저장 바이트·수정 시각 그대로, 실행 취소도 안 건드림
+  new_case table_bytes
+  local doc='\xef\xbb\xbf앞 문단\r\n\r\n| 가 | 나 | 다 |\r\n|:-:|---|--:|\r\n| `a|b` | \\| | &amp; |\r\n| 아주 긴 셀 내용이 들어가서 창보다 넓어지는 표의 칸 아주 긴 셀 내용이 들어가서 창보다 넓어지는 표의 칸 | x | y |\r\n\r\n> | 인용 | 안 |\r\n> |---|---|\r\n> | 1 | 2 |\r\n\r\n끝'
+  printf -- "$doc" >"$T/p.md"
+  touch -d '2020-01-01 00:00:00' "$T/p.md"
+  local before; before=$(stat -c %Y "$T/p.md")
+  start "$T/p.md" || return 1
+  key ctrl+Home Down Down Down Down Down Down Down Down Down Down Down Down
+  key Up Up Up Up Up Up shift+Down shift+Down ctrl+End
+  click_at 100 110; click_at 200 160; click_at 300 200
+  key ctrl+z ctrl+z ctrl+End
+  grep -aq '너비 제한 Some' "$T/log" || { echo "  넓은 표를 창 너비로 재지 않음"; return 1; }
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" "$doc" && expect_quiet || return 1
+  [[ "$(stat -c %Y "$T/p.md")" = "$before" ]] || { echo "  수정 시각이 바뀜 (다시 썼음)"; return 1; }
+}
+
+t_table_wide_wraps() {   # EDIT-5: 창보다 넓은 표는 열을 줄이고 셀 글자를 줄바꿈 (가로 스크롤 없음)
+  new_case table_wide
+  local long; long=$(printf '긴 설명 %.0s' $(seq 40))
+  printf '| 이름 | 설명 |\n|---|---|\n| 가 | %s |\n' "$long" >"$T/p.md"
+  start "$T/p.md" || return 1
+  local cols; cols=($(grid_cols))
+  local sum=$(( ${cols[0]%.*} + ${cols[1]%.*} + 2 * 2 * 12 + 3 ))
+  local lim; lim=$(grep -a '표 격자' "$T/log" | tail -1 | sed 's/.*너비 제한 Some(\([0-9]*\)).*/\1/')
+  [[ "$lim" =~ ^[0-9]+$ ]] || { echo "  너비 제한 없이 그림: $(grep -a '표 격자' "$T/log" | tail -1)"; return 1; }
+  (( sum <= lim )) || { echo "  표 너비 $sum > $lim"; return 1; }
+  local h; h=$(grep -a '표 격자' "$T/log" | tail -1 | sed 's/.* 높이 \([0-9]*\) .*/\1/')
+  (( h > 100 )) || { echo "  줄바꿈된 행 높이가 작음: $h"; return 1; }
+  shot table_wide
+  key ctrl+Return; wait_exit; expect_rc 0
+}
+
+t_strike_bold() {   # 결함 B1: 굵은 한글과 취소선이 겹쳐도 취소선이 그려진다 (화면 픽셀로 확인)
+  new_case strike_bold
+  printf '**가나 ~~다라마~~ 바사**\n\n끝' >"$T/a.md"
+  printf '**가나 다라마 바사**\n\n끝' >"$T/b.md"
+  local runs=() f
+  for f in a b; do
+    start "$T/$f.md" || return 1
+    sleep 0.2
+    import -window "$WID" "$T/$f.png" 2>/dev/null
+    [[ -n "${SHOT_DIR:-}" ]] && cp "$T/$f.png" "$SHOT_DIR/strike_bold_$f.png"
+    key ctrl+Return; wait_exit
+    # 첫 줄 가운데 띠에서 가장 긴 가로 어두운 선 길이 (글자 획보다 긴 선 = 취소선).
+    runs+=("$(python3 - "$T/$f.png" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("L")
+best = 0
+for y in range(66, 84):
+    run = 0
+    for x in range(20, 300):
+        if im.getpixel((x, y)) < 110:
+            run += 1; best = max(best, run)
+        else:
+            run = 0
+print(best)
+PY
+)")
+  done
+  (( runs[0] >= 30 && runs[0] >= runs[1] + 15 )) || { echo "  취소선이 안 보임 (가장 긴 선: 취소선 ${runs[0]}px, 없을 때 ${runs[1]}px)"; return 1; }
+}
+
+t_top_click_no_shift() {   # 결함 B2: 문서 맨 위에서 위쪽 원문 줄이 접혀도 누른 줄이 화면에서 밀리지 않는다
+  new_case top_click
+  printf '[아주 긴 링크 글자](http://example.com/very/long/path/that/wraps/when/the/line/is/shown/as/raw/text/abc)\n둘째 줄\n셋째 줄\n넷째 줄\n' >"$T/p.md"
+  export LMP_LOG_LINE_Y=0,3
+  start "$T/p.md" || return 1
+  click_at 60 $(( WIN_Y0 + $(line_y 0) + 10 ))    # 첫 줄 → 원문 (두 줄로 늘어남)
+  sleep 0.2
+  local y3; y3=$(line_y 3)
+  click_at 40 $(( WIN_Y0 + y3 + 10 ))             # 넷째 줄 → 첫 줄이 한 줄로 접힘
+  sleep 0.3
+  local after; after=$(line_y 3)
+  (( after - y3 <= 1 && y3 - after <= 1 )) || { echo "  누른 줄이 밀림: $y3 → $after"; grep -a '커서 줄 위치' "$T/log" | tail -2; return 1; }
+  grep -aq '위 여백 +[1-9]' "$T/log" || { echo "  위 여백으로 보정하지 않음"; return 1; }
+  typ 'Q'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '[아주 긴 링크 글자](http://example.com/very/long/path/that/wraps/when/the/line/is/shown/as/raw/text/abc)\n둘째 줄\n셋째 줄\n넷Q째 줄\n' 2>/dev/null \
+    || expect_bytes "$T/p.md" '[아주 긴 링크 글자](http://example.com/very/long/path/that/wraps/when/the/line/is/shown/as/raw/text/abc)\n둘째 줄\n셋째 줄\nQ넷째 줄\n'
+}
+
+t_fence_deferred() {   # 결함 B3, NFR-3: 구조가 크게 바뀌는 입력은 보이는 곳만 먼저, 나머지는 유휴 시간에 — 결과는 같아야 한다
+  new_case fence_deferred
+  # 50줄마다 펜스: 맨 위에 펜스를 열면 아래쪽 펜스의 열고 닫힘이 모두 뒤집힌다 (원문 줄은 맨 위 몇 줄뿐).
+  fence_doc() { local i; for i in $(seq 400); do if (( i % 50 == 5 )); then echo '```'; else printf '줄 %d **굵게**\n' "$i"; fi; done; }
+  fence_doc >"$T/p.md"
+  export LMP_LOG_TAGS=1
+  start "$T/p.md" || return 1
+  key ctrl+Home
+  typ '```'
+  sleep 0.5
+  grep -aq '프리뷰 나머지' "$T/log" || { echo "  나머지를 유휴 시간에 칠하지 않음"; return 1; }
+  local t; t=$(tags_at 399:0)
+  [[ "$t" == *lmp-CodeBlock* ]] || { echo "  문서 끝 줄이 코드 블록으로 바뀌지 않음: $t"; return 1; }
+  key BackSpace BackSpace BackSpace
+  sleep 0.5
+  t=$(tags_at 399:0)
+  [[ "$t" != *lmp-CodeBlock* ]] || { echo "  펜스를 지웠는데 문서 끝이 코드 블록으로 남음: $t"; return 1; }
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && cmp -s "$T/p.md" <(fence_doc) || { echo "  내용 다름"; return 1; }
+}
+
+t_raw_task_marker() {   # 결함 B4: 원문 줄의 `- [ ]`는 고정폭으로 보인다 (바이트 그대로)
+  new_case raw_task
+  printf -- '- [ ] 할 일\n끝' >"$T/p.md"
+  export LMP_LOG_TAGS=1
+  start "$T/p.md" || return 1
+  key ctrl+Home
+  # 태그 로그는 태그가 바뀌는 자리만 적는다: "- [ ]"까지 한 덩어리로 고정폭, 본문부터는 아님.
+  local t; t=$(tags_at 0:0); local t2; t2=$(tags_at 0:5)
+  [[ "$t" == *lmp-RawMarker* && -n "$t2" && "$t2" != *lmp-RawMarker* ]] || { echo "  원문 표지가 고정폭이 아님: $(grep -a "태그 " "$T/log" | tail -1 | grep -o "\[0:[0-9]* [^]]*\]")"; return 1; }
+  shot raw_task
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '- [ ] 할 일\n끝'
+}
+
+t_settings_single() {   # 설정 창은 하나만: 두 번째 실행은 떠 있는 창에 알리고 바로 끝난다. WM_CLASS는 lmp.
+  new_case settings_single
+  start_settings || return 1
+  local wmc; wmc=$(xprop -id "$SWID" WM_CLASS 2>/dev/null)
+  [[ "$wmc" == *'"lmp", "lmp"'* ]] || { echo "  WM_CLASS: $wmc"; return 1; }
+  [[ -S "$T/lmp/settings.sock" ]] || { echo "  소켓 없음"; return 1; }
+  local t0 rc; t0=$(date +%s%N)
+  LMP_LOG="$T/slog2" HOME="$T/home" XDG_DATA_HOME="$T/data" XDG_RUNTIME_DIR="$T" timeout 5 "$BIN" --settings >"$T/s2out" 2>&1
+  rc=$?
+  local ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+  [[ $rc = 0 ]] || { echo "  두 번째 실행 종료 코드 $rc"; return 1; }
+  (( ms < 1500 )) || { echo "  두 번째 실행이 늦게 끝남 (${ms}ms)"; return 1; }
+  grep -aq '이미 떠 있음' "$T/slog2" || { echo "  알리지 않음"; return 1; }
+  grep -aq '앞으로 올리기 요청' "$T/slog" || { echo "  떠 있는 창이 요청을 받지 않음"; return 1; }
+  [[ "$(xdotool search --onlyvisible --name 'Let Me Prompt' 2>/dev/null | wc -l)" = 1 ]] || { echo "  창이 여러 개"; return 1; }
+  [[ ! -s "$T/s2out" ]] || { echo "  출력이 있음"; return 1; }
+  # 죽은 프로세스가 남긴 소켓: kill -9 뒤에도 새로 뜬다.
+  kill -9 "$SPID"; wait "$SPID" 2>/dev/null
+  [[ -S "$T/lmp/settings.sock" ]] || { echo "  (확인용) kill -9 뒤 소켓 파일이 없음"; return 1; }
+  start_settings || { echo "  남은 소켓 때문에 새로 뜨지 않음"; return 1; }
+  grep -aq '남은 설정 창 소켓을 지움' "$T/slog" || { echo "  남은 소켓을 처리하지 않음"; return 1; }
+  kill "$SPID"; wait "$SPID" 2>/dev/null
+  [[ ! -e "$T/lmp/settings.sock" ]] || { echo "  정상 종료 뒤 소켓이 남음"; return 1; }
+  true
+}
+
+t_settings_button_once() {   # 설정 버튼을 여러 번 눌러도 설정 창은 하나. 편집 창은 여러 개 뜬다 (WIN-8 app_id 유지).
+  new_case settings_once
+  printf 'a' >"$T/p.md"
+  start "$T/p.md" || return 1
+  local e1=$PID w1=$WID
+  local i; for i in 1 2 3; do xdotool mousemove --window "$w1" 535 26 click 1; sleep 0.4; done
+  local sp=""; for i in $(seq 60); do sp=$(pgrep -f "^$BIN --settings" | head -1); [[ -n "$sp" ]] && break; sleep 0.05; done
+  [[ -n "$sp" ]] || { echo "  설정 프로세스가 없음"; return 1; }
+  sleep 1
+  [[ "$(pgrep -fc "^$BIN --settings")" = 1 ]] || { echo "  설정 프로세스 $(pgrep -fc "^$BIN --settings")개"; return 1; }
+  # 편집 창 하나 더 (동시에 둘).
+  printf 'b' >"$T/q.md"
+  start "$T/q.md" || return 1
+  kill -0 "$e1" || { echo "  첫 편집 창이 끝남"; return 1; }
+  local wmc; wmc=$(xprop -id "$WID" WM_CLASS 2>/dev/null)
+  [[ "$wmc" == *'"lmp", "lmp"'* ]] || { echo "  WM_CLASS: $wmc"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  PID=$e1; xdotool windowfocus --sync "$w1"; sleep 0.2; key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  kill "$sp" 2>/dev/null; true
+}
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
@@ -973,7 +1210,9 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   preview_checkbox_toggle preview_checkbox_undo preview_typing_markdown preview_undo preview_preedit
   x11_center config_applied config_invalid config_syntax_error remember_size win2_fit_workarea
   hint_no_korean_font hint_center_info hint_center_on settings_window settings_clear_all
-  settings_button_detached settings_button_pipe)
+  settings_button_detached settings_button_pipe
+  table_grid_toggle table_click_cell table_bytes_unchanged table_wide_wraps strike_bold top_click_no_shift
+  fence_deferred raw_task_marker settings_single settings_button_once)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")
