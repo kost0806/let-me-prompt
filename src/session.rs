@@ -7,7 +7,8 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::document::{self, Document, LoadError};
+use crate::document::{self, Document, FileState, LoadError, SaveError};
+use crate::draft::DraftWriter;
 use crate::exit_code;
 use crate::history::{ClosedBy, HistoryStore, NewEntry, RecordOutcome, Trigger};
 
@@ -16,7 +17,53 @@ use crate::history::{ClosedBy, HistoryStore, NewEntry, RecordOutcome, Trigger};
 pub enum Target {
     File(Document),
     /// 인자 없이 실행: 저장 종료 시 내용을 표준 출력으로 (INT-10).
-    Stdout(Option<File>),
+    Stdout(StdoutSink),
+}
+
+/// 파이프 모드의 표준 출력 (INT-10). 쓰다가 실패하면 이미 내보낸 바이트를 기억해 두고,
+/// [다시 시도]는 같은 내용이면 나머지부터 이어 쓴다 (내보낸 바이트는 되돌릴 수 없으므로).
+pub struct StdoutSink {
+    file: Option<Box<dyn Write>>,
+    /// 지금까지 실제로 내보낸 바이트.
+    sent: Vec<u8>,
+}
+
+impl std::fmt::Debug for StdoutSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StdoutSink")
+            .field("open", &self.file.is_some())
+            .field("sent", &self.sent.len())
+            .finish()
+    }
+}
+
+impl StdoutSink {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let Some(f) = self.file.as_mut() else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "표준 출력을 열지 못함",
+            ));
+        };
+        let Some(rest) = bytes.strip_prefix(self.sent.as_slice()) else {
+            return Err(io::Error::other(
+                "앞선 시도에서 내용 일부를 이미 내보내서, 바뀐 내용을 이어 쓸 수 없음",
+            ));
+        };
+        let mut rest = rest;
+        while !rest.is_empty() {
+            match f.write(rest) {
+                Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
+                Ok(n) => {
+                    self.sent.extend_from_slice(&rest[..n]);
+                    rest = &rest[n..];
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        f.flush()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +94,12 @@ pub struct Session {
     /// 저장에 실패해 남긴 기록 (id, 그때 바이트). [다시 시도]로 같은 내용을 저장하면 그 항목을
     /// "저장"으로 고친다 (D20).
     failed_record: Option<(String, Vec<u8>)>,
+    /// 덮다가 실패했고 되돌리기에도 실패해 원본이 손상됐을 수 있다 (D31).
+    original_damaged: bool,
+    /// 비정상 종료 대비 복구 초안 (D30). 기록이 꺼져 있거나 기록 폴더가 없으면 없음.
+    draft: Option<DraftWriter>,
+    /// 종료가 정해졌다 (초안을 더 쓰지 않는다).
+    closed: bool,
 }
 
 impl Session {
@@ -56,19 +109,54 @@ impl Session {
             Some(p) => Document::load(p)
                 .map(Target::File)
                 .map_err(|e| (p.to_owned(), e)),
-            None => Ok(Target::Stdout(stdout)),
+            None => Ok(Target::Stdout(StdoutSink {
+                file: stdout.map(|f| Box::new(f) as Box<dyn Write>),
+                sent: Vec::new(),
+            })),
         };
+        let draft = history
+            .as_ref()
+            .filter(|_| target.is_ok())
+            .map(|h| DraftWriter::new(h.dir()));
         Self {
             target,
             history,
             history_enabled: true,
             failed_record: None,
+            original_damaged: false,
+            draft,
+            closed: false,
         }
     }
 
-    /// 설정 "기록 남기기"를 끈다/켠다 (HIST-7).
+    /// 설정 "기록 남기기"를 끈다/켠다 (HIST-7). 꺼져 있으면 복구 초안도 쓰지 않는다 (D30).
     pub fn set_history_enabled(&mut self, on: bool) {
         self.history_enabled = on;
+        if !on && let Some(mut d) = self.draft.take() {
+            d.remove();
+        }
+    }
+
+    /// 덮다가 실패해 원본이 손상됐을 수 있는가 (D31).
+    pub fn original_damaged(&self) -> bool {
+        self.original_damaged
+    }
+
+    /// 복구 초안을 지금 버퍼 문자열로 갱신한다 (D30, 편집 뒤 2초 무입력에 부름).
+    /// 마지막 초안과 내용이 같으면 쓰지 않는다.
+    pub fn update_draft(&mut self, text: &str) {
+        if self.closed || self.target.is_err() {
+            return;
+        }
+        let bytes = self.encode(text);
+        let path = self.file_path().map(Path::to_path_buf);
+        if let Some(d) = self.draft.as_mut() {
+            match d.update(&bytes, path.as_deref(), crate::timeutil::now_ms()) {
+                Ok(true) => crate::logging::log(&format!("복구 초안 갱신 {}바이트", bytes.len())),
+                Ok(false) => {}
+                Err(e) => crate::logging::log(&format!("복구 초안을 쓰지 못함: {e}")),
+            }
+        }
     }
 
     pub fn history_enabled(&self) -> bool {
@@ -154,13 +242,20 @@ impl Session {
             closed_by,
             trigger,
             now_ms: crate::timeutil::now_ms(),
+            original_damaged: self.original_damaged,
         });
         crate::logging::log(&format!("기록 {closed_by:?}/{trigger:?}: {r:?}"));
         r
     }
 
-    fn write_target(&mut self, bytes: &[u8]) -> io::Result<()> {
+    fn write_target(&mut self, bytes: &[u8]) -> Result<(), SaveError> {
         match &mut self.target {
+            // D31: 원본이 손상된 채면 내용이 처음과 같아도 다시 쓴다 ("같으면 쓰지 않음"을 건너뜀).
+            Ok(Target::File(d)) if self.original_damaged => {
+                d.write(bytes)?;
+                crate::logging::log("손상된 원본에 다시 씀");
+                Ok(())
+            }
             Ok(Target::File(d)) => d.save(bytes).map(|wrote| {
                 crate::logging::log(if wrote {
                     "파일 저장함"
@@ -168,22 +263,26 @@ impl Session {
                     "내용이 같아 쓰지 않음"
                 });
             }),
-            Ok(Target::Stdout(sink)) => match sink.take() {
-                Some(mut f) => {
-                    f.write_all(bytes)?;
-                    f.flush()
-                }
-                None => Ok(()),
-            },
+            // INT-10: [다시 시도]는 실제로 다시 쓴다 (앞에서 내보낸 부분 다음부터).
+            Ok(Target::Stdout(sink)) => sink.write(bytes).map_err(SaveError::from),
             Err(_) => Ok(()),
         }
+    }
+
+    /// 종료가 정해졌다: 복구 초안을 지운다 (D30: 정상 종료 경로 모두).
+    fn exit(&mut self, code: i32) -> CloseOutcome {
+        self.closed = true;
+        if let Some(d) = self.draft.as_mut() {
+            d.remove();
+        }
+        CloseOutcome::Exit(code)
     }
 
     /// 닫기를 처리한다. `text`는 지금 버퍼 문자열(조합 중인 글자를 확정한 뒤).
     pub fn close(&mut self, req: CloseRequest, text: &str) -> CloseOutcome {
         if self.target.is_err() {
             // INT-3 ①: 파일은 건드리지 않는다. 편집을 막았으므로 기록할 내용도 없다.
-            return CloseOutcome::Exit(exit_code::LOAD_FAILED);
+            return self.exit(exit_code::LOAD_FAILED);
         }
         let bytes = self.encode(text);
         let trigger = match req {
@@ -192,13 +291,29 @@ impl Session {
             _ => Trigger::User,
         };
         if req == CloseRequest::Discard {
+            // D31: 덮다가 실패해 원본이 손상된 채라면 한 번 더 원본 바이트로 되돌려 본다.
+            if self.original_damaged
+                && let Ok(Target::File(d)) = &self.target
+            {
+                let r = d.restore_original();
+                crate::logging::log(&format!("버리기 전 원본 되돌리기: {r:?}"));
+                if r.is_ok() {
+                    self.original_damaged = false;
+                }
+            }
             // EXIT-4: 원본은 그대로, 버린 내용은 기록에.
             let _ = self.record(&bytes, text, ClosedBy::Discarded, trigger);
-            return CloseOutcome::Exit(exit_code::OK);
+            // D31: 원본을 지키지 못했으면 0으로 끝내지 않는다.
+            return self.exit(if self.original_damaged {
+                exit_code::ORIGINAL_DAMAGED
+            } else {
+                exit_code::OK
+            });
         }
         // HIST-1: 원본을 먼저 저장하고 기록은 그 뒤에.
         match self.write_target(&bytes) {
             Ok(()) => {
+                self.original_damaged = false;
                 match self.failed_record.take() {
                     // D20: 실패 때 남긴 항목과 같은 내용을 저장했다 → 그 항목을 "저장"으로 고친다.
                     Some((id, failed)) if failed == bytes => {
@@ -214,10 +329,16 @@ impl Session {
                         let _ = self.record(&bytes, text, ClosedBy::Saved, trigger);
                     }
                 }
-                CloseOutcome::Exit(exit_code::OK)
+                self.exit(exit_code::OK)
             }
-            Err(e) => {
-                crate::logging::log(&format!("저장 실패: {e}"));
+            Err(SaveError { error: e, state }) => {
+                crate::logging::log(&format!("저장 실패: {e} ({state:?})"));
+                match state {
+                    // 건드리기 전에 실패: 파일은 그 전 상태 그대로 (손상돼 있었으면 여전히).
+                    FileState::Untouched => {}
+                    FileState::RolledBack => self.original_damaged = false,
+                    FileState::Damaged => self.original_damaged = true,
+                }
                 let r = self.record(&bytes, text, ClosedBy::SaveFailed, trigger);
                 if let Ok(RecordOutcome::Written(id)) = &r {
                     self.failed_record = Some((id.clone(), bytes.clone()));
@@ -225,20 +346,33 @@ impl Session {
                 let recorded = r.is_ok();
                 match req {
                     CloseRequest::Save => CloseOutcome::Stay {
-                        message: save_failed_message(&document::save_error_reason(&e), recorded),
+                        message: save_failed_message(
+                            &document::save_error_reason(&e),
+                            recorded,
+                            self.original_damaged,
+                        ),
                     },
-                    _ => CloseOutcome::Exit(exit_code::SIGNAL_SAVE_FAILED),
+                    _ => self.exit(exit_code::SIGNAL_SAVE_FAILED),
                 }
             }
         }
     }
 }
 
-pub fn save_failed_message(reason: &str, recorded: bool) -> String {
-    if recorded {
-        format!("저장하지 못했어요 ({reason}). 내용은 기록에 남겨 두었어요.")
+/// 원본이 손상됐을 수 있을 때 안내 줄 경고 (D31).
+pub const DAMAGED_WARNING: &str =
+    "원본 파일이 손상됐을 수 있어요. 다시 저장하거나 기록에서 내용을 되살리세요.";
+
+pub fn save_failed_message(reason: &str, recorded: bool, damaged: bool) -> String {
+    let damaged = if damaged {
+        " 원본 파일이 손상됐을 수 있어요."
     } else {
-        format!("저장하지 못했어요 ({reason}). 기록에도 남기지 못했어요.")
+        ""
+    };
+    if recorded {
+        format!("저장하지 못했어요 ({reason}).{damaged} 내용은 기록에 남겨 두었어요.")
+    } else {
+        format!("저장하지 못했어요 ({reason}).{damaged} 기록에도 남기지 못했어요.")
     }
 }
 
@@ -465,6 +599,161 @@ mod tests {
         let h = env.history();
         assert_eq!(h.len(), 2);
         assert!(h.iter().any(|e| e.0.closed_by == ClosedBy::SaveFailed));
+    }
+
+    /// 처음 `fail_after` 바이트까지만 받고 한 번 실패하는 출력 (파이프가 잠깐 막힌 경우 흉내).
+    struct Flaky {
+        out: std::rc::Rc<std::cell::RefCell<Vec<u8>>>,
+        fail_after: Option<usize>,
+    }
+
+    impl Write for Flaky {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if let Some(n) = self.fail_after {
+                let room = n.saturating_sub(self.out.borrow().len());
+                if room == 0 {
+                    self.fail_after = None;
+                    return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+                }
+                let k = room.min(buf.len());
+                self.out.borrow_mut().extend_from_slice(&buf[..k]);
+                return Ok(k);
+            }
+            self.out.borrow_mut().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn flaky_session(
+        env: &Env,
+        fail_after: usize,
+    ) -> (Session, std::rc::Rc<std::cell::RefCell<Vec<u8>>>) {
+        let out = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut s = Session::open(None, None, Some(env.store()));
+        s.target = Ok(Target::Stdout(StdoutSink {
+            file: Some(Box::new(Flaky {
+                out: out.clone(),
+                fail_after: Some(fail_after),
+            })),
+            sent: Vec::new(),
+        }));
+        (s, out)
+    }
+
+    #[test]
+    fn stdout_retry_really_writes_rest() {
+        // 리뷰 1: 표준 출력 쓰기 실패 뒤 [다시 시도]가 쓰지 않고 성공으로 보고하던 문제.
+        let env = Env::new("stdout-retry");
+        let (mut s, out) = flaky_session(&env, 3);
+        assert!(matches!(
+            s.close(CloseRequest::Save, "piped text\n"),
+            CloseOutcome::Stay { .. }
+        ));
+        assert_eq!(*out.borrow(), b"pip");
+        assert_eq!(
+            s.close(CloseRequest::Save, "piped text\n"),
+            CloseOutcome::Exit(0)
+        );
+        // 앞에서 내보낸 부분은 다시 쓰지 않는다: 정확히 한 번.
+        assert_eq!(*out.borrow(), b"piped text\n");
+    }
+
+    #[test]
+    fn stdout_retry_with_changed_prefix_fails() {
+        let env = Env::new("stdout-changed");
+        let (mut s, out) = flaky_session(&env, 3);
+        assert!(matches!(
+            s.close(CloseRequest::Save, "abcdef"),
+            CloseOutcome::Stay { .. }
+        ));
+        // 이미 "abc"를 내보냈는데 내용이 바뀌었다: 이어 쓸 수 없으니 성공이라 하지 않는다.
+        assert!(matches!(
+            s.close(CloseRequest::Save, "xyz"),
+            CloseOutcome::Stay { .. }
+        ));
+        // 뒤에 덧붙이기만 했으면 이어 쓴다.
+        assert_eq!(
+            s.close(CloseRequest::Save, "abcdef + more"),
+            CloseOutcome::Exit(0)
+        );
+        assert_eq!(*out.borrow(), b"abcdef + more");
+    }
+
+    #[test]
+    fn damaged_original_discard_exits_2_unless_restored() {
+        // D31: 되돌리기에 실패한 상태에서 버리고 닫으면 원본을 한 번 더 되돌려 보고, 못 하면 코드 2.
+        let env = Env::new("damaged");
+        let dir = env.dir.join("sub");
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("p.md");
+        fs::write(&p, b"original").unwrap();
+        let mut s = Session::open(Some(&p), None, Some(env.store()));
+        s.original_damaged = true;
+        fs::remove_dir_all(&dir).unwrap(); // 되돌릴 수 없게
+        assert_eq!(
+            s.close(CloseRequest::Discard, "typed"),
+            CloseOutcome::Exit(exit_code::ORIGINAL_DAMAGED)
+        );
+        let h = env.history();
+        assert_eq!(h[0].0.closed_by, ClosedBy::Discarded);
+        assert!(h[0].0.original_damaged);
+        // 되돌릴 수 있으면 원본 바이트로 되돌리고 0.
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&p, b"orig").unwrap(); // 일부만 덮인 상태
+        let mut s = Session::open(Some(&p), None, Some(env.store()));
+        fs::write(&p, b"half-written junk").unwrap();
+        s.original_damaged = true;
+        assert_eq!(
+            s.close(CloseRequest::Discard, "typed 2"),
+            CloseOutcome::Exit(0)
+        );
+        assert_eq!(fs::read(&p).unwrap(), b"orig");
+    }
+
+    #[test]
+    fn damaged_original_is_rewritten_even_if_text_is_unchanged() {
+        let env = Env::new("damaged-same");
+        let p = env.dir.join("p.md");
+        fs::write(&p, b"orig").unwrap();
+        let mut s = Session::open(Some(&p), None, Some(env.store()));
+        fs::write(&p, b"or").unwrap(); // 일부만 덮인 상태
+        s.original_damaged = true;
+        assert_eq!(s.close(CloseRequest::Save, "orig"), CloseOutcome::Exit(0));
+        assert_eq!(fs::read(&p).unwrap(), b"orig");
+    }
+
+    #[test]
+    fn draft_written_and_removed_on_exit() {
+        // D30: 초안은 기록 폴더 안 drafts/에, 정상 종료하면 지운다. 기록을 끄면 쓰지 않는다.
+        let env = Env::new("draft");
+        let p = env.dir.join("p.md");
+        let mut s = Session::open(Some(&p), None, Some(env.store()));
+        s.update_draft("작성 중");
+        let drafts = env.dir.join("history").join(crate::draft::DIR);
+        assert_eq!(fs::read_dir(&drafts).unwrap().count(), 1);
+        assert_eq!(
+            s.close(CloseRequest::Save, "작성 중"),
+            CloseOutcome::Exit(0)
+        );
+        assert_eq!(fs::read_dir(&drafts).unwrap().count(), 0);
+        let mut s = Session::open(Some(&p), None, Some(env.store()));
+        s.set_history_enabled(false);
+        s.update_draft("꺼짐");
+        assert_eq!(fs::read_dir(&drafts).unwrap().count(), 0);
+        // 신호·버리기도 지운다.
+        for req in [CloseRequest::Signal, CloseRequest::Discard] {
+            let mut s = Session::open(Some(&p), None, Some(env.store()));
+            s.update_draft(&format!("{req:?}"));
+            assert_eq!(fs::read_dir(&drafts).unwrap().count(), 1);
+            assert!(matches!(s.close(req, "x"), CloseOutcome::Exit(_)));
+            assert_eq!(fs::read_dir(&drafts).unwrap().count(), 0, "{req:?}");
+            // 닫은 뒤에는 다시 쓰지 않는다.
+            s.update_draft("late");
+            assert_eq!(fs::read_dir(&drafts).unwrap().count(), 0);
+        }
     }
 
     #[test]

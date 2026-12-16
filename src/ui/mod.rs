@@ -45,6 +45,8 @@ use self::icons::Icon;
 
 /// 조합 중 저장 종료할 때 입력기의 확정을 기다리는 최대 시간 (EXIT-9).
 const PREEDIT_COMMIT_WAIT: Duration = Duration::from_millis(150);
+/// 편집 뒤 이만큼 입력이 없으면 복구 초안을 갱신한다 (D30).
+const DRAFT_IDLE: Duration = Duration::from_secs(2);
 /// CFG-4 경고 문장. 이 경고가 뜨는 상황에서는 한글이 네모(□)로 보이므로 읽을 수 있는 영어를 앞에 둔다.
 /// 뒤의 한글은 시안 문장 그대로.
 const KOREAN_FONT_WARNING: &str = "No Korean font found. Set [appearance] font in config.toml · 한글 글꼴을 찾지 못했어요. 설정 파일에서 글꼴을 지정하세요.";
@@ -157,6 +159,12 @@ struct Editor {
     panel_open: Cell<bool>,
     /// `Alt+↑`/`Alt+↓` 바로 불러오기 상태 (HIST-9).
     nav: RefCell<Option<HistNav>>,
+    /// 복구 초안 갱신 대기 (D30: 편집 뒤 2초 무입력).
+    draft_timer: RefCell<Option<glib::SourceId>>,
+    /// 조합 확정을 기다리는 사이에 온 신호 (INT-3 ②: 버리지 않고 기다림이 끝나면 처리).
+    signal_pending: Cell<bool>,
+    /// 시작할 때 비정상 종료된 글을 복구했다는 안내 (기록 패널을 열면 내린다).
+    recovered_notice: RefCell<Option<String>>,
 }
 
 /// `Alt+↑`/`Alt+↓` 바로 불러오기 (HIST-9, 셸 기록처럼).
@@ -300,6 +308,9 @@ impl Editor {
             panel: RefCell::new(None),
             panel_open: Cell::new(false),
             nav: RefCell::new(None),
+            draft_timer: RefCell::new(None),
+            signal_pending: Cell::new(false),
+            recovered_notice: RefCell::new(None),
         });
         {
             let w = Rc::downgrade(&ed);
@@ -319,12 +330,13 @@ impl Editor {
             });
         }
 
-        // 안내 줄 줄 수.
+        // 안내 줄 줄 수, 복구 초안 (D30).
         {
             let w = Rc::downgrade(&ed);
             buffer.connect_changed(move |_| {
                 if let Some(ed) = w.upgrade() {
                     ed.update_line_count();
+                    ed.schedule_draft();
                 }
             });
         }
@@ -405,6 +417,30 @@ impl Editor {
             b.end_iter().starts_line(),
         );
         self.hint.set_line_count(n);
+    }
+
+    /// D30: 편집할 때마다 다시 맞추는 2초 타이머. 끝나면 초안을 갱신한다 (같은 내용이면 세션이 건너뜀).
+    fn schedule_draft(self: &Rc<Self>) {
+        if let Some(id) = self.draft_timer.borrow_mut().take() {
+            id.remove();
+        }
+        let enabled = self.session.try_borrow().is_ok_and(|s| s.history_enabled());
+        if self.finished.get() || !enabled {
+            return;
+        }
+        let w = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(DRAFT_IDLE, move || {
+            let Some(ed) = w.upgrade() else { return };
+            ed.draft_timer.borrow_mut().take();
+            if ed.finished.get() {
+                return;
+            }
+            let text = ed.text();
+            if let Ok(mut s) = ed.session.try_borrow_mut() {
+                s.update_draft(&text);
+            }
+        });
+        *self.draft_timer.borrow_mut() = Some(id);
     }
 
     fn text(&self) -> String {
@@ -558,6 +594,9 @@ impl Editor {
         self.history_btn
             .update_property(&[gtk::accessible::Property::Label(&tip)]);
         self.hint.set_panel(Some(self.config.history_limit), &sc);
+        if let Some(n) = self.recovered_notice.borrow_mut().take() {
+            self.hint.remove_warning(&n);
+        }
         panel.search.grab_focus();
     }
 
@@ -721,6 +760,20 @@ impl Editor {
         if let Some(n) = notice {
             self.hint.add_warning(&n);
         }
+        // D30: 주인 없이 남은 복구 초안을 기록으로 옮긴다 (초안 폴더 하나 읽기, 보통 비어 있음).
+        let store = self.session.borrow().history().cloned();
+        if let Some(store) = store {
+            let n = crate::draft::recover(&store);
+            if n > 0 {
+                crate::logging::log(&format!("비정상 종료된 글 {n}개를 기록에 복구"));
+                let msg = format!(
+                    "비정상 종료된 글을 기록에 복구했어요 ({})",
+                    self.config.shortcuts.open_history
+                );
+                self.hint.add_warning(&msg);
+                *self.recovered_notice.borrow_mut() = Some(msg);
+            }
+        }
         if checks::should_check_center(&WidgetExt::display(&self.window)) {
             let st = checks::center_new_windows();
             crate::logging::log(&format!("center-new-windows: {st:?}"));
@@ -836,7 +889,16 @@ impl Editor {
 
     /// 닫기 요청. 조합 중이면 먼저 확정한다 (EXIT-9).
     fn request_close(self: &Rc<Self>, req: CloseRequest) {
-        if self.finished.get() || self.busy.get() {
+        if self.finished.get() {
+            return;
+        }
+        if self.busy.get() {
+            // 조합 확정을 기다리는 중 (최대 150ms). 신호는 버리지 않는다 (INT-3 ②, EXIT-6):
+            // 기다림을 끝내고 신호 종료로 처리하게 표시한다. 다른 요청은 이미 닫는 중이라 무시한다.
+            if req == CloseRequest::Signal {
+                crate::logging::log("조합 확정 대기 중 신호: 대기를 끝내고 신호 종료로");
+                self.signal_pending.set(true);
+            }
             return;
         }
         if req == CloseRequest::Discard || !self.state.composing() || !self.view.is_editable() {
@@ -863,10 +925,14 @@ impl Editor {
                 return glib::ControlFlow::Break;
             };
             let committed = ed.text() != before;
-            if (committed && !ed.state.composing()) || start.elapsed() >= PREEDIT_COMMIT_WAIT {
+            let signal = ed.signal_pending.get();
+            if (committed && !ed.state.composing())
+                || signal
+                || start.elapsed() >= PREEDIT_COMMIT_WAIT
+            {
                 ed.insert_if_not_committed(&before, &pending);
                 ed.busy.set(false);
-                ed.finish(req);
+                ed.finish(if signal { CloseRequest::Signal } else { req });
                 return glib::ControlFlow::Break;
             }
             glib::ControlFlow::Continue
@@ -874,6 +940,11 @@ impl Editor {
     }
 
     fn insert_if_not_committed(&self, before: &str, pending: &str) {
+        if is_unicode_entry_preedit(pending) {
+            // D32: GTK 기본 입력기의 유니코드 입력(Ctrl+Shift+U) 중 문자열 `u1234`는 글자가 아니라 입력 과정이다.
+            crate::logging::log(&format!("유니코드 입력 중 문자열 {pending:?}은 넣지 않음"));
+            return;
+        }
         if !pending.is_empty() && self.text() == before {
             crate::logging::log("입력기가 확정하지 않아 조합 문자열을 직접 넣음");
             let b = self.view.buffer();
@@ -899,9 +970,20 @@ impl Editor {
             CloseOutcome::Stay { message } => {
                 // EXIT-10: 창을 닫지 않는다.
                 self.hint.show_error(&message, true);
+                // D31: 되돌리기에도 실패했으면 경고도 걸어 둔다 (오류 문장에도 들어 있음).
+                if self.session.borrow().original_damaged() {
+                    self.hint.remove_warning(crate::session::DAMAGED_WARNING);
+                    self.hint.add_warning(crate::session::DAMAGED_WARNING);
+                }
             }
         }
     }
+}
+
+/// GTK 기본 입력기(GtkIMContextSimple)의 유니코드 입력 중 조합 문자열: `u` + 16진수 (D32).
+fn is_unicode_entry_preedit(s: &str) -> bool {
+    s.strip_prefix('u')
+        .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 struct TopbarButtons {

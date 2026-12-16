@@ -30,7 +30,7 @@ XVFB_PID=$!
 cleanup() {
   pkill -f "$WORK/lmp" 2>/dev/null
   kill "$XVFB_PID" 2>/dev/null
-  rm -rf "$WORK"
+  [[ -n "${KEEP:-}" ]] || rm -rf "$WORK"
 }
 trap cleanup EXIT
 for _ in $(seq 50); do DISPLAY=$DISP xdotool getdisplaygeometry >/dev/null 2>&1 && break; sleep 0.1; done
@@ -475,18 +475,20 @@ t_history_dedupe() {   # HIST-1: 바로 앞과 같은 내용·빈 내용은 기�
   [[ "$(hist_count)" = 1 ]] || { echo "  빈 내용이 기록됨"; return 1; }
 }
 
-t_preedit_on_close() {   # EXIT-9 경로: 조합 중 Ctrl+Enter → 조합 문자열도 저장
+t_preedit_on_close() {   # EXIT-9 경로 + D32: 조합 중 Ctrl+Enter → 확정 대기 후 닫음. 유니코드 입력 문자열(u…)은 넣지 않는다
   # ibus가 없으므로 GTK 기본 입력기의 유니코드 입력(Ctrl+Shift+U)으로 조합 상태를 만든다.
-  # 이 입력기는 reset 때 조합을 확정하지 않고 지우므로, lmp가 추적해 둔 조합 문자열을
-  # 직접 넣는 대체 경로를 확인한다. (ibus-hangul의 실제 확정 동작은 여기서 검증 못 함)
+  # 이 입력기는 reset 때 조합을 확정하지 않고 지운다. 조합 문자열 "uac0"은 글자가 아니라 입력 과정이므로
+  # 직접 넣지 않는다 (D32). 다른 입력기의 조합 문자열을 직접 넣는 경로는 여기서 확인할 수 없다 (§6.2 시나리오 4).
   new_case preedit
   printf 'a' >"$T/p.md"
   start "$T/p.md" || return 1
+  typ 'b'
   key ctrl+shift+u; typ 'ac0'
   key ctrl+Return
   wait_exit
-  expect_rc 0 && expect_bytes "$T/p.md" 'auac0' || return 1
+  expect_rc 0 && expect_bytes "$T/p.md" 'ab' || return 1
   grep -q '조합 중 닫기' "$T/log" || { echo "  조합 상태를 못 봄"; return 1; }
+  grep -aq '유니코드 입력 중 문자열' "$T/log" || { echo "  유니코드 입력 문자열 처리 로그 없음"; return 1; }
 }
 
 t_preedit_discard() {   # Shift+Esc는 조합 중에도 버리고 종료 (EXIT-4)
@@ -1729,6 +1731,200 @@ t_panic_key_off() {   # 시험용 장치는 환경 변수가 없으면 아무 �
   ! grep -aq '패닉' "$T/log" || { echo "  패닉 로그"; return 1; }
 }
 
+# --- 수정 단계 F1: 저장·프로세스 견고성 (D30~D32, 리뷰 1 남은 항목) ------------------------------
+
+drafts_dir() { echo "$T/data/lmp/history/drafts"; }
+draft_count() { ls "$(drafts_dir)"/*.draft 2>/dev/null | wc -l; }
+
+t_draft_crash_recover() {   # D30: 입력 뒤 2초 무입력 → 초안, SIGKILL → 다음 실행이 기록(비정상 종료)으로 옮기고 안내
+  new_case draft_crash
+  printf 'orig\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ '잃으면 안 되는 글'
+  sleep 3
+  [[ "$(draft_count)" = 1 ]] || { echo "  초안 수 $(draft_count)"; return 1; }
+  local d; d=$(ls "$(drafts_dir)"/*.draft)
+  [[ "$(stat -c %a "$(drafts_dir)")" = 700 && "$(stat -c %a "$d")" = 600 ]] || { echo "  초안 권한"; return 1; }
+  [[ "$(tail -n +2 "$d")" = $'orig\n잃으면 안 되는 글' ]] || { echo "  초안 본문: $(tail -n +2 "$d")"; return 1; }
+  grep -q "\"pid\":$PID" "$d" || { echo "  초안 주인 정보: $(head -1 "$d")"; return 1; }
+  kill -KILL "$PID"   # 거두지 않아 좀비로 남은 상태에서도 주인이 없다고 봐야 한다
+  sleep 0.3
+  [[ "$(hist_count)" = 0 ]] || { echo "  기록 수 $(hist_count)"; return 1; }
+  start "$T/p.md" || return 1
+  sleep 0.5
+  [[ "$(hist_count)" = 1 ]] || { echo "  복구한 기록 수 $(hist_count)"; return 1; }
+  grep -q '"closed_by":"crashed"' "$(hist_latest)" || { echo "  닫은 방식: $(head -1 "$(hist_latest)")"; return 1; }
+  [[ "$(hist_body "$(hist_latest)")" = $'orig\n잃으면 안 되는 글' ]] || { echo "  기록 본문 다름"; return 1; }
+  [[ "$(draft_count)" = 0 ]] || { echo "  옮긴 초안이 남음"; return 1; }
+  grep -aq '비정상 종료된 글 1개를 기록에 복구' "$T/log" || { echo "  복구 로그 없음"; return 1; }
+  grep -a '안내 줄 상태' "$T/log" | tail -1 | grep -q warning || { echo "  안내 줄이 경고 상태가 아님"; return 1; }
+  # 기록 패널: "비정상 종료"로 보이고, 패널을 열면 안내는 내려간다.
+  key ctrl+r
+  grep -aq '기록 패널 열기: 1개' "$T/log" || { echo "  패널"; return 1; }
+  key ctrl+r
+  grep -a '안내 줄 상태' "$T/log" | tail -1 | grep -q default || { echo "  안내가 내려가지 않음"; return 1; }
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'orig\n' || return 1
+  # 다음 실행에서는 안내가 다시 뜨지 않는다.
+  start "$T/p.md" || return 1
+  sleep 0.5
+  [[ "$(grep -ac '비정상 종료된 글' "$T/log")" = 1 ]] || { echo "  안내가 또 뜸"; return 1; }
+  key ctrl+Return; wait_exit
+}
+
+t_draft_removed_on_exit() {   # D30: 저장·버리기·신호로 정상 종료하면 초안이 남지 않는다
+  new_case draft_exit
+  printf 'x' >"$T/p.md"
+  local how
+  for how in save discard term; do
+    start "$T/p.md" || return 1
+    typ "$how"
+    sleep 2.8
+    [[ "$(draft_count)" = 1 ]] || { echo "  $how: 초안 수 $(draft_count)"; return 1; }
+    case $how in
+      save) key ctrl+Return ;;
+      discard) key shift+Escape ;;
+      term) kill -TERM "$PID" ;;
+    esac
+    wait_exit
+    expect_rc 0 || return 1
+    [[ "$(draft_count)" = 0 ]] || { echo "  $how: 종료 뒤 초안이 남음"; return 1; }
+  done
+  [[ -z "$(ls -A "$(drafts_dir)")" ]] || { echo "  초안 폴더에 남은 파일: $(ls -A "$(drafts_dir)")"; return 1; }
+  ! grep -q crashed "$T/data/lmp/history/"*.entry || { echo "  비정상 종료로 기록됨"; return 1; }
+}
+
+t_draft_two_windows() {   # D30: 동시에 뜬 두 창은 서로의 초안을 복구하지 않는다
+  new_case draft_two
+  printf 'a' >"$T/a.md"; printf 'b' >"$T/b.md"
+  start "$T/a.md" || return 1
+  local pid_a=$PID wid_a=$WID
+  typ 'A'
+  sleep 2.8
+  [[ "$(draft_count)" = 1 ]] || { echo "  A 초안 수 $(draft_count)"; return 1; }
+  start "$T/b.md" || return 1
+  local pid_b=$PID
+  typ 'B'
+  sleep 2.8
+  [[ "$(draft_count)" = 2 ]] || { echo "  초안 수 $(draft_count) (B가 A의 초안을 가져갔나)"; return 1; }
+  [[ "$(hist_count)" = 0 ]] || { echo "  살아 있는 창의 초안을 복구함"; return 1; }
+  ! grep -aq '비정상 종료된 글' "$T/log" || { echo "  복구 안내가 뜸"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  PID=$pid_a; xdotool windowfocus --sync "$wid_a"; sleep 0.2
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  [[ "$(draft_count)" = 0 ]] || { echo "  초안이 남음"; return 1; }
+  expect_bytes "$T/a.md" 'aA' && expect_bytes "$T/b.md" 'bB' || return 1
+  kill -0 "$pid_b" 2>/dev/null && { echo "  B가 아직 있음"; return 1; }
+  return 0
+}
+
+t_draft_history_off() {   # D30: 기록을 꺼 두면 초안도 쓰지 않는다
+  new_case draft_off
+  write_config <<'EOF2'
+[history]
+enabled = false
+EOF2
+  printf 'x' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ 'typed'
+  sleep 2.8
+  [[ "$(draft_count)" = 0 ]] || { echo "  기록이 꺼졌는데 초안을 씀"; return 1; }
+  kill -KILL "$PID"; wait "$PID" 2>/dev/null
+  [[ "$(hist_count)" = 0 ]] || { echo "  기록 수 $(hist_count)"; return 1; }
+}
+
+t_preedit_signal_during_wait() {   # INT-3 ②: 조합 확정을 기다리는 150ms 사이에 온 신호도 처리한다
+  # 저장에 실패하는 파일이라 신호를 버리면 창이 남고(EXIT-10) 신호 종료(코드 2)가 되지 않는다.
+  new_case preedit_signal
+  printf 'ro' >"$T/p.md"
+  local as=""
+  if [[ "$(id -u)" = 0 ]]; then chmod 644 "$T/p.md"; as="setpriv --reuid=65534 --regid=65534 --clear-groups"; else chmod 444 "$T/p.md"; fi
+  AS_USER="$as" start "$T/p.md" || return 1
+  typ 'x'
+  key ctrl+shift+u; typ 'ac0'
+  xdotool key ctrl+Return; kill -TERM "$PID"
+  wait_exit
+  expect_rc 2 && expect_bytes "$T/p.md" 'ro' || return 1
+  grep -aq '조합 확정 대기 중 신호' "$T/log" || { echo "  대기 중 신호 경로를 안 탐 (신호가 너무 늦었을 수 있음)"; return 1; }
+  grep -q '"trigger":"signal"' "$(hist_latest)" || { echo "  기록 trigger: $(head -1 "$(hist_latest)")"; return 1; }
+  [[ "$(hist_body "$(hist_latest)")" = 'rox' ]] || { echo "  기록 본문: $(hist_body "$(hist_latest)")"; return 1; }
+}
+
+t_std_fds_closed() {   # D32: fd 0·1·2가 닫힌 채 실행돼도 /dev/null로 채우고 정상 동작 (`lmp f 2>&-`)
+  new_case std_fds
+  printf 'f' >"$T/p.md"
+  LMP_LOG="$T/log" HOME="$T/home" XDG_DATA_HOME="$T/data" XDG_RUNTIME_DIR="$T" G_MESSAGES_DEBUG=all \
+    "$BIN" "$T/p.md" 0<&- 1>&- 2>&- &
+  PID=$!
+  WID=""
+  local i
+  for i in $(seq 100); do WID="$(xdotool search --onlyvisible --pid "$PID" 2>/dev/null | head -1)"; [[ -n "$WID" ]] && break; sleep 0.05; done
+  [[ -n "$WID" ]] || { echo "  창이 뜨지 않음"; return 1; }
+  for i in $(seq 100); do grep -aq '첫 프레임' "$T/log" 2>/dev/null && break; sleep 0.05; done
+  xdotool windowfocus --sync "$WID"; sleep 0.3
+  local fd0; fd0=$(readlink "/proc/$PID/fd/0")
+  [[ "$fd0" = /dev/null ]] || { echo "  fd 0 = $fd0"; return 1; }
+  for i in 1 2; do
+    local t; t=$(readlink "/proc/$PID/fd/$i")
+    [[ "$t" = /dev/null || "$t" = "$T/log" ]] || { echo "  fd $i = $t"; return 1; }
+  done
+  typ 'ds'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'fds' || return 1
+  [[ "$(hist_body "$(hist_latest)")" = 'fds' ]] || { echo "  기록 본문 다름"; return 1; }
+}
+
+t_write_fail_rollback() {   # D31: 덮는 도중 실패(파일 크기 한도) → 원본 바이트로 되돌림, 버리고 닫기는 원본 그대로 + 0
+  # ulimit -f 64(KB)로 그보다 크게 쓰지 못하게 한다 (SIGXFSZ는 무시 → write가 EFBIG). 공간 확보(KEEP_SIZE)는
+  # 통과하므로 앞 64KB를 덮은 뒤 실패하고, 원본(10KB)으로 되돌려야 한다. 70KB 문서는 Alt+↑(HIST-9)로 한 번에 넣는다
+  # (키를 많이 치면 로그가 한도를 넘는다).
+  new_case write_fail
+  python3 -c "open('$T/p.md','w').write(('o' * 99 + '\n') * 100)"
+  cp "$T/p.md" "$T/orig.md"
+  seed_entry 10 1797390000000 saved false "$(python3 -c "print(('N' * 99 + '\n') * 700, end='')")" >/dev/null
+  printf '#!/bin/bash\ntrap "" XFSZ\nulimit -f 64\nexec "$@"\n' >"$T/limit.sh"; chmod 755 "$T/limit.sh"
+  AS_USER="$T/limit.sh" start "$T/p.md" || return 1
+  key alt+Up
+  grep -aq '기록 바로 불러오기: Some(0)' "$T/log" || { echo "  큰 문서를 넣지 못함"; return 1; }
+  key ctrl+Return
+  sleep 0.8
+  alive || { echo "  저장 실패인데 창이 닫힘"; return 1; }
+  grep -aq '덮는 도중 실패' "$T/log" || { echo "  덮는 도중 실패 경로가 아님: $(grep -a '저장 실패' "$T/log" | tail -1)"; return 1; }
+  grep -aq '원본으로 되돌리기: Ok' "$T/log" || { echo "  되돌리지 않음"; return 1; }
+  cmp -s "$T/p.md" "$T/orig.md" || { echo "  원본이 바뀜 (크기 $(stat -c %s "$T/p.md"))"; return 1; }
+  key shift+Escape
+  wait_exit
+  expect_rc 0 && cmp -s "$T/p.md" "$T/orig.md" || { echo "  버린 뒤 원본 다름"; return 1; }
+}
+
+t_diskfull_untouched() {   # D31: 디스크가 가득 차면 공간 확보에서 실패 → 원본을 건드리지 않음 (root: 작은 tmpfs)
+  [[ "$(id -u)" = 0 ]] || { echo "  (root가 아니어서 건너뜀)"; return 0; }
+  new_case diskfull
+  local sm="$T/small"; mkdir -p "$sm"
+  mount -t tmpfs -o size=16k tmpfs "$sm" 2>/dev/null || { echo "  (tmpfs를 마운트하지 못해 건너뜀)"; return 0; }
+  python3 -c "
+s=('원본 프롬프트 줄입니다 ' * 200).encode()[:4090]
+s=s.decode('utf-8','ignore').encode()
+open('$sm/p.md','wb').write(s+b'.'*(4095-len(s))+b'\n')"
+  head -c 12288 /dev/zero >"$sm/filler" 2>/dev/null
+  cp "$sm/p.md" "$T/orig.md"
+  start "$sm/p.md" || { umount "$sm"; return 1; }
+  key ctrl+Home; typ 'NEWTEXT123'
+  key ctrl+Return
+  sleep 0.8
+  local ok=1
+  alive || { echo "  창이 닫힘"; ok=0; }
+  cmp -s "$sm/p.md" "$T/orig.md" || { echo "  저장 실패 뒤 원본이 바뀜"; ok=0; }
+  key shift+Escape
+  wait_exit
+  [[ "$RC" = 0 ]] || { echo "  종료 코드 $RC"; ok=0; }
+  cmp -s "$sm/p.md" "$T/orig.md" || { echo "  버린 뒤 원본이 바뀜"; ok=0; }
+  umount "$sm"
+  [[ $ok = 1 ]]
+}
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
@@ -1743,7 +1939,9 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   hist_open_close hist_insert hist_insert_button hist_replace_undo hist_insert_undo hist_replace_saved
   hist_escape_noop hist_save_close_in_panel hist_discard_in_panel hist_window_close_in_panel hist_pin
   hist_search hist_search_korean hist_empty hist_disabled hist_retry_marks_saved hist_images_meta hist_nav_alt renderer_default
-  table_code_pipe lone_cr_enter lone_cr_delete panic_save panic_save_failed panic_key_off)
+  table_code_pipe lone_cr_enter lone_cr_delete panic_save panic_save_failed panic_key_off
+  draft_crash_recover draft_removed_on_exit draft_two_windows draft_history_off preedit_signal_during_wait
+  std_fds_closed write_fail_rollback diskfull_untouched)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")

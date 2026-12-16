@@ -29,6 +29,8 @@ pub enum ClosedBy {
     Discarded,
     /// 저장에 실패함 (EXIT-10, 또는 신호 종료 중 실패).
     SaveFailed,
+    /// 비정상 종료: 주인 프로세스 없이 남은 복구 초안을 다음 실행이 옮긴 것 (D30).
+    Crashed,
 }
 
 /// 닫기를 일으킨 것.
@@ -41,6 +43,8 @@ pub enum Trigger {
     Signal,
     /// 패닉 중 비상 저장 (NFR-8).
     Panic,
+    /// 다음 실행이 복구 초안에서 옮김 (D30).
+    Recovered,
 }
 
 /// 항목 메타데이터 (파일 첫 줄의 JSON).
@@ -65,6 +69,13 @@ pub struct EntryMeta {
     pub images: Vec<String>,
     /// 본문 바이트 수.
     pub bytes: usize,
+    /// 저장하다 실패했고 되돌리지도 못해 원본 파일이 손상됐을 수 있음 (D31). 거짓이면 쓰지 않는다.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub original_damaged: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// 새로 남길 항목.
@@ -78,6 +89,8 @@ pub struct NewEntry<'a> {
     pub closed_by: ClosedBy,
     pub trigger: Trigger,
     pub now_ms: i64,
+    /// D31: 원본이 손상됐을 수 있음.
+    pub original_damaged: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,68 +171,76 @@ impl HistoryStore {
             return Ok(RecordOutcome::SkippedDuplicate);
         }
 
+        let images = self
+            .image_dir
+            .as_deref()
+            .map(|d| crate::markdown::image_refs(e.text, d))
+            .unwrap_or_default();
         let mut attempt = 0u32;
-        let (id, tmp_path, mut file) = loop {
+        let id = loop {
             let id = format!(
                 "{}-{:04x}",
                 crate::timeutil::compact(e.now_ms),
                 random16(attempt)
             );
-            let tmp = self.dir.join(format!(".{id}.tmp"));
-            if !self.entry_path(&id).exists() {
-                match OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .custom_flags(libc::O_CLOEXEC)
-                    .open(&tmp)
-                {
-                    Ok(f) => break (id, tmp, f),
-                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-                    Err(err) => return Err(err),
-                }
+            let meta = EntryMeta {
+                format: FORMAT_VERSION,
+                id: id.clone(),
+                closed_at: crate::timeutil::iso8601(e.now_ms),
+                closed_at_ms: e.now_ms,
+                file_name: e
+                    .file_path
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned()),
+                file_path: e.file_path.map(|p| p.to_string_lossy().into_owned()),
+                closed_by: e.closed_by,
+                trigger: e.trigger,
+                pinned: false,
+                images: images.clone(),
+                bytes: e.content.len(),
+                original_damaged: e.original_damaged,
+            };
+            // 저장에 실패했거나 버린 내용은 기록이 유일한 사본이라 디스크까지 내린다.
+            match self.write_new(&id, &meta, e.content, e.closed_by != ClosedBy::Saved) {
+                Ok(()) => break id,
+                // D32: 같은 이름이 이미 있으면 덮지 않고 새 이름으로 다시.
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(err),
             }
             attempt += 1;
             if attempt > 64 {
                 return Err(io::Error::other("기록 id를 만들지 못함"));
             }
         };
+        // D32: 방금 쓴 항목은 정리에서 빼 둔다 (시계가 뒤로 가 가장 오래된 id가 돼도).
+        let _ = self.prune_keeping(Some(&id));
+        Ok(RecordOutcome::Written(id))
+    }
 
-        let meta = EntryMeta {
-            format: FORMAT_VERSION,
-            id: id.clone(),
-            closed_at: crate::timeutil::iso8601(e.now_ms),
-            closed_at_ms: e.now_ms,
-            file_name: e
-                .file_path
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().into_owned()),
-            file_path: e.file_path.map(|p| p.to_string_lossy().into_owned()),
-            closed_by: e.closed_by,
-            trigger: e.trigger,
-            pinned: false,
-            images: self
-                .image_dir
-                .as_deref()
-                .map(|d| crate::markdown::image_refs(e.text, d))
-                .unwrap_or_default(),
-            bytes: e.content.len(),
-        };
-        let write = (|| -> io::Result<()> {
-            write_entry(&mut file, &meta, e.content)?;
-            // 저장에 실패했거나 버린 내용은 기록이 유일한 사본이라 디스크까지 내린다.
-            if e.closed_by != ClosedBy::Saved {
+    /// 새 항목 파일: 임시 파일에 쓰고, 같은 이름이 없을 때만 그 이름으로 옮긴 뒤 폴더를 fsync한다 (D32).
+    /// 같은 이름이 있으면 `AlreadyExists`.
+    fn write_new(&self, id: &str, meta: &EntryMeta, content: &[u8], sync: bool) -> io::Result<()> {
+        let tmp = self.dir.join(format!(".{id}.tmp"));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+            .open(&tmp)?;
+        let r = (|| -> io::Result<()> {
+            write_entry(&mut file, meta, content)?;
+            if sync {
                 file.sync_all()?;
             }
             drop(file);
-            fs::rename(&tmp_path, self.entry_path(&id))
+            rename_noreplace(&tmp, &self.entry_path(id))
         })();
-        if let Err(err) = write {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(err);
+        if r.is_err() {
+            let _ = fs::remove_file(&tmp);
         }
-        let _ = self.prune();
-        Ok(RecordOutcome::Written(id))
+        r?;
+        sync_dir(&self.dir);
+        Ok(())
     }
 
     fn entry_ids(&self) -> io::Result<Vec<String>> {
@@ -315,7 +336,9 @@ impl HistoryStore {
         write_entry(&mut f, &meta, &content)?;
         f.sync_all()?;
         drop(f);
-        fs::rename(&tmp, self.entry_path(id))
+        fs::rename(&tmp, self.entry_path(id))?;
+        sync_dir(&self.dir);
+        Ok(())
     }
 
     /// 항목 하나 지우기.
@@ -327,17 +350,29 @@ impl HistoryStore {
     /// 머리줄을 읽지 못하는 파일은 지우지 않는다. 오래된(1시간 넘은) 임시 파일은 지운다.
     /// 돌려주는 값: 지운 항목 수.
     pub fn prune(&self) -> io::Result<usize> {
+        self.prune_keeping(None)
+    }
+
+    /// [`prune`](Self::prune)과 같되 `keep` 항목은 지우지 않는다 (D32: 방금 쓴 항목).
+    /// `keep`이 고정하지 않은 항목이면 한도 안의 한 자리를 차지하고, 나머지에서 오래된 것부터 지운다.
+    pub fn prune_keeping(&self, keep: Option<&str>) -> io::Result<usize> {
         let mut unpinned: Vec<String> = Vec::new();
+        let mut keep_counts = false;
         for id in self.entry_ids()? {
             if let Ok(m) = self.read_meta(&id)
                 && !m.pinned
             {
-                unpinned.push(id);
+                if Some(id.as_str()) == keep {
+                    keep_counts = true;
+                } else {
+                    unpinned.push(id);
+                }
             }
         }
+        let room = self.limit.saturating_sub(usize::from(keep_counts));
         let mut removed = 0;
-        if unpinned.len() > self.limit {
-            let excess = unpinned.len() - self.limit;
+        if unpinned.len() > room {
+            let excess = unpinned.len() - room;
             for id in &unpinned[..excess] {
                 if self.remove(id).is_ok() {
                     removed += 1;
@@ -362,6 +397,48 @@ impl HistoryStore {
             }
         }
         Ok(removed)
+    }
+}
+
+/// 폴더 fsync (rename을 디스크에 내림). 실패해도 기록 자체는 남아 있으므로 무시한다.
+pub(crate) fn sync_dir(dir: &Path) {
+    if let Ok(d) = File::open(dir) {
+        let _ = d.sync_all();
+    }
+}
+
+/// 같은 이름이 없을 때만 옮긴다 (D32). `renameat2(RENAME_NOREPLACE)`, 파일 시스템이 지원하지 않으면
+/// `link` + `unlink`(link는 대상이 있으면 실패). 대상이 있으면 `AlreadyExists`.
+pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: &Path| {
+        CString::new(p.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "경로에 NUL"))
+    };
+    let (f, t) = (c(from)?, c(to)?);
+    // SAFETY: 유효한 C 문자열 두 개로 시스템 호출. glibc 래퍼 대신 syscall을 써서 libc 종류와 상관없게 한다.
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            f.as_ptr(),
+            libc::AT_FDCWD,
+            t.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if r == 0 {
+        return Ok(());
+    }
+    let e = io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP) => {
+            fs::hard_link(from, to)?;
+            let _ = fs::remove_file(from);
+            Ok(())
+        }
+        _ => Err(e),
     }
 }
 
@@ -415,6 +492,7 @@ mod tests {
             closed_by: by,
             trigger: Trigger::User,
             now_ms: ms,
+            original_damaged: false,
         }
     }
 
@@ -457,6 +535,7 @@ mod tests {
             closed_by: ClosedBy::Saved,
             trigger: Trigger::Signal,
             now_ms: 5,
+            original_damaged: false,
         };
         let RecordOutcome::Written(id) = s.record(&e).unwrap() else {
             panic!()
@@ -529,6 +608,72 @@ mod tests {
         s.set_pinned(&ids[1], false).unwrap();
         assert_eq!(s.prune().unwrap(), 1);
         assert_eq!(s.list().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn prune_never_removes_just_written_even_if_clock_went_back() {
+        // D32: 시계가 뒤로 가서 새 항목 id가 가장 오래된 것이 돼도 방금 쓴 항목은 남는다.
+        let s = store("prune-clock", 3);
+        for i in 0..3 {
+            s.record(&entry(
+                &format!("item {i}"),
+                10_000 * (i + 1),
+                ClosedBy::Saved,
+            ))
+            .unwrap();
+        }
+        let RecordOutcome::Written(id) = s.record(&entry("past", 5, ClosedBy::Saved)).unwrap()
+        else {
+            panic!()
+        };
+        let list = s.list().unwrap();
+        assert_eq!(list.len(), 3);
+        assert!(list.iter().any(|m| m.id == id), "방금 쓴 항목이 지워짐");
+        // 대신 나머지 중 가장 오래된 것(10000)이 지워졌다.
+        assert!(!list.iter().any(|m| m.closed_at_ms == 10_000));
+        // 한도 1이어도 방금 쓴 것은 남는다.
+        let s1 = store("prune-one", 1);
+        s1.record(&entry("a", 2_000, ClosedBy::Saved)).unwrap();
+        let RecordOutcome::Written(id) = s1.record(&entry("b", 1_000, ClosedBy::Saved)).unwrap()
+        else {
+            panic!()
+        };
+        let list = s1.list().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, id);
+    }
+
+    #[test]
+    fn rename_noreplace_keeps_existing() {
+        let s = store("noreplace", 200);
+        fs::create_dir_all(s.dir()).unwrap();
+        let a = s.dir().join("a");
+        let b = s.dir().join("b");
+        fs::write(&a, b"new").unwrap();
+        fs::write(&b, b"old").unwrap();
+        let e = rename_noreplace(&a, &b).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&b).unwrap(), b"old");
+        fs::remove_file(&b).unwrap();
+        rename_noreplace(&a, &b).unwrap();
+        assert_eq!(fs::read(&b).unwrap(), b"new");
+        assert!(!a.exists());
+    }
+
+    #[test]
+    fn damaged_flag_round_trips_and_is_omitted_when_false() {
+        let s = store("damaged", 200);
+        let mut e = entry("x", 1, ClosedBy::Discarded);
+        e.original_damaged = true;
+        let RecordOutcome::Written(id) = s.record(&e).unwrap() else {
+            panic!()
+        };
+        assert!(s.read_meta(&id).unwrap().original_damaged);
+        let RecordOutcome::Written(id2) = s.record(&entry("y", 2, ClosedBy::Saved)).unwrap() else {
+            panic!()
+        };
+        let raw = fs::read_to_string(s.dir().join(format!("{id2}.entry"))).unwrap();
+        assert!(!raw.contains("original_damaged"));
     }
 
     #[test]
