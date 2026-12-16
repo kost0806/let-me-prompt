@@ -1243,6 +1243,41 @@ t_table_click_big() {   # MD-R6 + G3, D45 ①: 허용하는 가장 큰 격자 �
   return 0
 }
 
+t_table_grid_gap() {   # TBL-1·2: 격자 바로 아래(아래 바깥 여백 4px 뒤)에서 다음 줄이 시작한다 — 접은 줄(줄마다 약 2px)이 빈칸으로 남지 않음 (200행·2행 표)
+  new_case table_grid_gap
+  local R i after y2 ya h gap dark
+  for R in 199 2; do
+    { printf '머리\n\n| 번호 | 값 |\n|---|---|\n'; for i in $(seq "$R"); do printf '| r%d | 값 %d |\n' "$i" "$i"; done; printf '\n끝\n'; } >"$T/p$R.md"
+    after=$(( 4 + R ))   # 표 바로 다음 빈 줄
+    export LMP_LOG_LINE_Y="2,$after"
+    start "$T/p$R.md" || return 1
+    key ctrl+End
+    sleep 0.6
+    h=$(grep -a '표 격자: 줄 2 ' "$T/log" | tail -1 | sed 's/.* 높이 \([0-9]*\) .*/\1/')
+    y2=$(line_y 2); ya=$(line_y "$after")
+    [[ "$h" =~ ^[0-9]+$ && "$y2" =~ ^-?[0-9]+$ && "$ya" =~ ^-?[0-9]+$ ]] || { echo "  $R행: 위치 로그 없음 (높이 $h, $(grep -a '줄 위치 ' "$T/log" | tail -1))"; return 1; }
+    # 격자 위 = 첫 행 y − 위 바깥 여백 6px. 격자 아래 = 격자 위 + 높이(바깥 여백 포함).
+    gap=$(( ya - (y2 - 6) - h ))
+    (( gap >= -1 && gap <= 2 )) || { echo "  $R행: 격자 아래와 다음 줄 사이 ${gap}px (격자 첫 행 $y2, 높이 $h, 다음 줄 $ya)"; return 1; }
+    # 격자 아래쪽(접은 줄이 있는 자리)도 그려졌는가: 다음 줄 바로 위 40px 띠에 셀 글자(어두운 점)가 있다.
+    import -window "$WID" "$T/g$R.png" 2>/dev/null
+    [[ -n "${SHOT_DIR:-}" ]] && cp "$T/g$R.png" "$SHOT_DIR/table_grid_gap_$R.png"
+    dark=$(python3 - "$T/g$R.png" $(( WIN_X0 + 20 )) $(( WIN_Y0 + ya - 40 )) $(( WIN_Y0 + ya - 6 )) <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("L")
+x0, y0, y1 = int(sys.argv[2]), max(0, int(sys.argv[3])), int(sys.argv[4])
+print(sum(1 for y in range(y0, y1) for x in range(x0, x0 + 300) if im.getpixel((x, y)) < 110))
+PY
+)
+    (( dark > 20 )) || { echo "  $R행: 다음 줄 바로 위에 격자가 안 보임 (어두운 점 $dark)"; return 1; }
+    key ctrl+Return; wait_exit
+    expect_rc 0 || return 1
+  done
+  unset LMP_LOG_LINE_Y
+  expect_quiet
+}
+
 t_table_bytes_unchanged() {   # INT-5: 표가 있는 문서(CRLF, BOM)를 격자↔원문으로 오가고 눌러도 저장 바이트·수정 시각 그대로, 실행 취소도 안 건드림
   new_case table_bytes
   local doc='\xef\xbb\xbf앞 문단\r\n\r\n| 가 | 나 | 다 |\r\n|:-:|---|--:|\r\n| `a|b` | \\| | &amp; |\r\n| 아주 긴 셀 내용이 들어가서 창보다 넓어지는 표의 칸 아주 긴 셀 내용이 들어가서 창보다 넓어지는 표의 칸 | x | y |\r\n\r\n> | 인용 | 안 |\r\n> |---|---|\r\n> | 1 | 2 |\r\n\r\n끝'
@@ -3651,7 +3686,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   file_panel_defer file_close_wait file_settings syntax_inserted_file
   file_preedit_insert file_lone_cr file_unreadable file_drop_url file_replace_selection file_in_code_block
   preedit_late_commit file_request_during_settle file_in_code_closing
-  git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep table_click_big
+  git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep table_click_big table_grid_gap
 
   update_notice update_check_off update_no_notice update_state_corrupt)
 
