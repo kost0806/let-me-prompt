@@ -34,6 +34,9 @@
 //!
 //! [images]
 //! keep_days = 7
+//!
+//! [update]
+//! check = true          # 편집 창이 하루 한 번 새 버전 확인 (UPD-5)
 //! ```
 
 use std::fs::{self, OpenOptions};
@@ -123,6 +126,8 @@ pub struct Config {
     pub history_limit: usize,
     /// 이미지 보관 기간 (일, IMG-7). 이미지 기능은 다음 단계에서 쓴다.
     pub image_keep_days: u32,
+    /// 편집 창의 하루 한 번 업데이트 확인 (UPD-5, D38). 기본 켬.
+    pub update_check: bool,
 }
 
 impl Default for Config {
@@ -141,6 +146,7 @@ impl Default for Config {
             history_enabled: true,
             history_limit: crate::history::DEFAULT_LIMIT,
             image_keep_days: 7,
+            update_check: true,
         }
     }
 }
@@ -161,6 +167,7 @@ pub enum Field {
     HistoryEnabled,
     HistoryLimit,
     ImageKeepDays,
+    UpdateCheck,
 }
 
 impl Field {
@@ -179,6 +186,7 @@ impl Field {
             Field::HistoryEnabled => ("history", "enabled"),
             Field::HistoryLimit => ("history", "limit"),
             Field::ImageKeepDays => ("images", "keep_days"),
+            Field::UpdateCheck => ("update", "check"),
         }
     }
 }
@@ -334,6 +342,12 @@ pub fn parse(src: &str) -> Loaded {
             &format!("{KEEP_DAYS_MIN}~{KEEP_DAYS_MAX} 사이 정수"),
             |v| int_in(v, KEEP_DAYS_MIN as i64, KEEP_DAYS_MAX as i64).map(|i| i as u32),
         ),
+        update_check: r.get(
+            Field::UpdateCheck,
+            d.update_check,
+            "true 또는 false",
+            |v| v.as_bool(),
+        ),
     };
     for a in Action::ALL {
         let field = Field::Shortcut(a);
@@ -442,6 +456,7 @@ impl Config {
             Field::HistoryEnabled => Value::from(self.history_enabled),
             Field::HistoryLimit => Value::from(self.history_limit as i64),
             Field::ImageKeepDays => Value::from(self.image_keep_days as i64),
+            Field::UpdateCheck => Value::from(self.update_check),
         }
     }
 }
@@ -595,6 +610,8 @@ enabled = false
 limit = 50
 [images]
 keep_days = 30
+[update]
+check = false
 "#;
         let l = parse(src);
         assert!(l.warnings.is_empty(), "{:?}", l.warnings);
@@ -609,6 +626,7 @@ keep_days = 30
         assert_eq!(c.shortcuts.discard_close.to_string(), "Ctrl+Shift+Q");
         assert_eq!(c.shortcuts.open_history.to_string(), "Alt+H");
         assert_eq!((c.history_limit, c.image_keep_days), (50, 30));
+        assert!(!c.update_check);
     }
 
     #[test]
@@ -736,6 +754,7 @@ open_history = "Ctrl+Banana"
             font_size: 20,
             indent: Indent::Spaces4,
             history_limit: 300,
+            update_check: false,
             ..Config::default()
         };
         c.shortcuts.open_history = Shortcut::parse("Ctrl+H").unwrap();
@@ -755,6 +774,7 @@ open_history = "Ctrl+Banana"
             Field::HistoryEnabled,
             Field::HistoryLimit,
             Field::ImageKeepDays,
+            Field::UpdateCheck,
         ];
         let mut s = String::new();
         for f in fields {

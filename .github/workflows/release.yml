@@ -50,6 +50,8 @@ jobs:
           fi
       - run: cargo test --locked
       - run: cargo build --locked --release
+        env:
+          LMP_BUILD_SOURCE: release   # UPD-2: 실행 파일이 Releases 빌드임을 안다 (option_env!)
       - name: 최소 GTK 버전 확인 (INS-5)
         run: tests/gtk_min_version.py target/release/lmp
       - name: 올릴 파일

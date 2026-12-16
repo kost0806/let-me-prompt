@@ -683,6 +683,27 @@ impl SettingsWindow {
             &self.center_status(),
         );
         page.append(&section("창", &[size_win_row, remember_row, center_row]));
+
+        // UPD-5: 편집 창의 하루 한 번 업데이트 확인.
+        let upd = switch(cfg.update_check);
+        upd.update_property(&[gtk::accessible::Property::Label("새 버전 확인")]);
+        {
+            let w = Rc::downgrade(self);
+            upd.connect_active_notify(move |sw| {
+                if let Some(s) = w.upgrade() {
+                    let on = sw.is_active();
+                    s.update(Field::UpdateCheck, |c| c.update_check = on);
+                }
+            });
+        }
+        let upd_row = row(
+            "새 버전 확인",
+            Some(&sub(
+                "편집 창이 하루 한 번 GitHub에서 확인하고 안내 줄에 알립니다 (lmp update로 바꿈)",
+            )),
+            &upd,
+        );
+        page.append(&section("업데이트", &[upd_row]));
         page
     }
 

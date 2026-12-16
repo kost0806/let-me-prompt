@@ -11,6 +11,10 @@ set -u
 # 바깥 XDG 설정(GitHub 러너는 XDG_CONFIG_HOME 등을 미리 정해 둠)이 테스트의 HOME 대신 쓰이지 않게 비운다.
 # 테스트마다 HOME·XDG_DATA_HOME·XDG_RUNTIME_DIR를 따로 준다.
 unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CONFIG_DIRS 2>/dev/null || true
+# 시험은 GitHub에 접속하지 않는다: 편집 창의 하루 한 번 업데이트 확인(UPD-5)을 모든 실행에서 끈다.
+# 그 확인을 보는 테스트(update_notice 등)만 LMP_UPDATE_CHECK=1 + 가짜 서버(LMP_UPDATE_URL)로 켠다.
+export LMP_UPDATE_CHECK=0
+unset LMP_UPDATE_URL 2>/dev/null || true
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${LMP_BIN:-$ROOT/target/release/lmp}"
@@ -30,7 +34,10 @@ BIN="$WORK/lmp"
 DISP=":$(( 90 + RANDOM % 400 ))"
 Xvfb "$DISP" -screen 0 1024x768x24 -ac -nolisten tcp >/dev/null 2>&1 &
 XVFB_PID=$!
+# shellcheck source=tests/fake_releases.sh
+. "$ROOT/tests/fake_releases.sh"
 cleanup() {
+  fr_stop_all
   pkill -f "$WORK/lmp" 2>/dev/null
   kill "$XVFB_PID" 2>/dev/null
   [[ -n "${KEEP:-}" ]] || rm -rf "$WORK"
@@ -831,6 +838,85 @@ t_hint_center_on() {   # WIN-11: 켜져 있으면 기본 상태 그대로. 스�
   sleep 0.3
   grep -q 'center-new-windows: Unknown' "$T/log" || { echo "  스키마 없음 처리"; return 1; }
   key ctrl+Return; wait_exit; expect_rc 0
+}
+
+t_update_notice() {   # UPD-5: 첫 화면 뒤 백그라운드 확인 → 정보 상태 + [명령 복사] "lmp update", 하루 한 번(상태 파일 0600)
+  new_case update_notice
+  fr_start "$T/srv" || return 1
+  fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
+  printf 'x' >"$T/p.md"
+  local st="$T/home/.local/state/lmp/update-check.toml"
+  EXTRA_ENV="LMP_UPDATE_CHECK=1 LMP_UPDATE_URL=$FR_URL/latest" start "$T/p.md" || return 1
+  local i; for i in $(seq 40); do grep -q '업데이트 알림' "$T/log" && break; sleep 0.1; done
+  grep -q '업데이트 알림: 새 버전 9.9.9가 있어요' "$T/log" || { echo "  알림 없음"; grep 업데이트 "$T/log"; return 1; }
+  grep -q '안내 줄 상태: info' "$T/log" || { echo "  정보 상태가 아님"; return 1; }
+  # 첫 프레임 뒤에 확인을 시작한다 (NFR-2).
+  [[ "$(grep -n '첫 프레임' "$T/log" | head -1 | cut -d: -f1)" -lt "$(grep -n '업데이트 확인: 최신' "$T/log" | head -1 | cut -d: -f1)" ]] \
+    || { echo "  첫 프레임보다 먼저 확인"; return 1; }
+  [[ "$(fr_requests /latest)" == 1 ]] || { echo "  요청 수 $(fr_requests /latest)"; return 1; }
+  [[ "$(stat -c %a "$st")" == 600 ]] || { echo "  상태 파일 권한 $(stat -c %a "$st" 2>&1)"; return 1; }
+  grep -q '^last_check = [0-9]' "$st" && grep -qx 'notified_version = "9.9.9"' "$st" || { echo "  상태 파일: $(cat "$st")"; return 1; }
+  shot update_notice
+  xdotool mousemove --window "$WID" 553 281 click 1; sleep 0.3
+  grep -q '명령을 클립보드에 복사함' "$T/log" || { echo "  [명령 복사]가 눌리지 않음"; return 1; }
+  if command -v xclip >/dev/null; then
+    [[ "$(xclip -o -selection clipboard)" = "lmp update" ]] || { echo "  클립보드 내용 다름: $(xclip -o -selection clipboard)"; return 1; }
+  fi
+  xdotool windowfocus --sync "$WID"; typ 'y'; key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'xy' || return 1
+  expect_quiet || return 1
+  # 같은 날 두 번째 창: 다시 묻지 않고(요청 없음) 같은 버전은 알리지 않는다.
+  EXTRA_ENV="LMP_UPDATE_CHECK=1 LMP_UPDATE_URL=$FR_URL/latest" start "$T/p.md" || return 1
+  for i in $(seq 20); do [[ "$(grep -c '업데이트 확인: 오늘 이미' "$T/log")" -ge 1 ]] && break; sleep 0.1; done
+  grep -q '업데이트 확인: 오늘 이미 확인함$' "$T/log" || { echo "  하루 한 번이 아님"; grep 업데이트 "$T/log"; return 1; }
+  [[ "$(fr_requests /latest)" == 1 ]] || { echo "  두 번째 창이 또 요청"; return 1; }
+  [[ "$(grep -c '업데이트 알림' "$T/log")" == 1 ]] || { echo "  같은 버전을 또 알림"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  # 하루가 지났다(기록을 옛 시각으로): 다시 확인한다. 서버가 응답하지 않으면 3초에 끊고 로그만 (화면은 그대로).
+  sed -i 's/^last_check = .*/last_check = 1/; s/^notified_at = .*/notified_at = 1/' "$st"
+  fr_route /latest '{"file": "latest.json", "delay": 30}'
+  EXTRA_ENV="LMP_UPDATE_CHECK=1 LMP_UPDATE_URL=$FR_URL/latest" start "$T/p.md" || return 1
+  local t0=$SECONDS
+  for i in $(seq 80); do grep -q '업데이트 확인 실패' "$T/log" && break; sleep 0.1; done
+  grep -q '업데이트 확인 실패: 시간 초과' "$T/log" || { echo "  시간 초과 로그 없음"; grep 업데이트 "$T/log" | tail -3; return 1; }
+  (( SECONDS - t0 <= 6 )) || { echo "  시간 초과가 늦음 ($((SECONDS - t0))초)"; return 1; }
+  [[ "$(grep -c '업데이트 알림' "$T/log")" == 1 ]] || { echo "  실패인데 알림"; return 1; }
+  ! grep -q '안내 줄 상태: info' <(sed -n '/업데이트 확인 실패/,$p' "$T/log") || { echo "  실패인데 정보 상태"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  expect_quiet || return 1
+  # 확인하는 도중에 닫아도 기다리지 않는다.
+  sed -i 's/^last_check = .*/last_check = 1/' "$st"
+  local n; n=$(fr_requests /latest)
+  EXTRA_ENV="LMP_UPDATE_CHECK=1 LMP_UPDATE_URL=$FR_URL/latest" start "$T/p.md" || return 1
+  for i in $(seq 40); do [[ "$(fr_requests /latest)" -gt "$n" ]] && break; sleep 0.05; done
+  [[ "$(fr_requests /latest)" -gt "$n" ]] || { echo "  확인 요청이 오지 않음"; return 1; }
+  t0=$(date +%s%N)
+  key ctrl+Return; wait_exit 2; expect_rc 0 || return 1
+  (( ($(date +%s%N) - t0) / 1000000 < 1500 )) || { echo "  닫기가 확인을 기다림"; return 1; }
+  expect_quiet
+}
+
+t_update_check_off() {   # UPD-5: [update] check = false, LMP_UPDATE_CHECK=0이면 확인하지 않는다
+  new_case update_check_off
+  fr_start "$T/srv" || return 1
+  fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
+  printf 'x' >"$T/p.md"
+  write_config <<'EOF2'
+[update]
+check = false
+EOF2
+  EXTRA_ENV="LMP_UPDATE_CHECK=1 LMP_UPDATE_URL=$FR_URL/latest" start "$T/p.md" || return 1
+  sleep 0.8
+  grep -q '업데이트 확인: 설정에서 꺼짐' "$T/log" || { echo "  설정 꺼짐 로그 없음"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  write_config </dev/null
+  EXTRA_ENV="LMP_UPDATE_URL=$FR_URL/latest" start "$T/p.md" || return 1
+  sleep 0.8
+  grep -q '업데이트 확인: LMP_UPDATE_CHECK=0이라 끔' "$T/log" || { echo "  환경 변수 꺼짐 로그 없음"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  [[ "$(fr_requests /latest)" == 0 ]] || { echo "  꺼져 있는데 요청함"; return 1; }
+  [[ ! -e "$T/home/.local/state/lmp/update-check.toml" ]] || { echo "  꺼져 있는데 상태 파일"; return 1; }
+  ! grep -q '안내 줄 상태: info' "$T/log" || { echo "  정보 상태"; return 1; }
 }
 
 t_settings_window() {   # SET-1/3/4/5/8: 설정 창만 뜨고, 바꾸면 바로 파일에 쓰며 주석·순서를 지킨다
@@ -2597,7 +2683,8 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   image_cleanup image_button_dialog image_drop
   table_indent_first_line table_twin_prefix table_quoted lone_cr_paste
   hist_search_preedit_enter hist_paste_in_panel
-  image_close_wait image_panel_defer image_doc_replaced image_cleanup_drafts)
+  image_close_wait image_panel_defer image_doc_replaced image_cleanup_drafts
+  update_notice update_check_off)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")
@@ -2617,6 +2704,7 @@ for c in "${CASES[@]}"; do
     kill_case
   fi
   # 남은 프로세스 정리
+  fr_stop_all
   pkill -9 -f "$WORK/lmp" 2>/dev/null
   sleep 0.1
 done

@@ -88,7 +88,10 @@ pub fn decide(env: EnvFn, args: &[OsString], pid: u32, ppid: u32) -> Action {
     }
     match crate::cli::mode(args) {
         // D29: 설치·삭제는 화면이 없어도 된다 (gsettings 확인만 install.rs가 건너뜀).
-        Mode::Help | Mode::Version | Mode::Install | Mode::Uninstall => Action::Continue,
+        // UPD-1: `lmp update`도 화면 없이 (SSH).
+        Mode::Help | Mode::Version | Mode::Install | Mode::Uninstall | Mode::Update => {
+            Action::Continue
+        }
         Mode::Settings => Action::Fail(
             "lmp: 화면이 없어 설정 창을 열 수 없습니다 (WAYLAND_DISPLAY·DISPLAY가 비어 있음)"
                 .into(),
@@ -257,5 +260,9 @@ mod tests {
         assert_eq!(decide(&e, &a(&["--uninstall"]), 1, 0), Action::Continue);
         assert_eq!(decide(&e, &a(&["--help"]), 1, 0), Action::Continue);
         assert_eq!(decide(&e, &a(&["-V"]), 1, 0), Action::Continue);
+        assert_eq!(
+            decide(&e, &a(&["--update", "--check"]), 1, 0),
+            Action::Continue
+        );
     }
 }

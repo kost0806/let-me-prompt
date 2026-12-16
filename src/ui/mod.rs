@@ -795,6 +795,7 @@ impl Editor {
                 glib::idle_add_local_full(glib::Priority::LOW, move || {
                     if let Some(ed) = w.upgrade() {
                         ed.run_checks(notice.clone());
+                        ed.start_update_check();
                     }
                     glib::ControlFlow::Break
                 });
@@ -845,6 +846,34 @@ impl Editor {
             "시작 뒤 확인 {:.1}ms",
             t.elapsed().as_secs_f64() * 1000.0
         ));
+    }
+
+    /// UPD-5: 하루 한 번 새 버전 확인. 첫 화면 뒤(`run_checks` 다음)에 백그라운드 스레드에서 하고,
+    /// 새 버전이 있으면 안내 줄 정보 상태로 알린다. 실패는 로그만. 창을 닫을 때 기다리지 않는다
+    /// (프로세스가 끝나면 스레드도 끝남). 시험용 `LMP_UPDATE_CHECK=0`이면 끈다.
+    fn start_update_check(self: &Rc<Self>) {
+        if !self.config.update_check {
+            crate::logging::log("업데이트 확인: 설정에서 꺼짐");
+            return;
+        }
+        if crate::update::disabled_by_env(&paths::real_env) {
+            crate::logging::log("업데이트 확인: LMP_UPDATE_CHECK=0이라 끔");
+            return;
+        }
+        let w = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            let found = gio::spawn_blocking(|| {
+                crate::update::background_check(&paths::real_env, crate::update::now_s())
+            })
+            .await
+            .ok()
+            .flatten();
+            if let (Some(v), Some(ed)) = (found, w.upgrade()) {
+                let msg = format!("새 버전 {v}가 있어요");
+                crate::logging::log(&format!("업데이트 알림: {msg}"));
+                ed.hint.show_info(&msg, UPDATE_COMMAND);
+            }
+        });
     }
 
     /// 안내 줄 잠깐 알림 (노란색, 몇 초 뒤 사라짐).
@@ -1236,10 +1265,19 @@ fn history_tip(open: bool, shortcut: &str) -> String {
     }
 }
 
-/// [명령 복사]: 클립보드에 명령을 넣고 잠깐 "복사했어요"로 바꾼다 (WIN-11).
+/// 새 버전 알림의 명령 (UPD-5).
+const UPDATE_COMMAND: &str = "lmp update";
+
+/// [명령 복사]: 클립보드에 지금 정보 상태의 명령(WIN-11 gsettings, UPD-5 `lmp update`)을 넣고
+/// 잠깐 "복사했어요"로 바꾼다.
 fn buttons_copy(ed: &Rc<Editor>) {
-    ed.hint.copy.connect_clicked(|b| {
-        b.clipboard().set_text(checks::CENTER_COMMAND);
+    let w = Rc::downgrade(ed);
+    ed.hint.copy.connect_clicked(move |b| {
+        let cmd = w
+            .upgrade()
+            .and_then(|ed| ed.hint.info_command())
+            .unwrap_or_else(|| checks::CENTER_COMMAND.to_string());
+        b.clipboard().set_text(&cmd);
         crate::logging::log("명령을 클립보드에 복사함");
         b.set_label("복사했어요");
         let b = b.downgrade();
