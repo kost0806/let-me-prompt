@@ -58,6 +58,7 @@ new_case() {
 
 # start <인자...>: lmp를 띄우고 창이 뜰 때까지 기다린다.
 start() {
+  local frames; frames=$(grep -c '첫 프레임' "$T/log" 2>/dev/null); frames=${frames:-0}
   LMP_LOG="$T/log" HOME="$T/home" XDG_DATA_HOME="$T/data" XDG_RUNTIME_DIR="$T" \
     ${AS_USER:-} "$BIN" "$@" >"$T/stdout" 2>"$T/stderr" &
   PID=$!
@@ -70,6 +71,13 @@ start() {
   if [[ -z "$WID" ]]; then
     echo "  창이 뜨지 않음"; return 1
   fi
+  # 첫 프레임을 그릴 때까지 기다린다 (소프트웨어 GL은 셰이더 준비로 1초 가까이 걸릴 수 있다).
+  # 그 전에 보낸 키는 X 큐에 쌓였다가 처리되는데, xdotool이 한글처럼 키맵에 없는 글자를 위해
+  # 잠깐 바꿔 둔 키맵이 그사이 되돌려지면 글자가 빠진다.
+  for _ in $(seq 100); do
+    [[ "$(grep -c '첫 프레임' "$T/log" 2>/dev/null)" -gt "$frames" ]] && break
+    sleep 0.05
+  done
   xdotool windowfocus --sync "$WID" 2>/dev/null
   sleep 0.3
 }
@@ -139,7 +147,10 @@ t_korean() {   # UTF-8 한글 (IME가 아니라 xdotool 키심 입력)
   new_case korean
   printf '# 제목\n' >"$T/p.md"
   start "$T/p.md" || return 1
-  typ '한글 입력'
+  # xdotool은 키맵에 없는 글자마다 키맵을 잠깐 바꿨다 되돌린다. 렌더링이 느리면(소프트웨어 GL)
+  # 앞 글자를 처리하기 전에 키맵이 바뀌어 글자가 빠지므로 글자 사이를 넉넉히 둔다.
+  local ch
+  for ch in 한 글 ' ' 입 력; do xdotool type -- "$ch"; sleep 0.25; done
   key ctrl+Return
   wait_exit
   expect_rc 0 && expect_bytes "$T/p.md" '# 제목\n한글 입력'
@@ -254,6 +265,7 @@ t_sigterm() {   # EXIT-6
   printf 's' >"$T/p.md"
   start "$T/p.md" || return 1
   typ 'ig'
+  sleep 0.3   # 보낸 키가 처리된 뒤에 신호를 보낸다
   kill -TERM "$PID"
   wait_exit
   expect_rc 0 && expect_bytes "$T/p.md" 'sig' || return 1
@@ -265,6 +277,7 @@ t_sighup() {   # EXIT-6
   printf 'h' >"$T/p.md"
   start "$T/p.md" || return 1
   typ 'up'
+  sleep 0.3
   kill -HUP "$PID"
   wait_exit
   expect_rc 0 && expect_bytes "$T/p.md" 'hup'
@@ -426,10 +439,34 @@ t_history_dedupe() {   # HIST-1: 바로 앞과 같은 내용·빈 내용은 기�
   [[ "$(hist_count)" = 1 ]] || { echo "  빈 내용이 기록됨"; return 1; }
 }
 
+t_preedit_on_close() {   # EXIT-9 경로: 조합 중 Ctrl+Enter → 조합 문자열도 저장
+  # ibus가 없으므로 GTK 기본 입력기의 유니코드 입력(Ctrl+Shift+U)으로 조합 상태를 만든다.
+  # 이 입력기는 reset 때 조합을 확정하지 않고 지우므로, lmp가 추적해 둔 조합 문자열을
+  # 직접 넣는 대체 경로를 확인한다. (ibus-hangul의 실제 확정 동작은 여기서 검증 못 함)
+  new_case preedit
+  printf 'a' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+shift+u; typ 'ac0'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'auac0' || return 1
+  grep -q '조합 중 닫기' "$T/log" || { echo "  조합 상태를 못 봄"; return 1; }
+}
+
+t_preedit_discard() {   # Shift+Esc는 조합 중에도 버리고 종료 (EXIT-4)
+  new_case preedit_discard
+  printf 'a' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+shift+u; typ 'ac0'
+  key shift+Escape
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'a'
+}
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
-  unknown_options two_instances history_dedupe)
+  unknown_options two_instances history_dedupe preedit_on_close preedit_discard)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")
