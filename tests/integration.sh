@@ -294,7 +294,7 @@ t_close_button() {   # EXIT-1: ✕ = 저장하고 닫기
   start "$T/p.md" || return 1
   typ '1'
   local w; w=$(xdotool getwindowgeometry "$WID" | awk '/Geometry/ {split($2,a,"x"); print a[1]}')
-  xdotool mousemove --window "$WID" $(( w - 29 )) 26 click 1
+  xdotool mousemove --window "$WID" $(( w - 24 )) "$BAR_Y" click 1
   wait_exit
   expect_rc 0 && expect_bytes "$T/p.md" 'z1'
 }
@@ -505,10 +505,17 @@ t_preedit_discard() {   # Shift+Esc는 조합 중에도 버리고 종료 (EXIT-4
 }
 
 # --- 라이브 프리뷰 (1b) --------------------------------------------------------
-# 좌표는 창 기준 (xdotool --window). 본문 글자는 x=26부터, 14px 줄의 세로 가운데는 y = 77 + 23.5 × 줄 번호
+# 좌표는 창 기준 (xdotool --window). 본문 글자는 x=26부터, 14px 줄의 세로 가운데는 y = 65 + 23.5 × 줄 번호
 # (Xvfb, 창 관리자 없음, Noto Sans CJK KR 14px 기준. docs/DEV.md "통합 테스트 좌표" 참고).
 
 click_at() { xdotool mousemove --window "$WID" "$1" "$2" click 1; sleep 0.25; }
+# 상단 바 버튼 (창 기준, 600px 창). 상단 바 34px(시안 Main)의 세로 가운데와 각 버튼 가운데 x.
+# Xvfb는 창 관리자가 없어 GTK가 solid-csd 테두리(위·왼쪽 5px)를 둔다. 바 배치를 바꾸면 다시 잴 것.
+BAR_Y=21
+IMG_BTN_X=468
+HIST_BTN_X=504
+SET_BTN_X=540
+CLOSE_BTN_X=576
 
 # 마지막 태그 상태 로그(LMP_LOG_TAGS)에서 `줄:바이트` 위치의 태그 목록.
 tags_at() { grep -a '태그 ' "$T/log" | tail -1 | grep -o "\[$1 '[^']*' \[[^]]*\]" | head -1; }
@@ -523,7 +530,7 @@ t_preview_bytes_unchanged() {   # INT-5: 렌더링 상태로 커서를 이리저
   start "$T/p.md" || return 1
   key ctrl+Home Down Down Down Down Down Down Down Down Down Down Down Down Down Down Down
   key Up Up Up Up Up shift+Down shift+Down ctrl+End ctrl+Home
-  click_at 200 100; click_at 300 150; click_at 100 220
+  click_at 200 88; click_at 300 138; click_at 100 208
   key ctrl+Return
   wait_exit
   expect_rc 0 && expect_bytes "$T/p.md" "$PREVIEW_DOC" && expect_quiet || return 1
@@ -534,11 +541,11 @@ t_preview_click_position() {   # MD-R6: 렌더링된 줄을 클릭하면 클릭�
   new_case preview_click
   printf '**굵게** 일반\n두번째\n' >"$T/p.md"
   start "$T/p.md" || return 1
-  click_at 37 77      # 줄 0 '굵'의 오른쪽 절반 (숨긴 ** 뒤)
+  click_at 37 65      # 줄 0 '굵'의 오른쪽 절반 (숨긴 ** 뒤)
   typ 'Z'
-  click_at 27 100     # 줄 1 '두'의 왼쪽 절반
+  click_at 27 88      # 줄 1 '두'의 왼쪽 절반
   typ 'Y'
-  click_at 500 77     # 줄 0 끝 오른쪽
+  click_at 500 65     # 줄 0 끝 오른쪽
   typ 'E'
   key ctrl+Return
   wait_exit
@@ -582,8 +589,8 @@ t_preview_checkbox_toggle() {   # MD-6: 체크박스 클릭 → [ ]↔[x], 커�
   new_case preview_checkbox
   printf -- '- [ ] 할 일\n- [x] 한 일\n끝' >"$T/p.md"
   start "$T/p.md" || return 1
-  click_at 33 77       # 줄 0 상자
-  click_at 33 100      # 줄 1 상자
+  click_at 33 65       # 줄 0 상자
+  click_at 33 88       # 줄 1 상자
   typ 'T'              # 커서는 문서 끝 그대로
   key ctrl+Return
   wait_exit
@@ -594,7 +601,7 @@ t_preview_checkbox_undo() {   # 체크박스 토글은 실행 취소 한 번으�
   new_case preview_checkbox_undo
   printf -- '- [ ] 할 일\n끝' >"$T/p.md"
   start "$T/p.md" || return 1
-  click_at 33 77
+  click_at 33 65
   key ctrl+z
   key ctrl+Return
   wait_exit
@@ -915,7 +922,7 @@ t_settings_button_detached() {   # SET-2, D12: 설정 버튼 → 따로 떨어�
   new_case settings_button
   printf 'a' >"$T/p.md"
   start "$T/p.md" || return 1
-  xdotool mousemove --window "$WID" 535 26 click 1
+  xdotool mousemove --window "$WID" "$SET_BTN_X" "$BAR_Y" click 1
   local sp="" i
   for i in $(seq 60); do sp=$(pgrep -f "^$BIN --settings" | head -1); [[ -n "$sp" ]] && break; sleep 0.05; done
   [[ -n "$sp" ]] || { echo "  설정 프로세스가 없음"; return 1; }
@@ -956,7 +963,7 @@ t_settings_button_pipe() {   # SET-2: 파이프 모드에서 설정 창이 떠 �
   [[ -n "$WID" ]] || { echo "  창이 뜨지 않음"; return 1; }
   for i in $(seq 100); do grep -q '첫 프레임' "$T/log" 2>/dev/null && break; sleep 0.05; done
   xdotool windowfocus --sync "$WID"; sleep 0.3
-  xdotool mousemove --window "$WID" 535 26 click 1
+  xdotool mousemove --window "$WID" "$SET_BTN_X" "$BAR_Y" click 1
   local sp=""; for i in $(seq 60); do sp=$(pgrep -f "^$BIN --settings" | head -1); [[ -n "$sp" ]] && break; sleep 0.05; done
   [[ -n "$sp" ]] || { echo "  설정 프로세스가 없음"; return 1; }
   sleep 0.5
@@ -973,8 +980,8 @@ t_settings_button_pipe() {   # SET-2: 파이프 모드에서 설정 창이 떠 �
 # --- 3단계: 표 격자·라이브 프리뷰 결함·설정 창 하나만 ------------------------------
 
 # 창 기준 좌표: 보이는 영역 위 기준 y(LMP_LOG_LINE_Y 로그 값) → 창 y는 +51, 버퍼 x → 창 x는 +5
-# (Xvfb, 창 관리자 없음, 600×320, 상단 바 34px. 레이아웃을 바꾸면 다시 잴 것.)
-WIN_Y0=51
+# (Xvfb, 창 관리자 없음 = solid-csd 테두리 5px, 600×320, 상단 바 34px. 레이아웃을 바꾸면 다시 잴 것.)
+WIN_Y0=39
 WIN_X0=5
 # 마지막 "줄 위치" 로그에서 줄 $1의 y (보이는 영역 위 기준).
 line_y() { grep -a '줄 위치 ' "$T/log" | tail -1 | grep -o " $1=[-0-9?]*" | cut -d= -f2; }
@@ -1047,7 +1054,7 @@ t_table_bytes_unchanged() {   # INT-5: 표가 있는 문서(CRLF, BOM)를 격자
   start "$T/p.md" || return 1
   key ctrl+Home Down Down Down Down Down Down Down Down Down Down Down Down
   key Up Up Up Up Up Up shift+Down shift+Down ctrl+End
-  click_at 100 110; click_at 200 160; click_at 300 200
+  click_at 100 98; click_at 200 148; click_at 300 188
   key ctrl+z ctrl+z ctrl+End
   grep -aq '너비 제한 Some' "$T/log" || { echo "  넓은 표를 창 너비로 재지 않음"; return 1; }
   key ctrl+Return
@@ -1089,7 +1096,7 @@ import sys
 from PIL import Image
 im = Image.open(sys.argv[1]).convert("L")
 best = 0
-for y in range(66, 84):
+for y in range(54, 72):
     run = 0
     for x in range(20, 300):
         if im.getpixel((x, y)) < 110:
@@ -1191,7 +1198,7 @@ t_settings_button_once() {   # 설정 버튼을 여러 번 눌러도 설정 창�
   printf 'a' >"$T/p.md"
   start "$T/p.md" || return 1
   local e1=$PID w1=$WID
-  local i; for i in 1 2 3; do xdotool mousemove --window "$w1" 535 26 click 1; sleep 0.4; done
+  local i; for i in 1 2 3; do xdotool mousemove --window "$w1" "$SET_BTN_X" "$BAR_Y" click 1; sleep 0.4; done
   local sp=""; for i in $(seq 60); do sp=$(pgrep -f "^$BIN --settings" | head -1); [[ -n "$sp" ]] && break; sleep 0.05; done
   [[ -n "$sp" ]] || { echo "  설정 프로세스가 없음"; return 1; }
   sleep 1
@@ -1210,7 +1217,7 @@ t_settings_button_once() {   # 설정 버튼을 여러 번 눌러도 설정 창�
 
 # --- 4a단계: 기록 패널 (HIST-3~6, HIST-8, HIST-9, D20, D24) ---------------------
 # 창 기준 좌표 (600×320, 창 관리자 없음, Noto Sans CJK KR에서 잰 값. 패널 배치를 바꾸면 다시 잴 것)
-HIST_BTN=(499 26)      # 상단 바 기록 버튼
+HIST_BTN=("$HIST_BTN_X" "$BAR_Y")   # 상단 바 기록 버튼
 PIN_BTN=(286 255)      # [☆ 고정]
 REPLACE_BTN=(419 255)  # [전체 바꾸기]
 INSERT_BTN=(517 255)   # [커서 위치에 넣기]
@@ -1393,7 +1400,7 @@ t_hist_window_close_in_panel() {   # HIST-5: 패널이 열린 채 ✕ = 저장�
   start "$T/p.md" || return 1
   typ 'w'
   key ctrl+r
-  xdotool mousemove --window "$WID" 571 26 click 1
+  xdotool mousemove --window "$WID" "$CLOSE_BTN_X" "$BAR_Y" click 1
   wait_exit
   expect_rc 0 && expect_bytes "$T/p.md" 'doc\nw'
 }
@@ -1928,6 +1935,485 @@ open('$sm/p.md','wb').write(s+b'.'*(4095-len(s))+b'\n')"
   [[ $ok = 1 ]]
 }
 
+# --- 4b단계: 이미지 (IMG-1~7, MD-12) ---------------------------------------
+
+CLIP="${CLIP_OFFER:-$ROOT/target/release/examples/clip_offer}"
+CLIP_PID=""
+img_dir() { echo "$T/home/.cache/lmp/images"; }
+img_files() { ls "$(img_dir)" 2>/dev/null | grep -v '^\.' ; }
+# make_png 파일 가로 세로 [색]
+make_png() { convert -size "$2x$3" "xc:${4:-#3584e4}" "$1" 2>/dev/null; }
+# 클립보드에 올리고 그대로 둔다 (테스트 끝에 clip_stop). xclip은 형식 하나만, clip_offer는 여러 형식.
+clip_xclip() { xclip -quiet -selection clipboard "$@" >/dev/null 2>&1 & CLIP_PID=$!; sleep 0.3; }
+clip_multi() {
+  [[ -x "$CLIP" ]] || { echo "  clip_offer가 없음 (cargo build --release --example clip_offer)"; return 1; }
+  "$CLIP" "$@" >"$T/clip.out" 2>&1 & CLIP_PID=$!
+  for _ in $(seq 60); do grep -q ready "$T/clip.out" 2>/dev/null && break; sleep 0.05; done
+  sleep 0.2
+}
+# win_px <x> <y>: 창 안 한 점의 색 (rrggbb)
+win_px() {
+  import -window "$WID" "$T/px.png" 2>/dev/null
+  python3 -c 'import sys; from PIL import Image; print("%02x%02x%02x" % Image.open(sys.argv[1]).convert("RGB").getpixel((int(sys.argv[2]), int(sys.argv[3]))))' "$T/px.png" "$1" "$2"
+}
+clip_stop() { [[ -n "$CLIP_PID" ]] && kill "$CLIP_PID" 2>/dev/null; wait "$CLIP_PID" 2>/dev/null; CLIP_PID=""; }
+wait_log() { local i; for i in $(seq "${2:-60}"); do grep -aq -- "$1" "$T/log" 2>/dev/null && return 0; sleep 0.05; done; echo "  로그에 '$1' 없음"; return 1; }
+# 저장된 문서가 이 줄을 갖는지
+doc_has_line() { grep -qxF -- "$2" "$1" || { echo "  '$2' 줄 없음:"; sed 's/^/    | /' "$1"; return 1; }; }
+
+t_image_paste() {   # IMG-1·2·6: 클립보드 그림 → PNG 저장(0700/0600) + 커서 자리 링크 + 안내 줄
+  new_case image_paste
+  printf '설정 화면이 잘려 보여.\n' >"$T/p.md"
+  make_png "$T/clip.png" 390 844 || { echo "  convert 실패"; return 1; }
+  start "$T/p.md" || return 1
+  clip_xclip -t image/png -i "$T/clip.png"
+  key ctrl+v
+  wait_log '이미지 링크 넣음' || { clip_stop; return 1; }
+  clip_stop
+  local f; f=$(img_files)
+  [[ $(echo "$f" | wc -l) = 1 && "$f" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}\.png$ ]] || { echo "  파일 이름: $f"; return 1; }
+  local m; m=$(stat -c %a "$(img_dir)"); [[ "$m" = 700 ]] || { echo "  폴더 권한 $m"; return 1; }
+  m=$(stat -c %a "$(img_dir)/$f"); [[ "$m" = 600 ]] || { echo "  파일 권한 $m"; return 1; }
+  python3 - "$(img_dir)/$f" "$T/clip.png" <<'PY' || { echo "  저장한 그림이 다름"; return 1; }
+import sys
+from PIL import Image
+a, b = (Image.open(p).convert("RGBA") for p in sys.argv[1:3])
+sys.exit(0 if a.size == b.size and a.tobytes() == b.tobytes() else 1)
+PY
+  grep -aq '안내 줄 알림: 이미지를 저장하고 링크를 넣었어요 · 390×844 · ' "$T/log" || { echo "  안내 줄 알림 없음"; grep -a '알림' "$T/log"; return 1; }
+  grep -aq '안내 줄 상태: notice' "$T/log" || { echo "  안내 줄 상태가 바뀌지 않음"; return 1; }
+  shot image_paste
+  # 알림이 보이는 동안 이미지 버튼 강조 (시안 ImagePaste: #e3edfb 바탕).
+  local c; c=$(win_px $((IMG_BTN_X - 12)) "$BAR_Y")
+  [[ "$c" = e3edfb ]] || { echo "  이미지 버튼 강조 없음 ($c)"; return 1; }
+  # 몇 초 뒤 기본 상태로.
+  sleep 4.3
+  grep -a '안내 줄 상태' "$T/log" | tail -1 | grep -q 'default' || { echo "  알림이 사라지지 않음"; return 1; }
+  c=$(win_px $((IMG_BTN_X - 12)) "$BAR_Y")
+  [[ "$c" = f6f6f8 ]] || { echo "  알림이 사라진 뒤에도 버튼 색 $c"; return 1; }
+  key Return
+  typ 'next'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  expect_bytes "$T/p.md" "설정 화면이 잘려 보여.\n![이미지 1]($(img_dir)/$f)\nnext" || return 1
+  # 두 번째 붙여넣기는 순번 2 (IMG-2 N).
+  start "$T/p.md" || return 1
+  clip_xclip -t image/png -i "$T/clip.png"
+  key ctrl+End ctrl+v
+  wait_log '이미지 링크 넣음' || { clip_stop; return 1; }
+  clip_stop
+  key ctrl+Return; wait_exit
+  tail -1 "$T/p.md" | grep -q '^!\[이미지 2\](/' || { echo "  두 번째 순번:"; tail -2 "$T/p.md"; return 1; }
+}
+
+t_image_paste_text_first() {   # IMG-1: 글자와 그림이 같이 있으면 글자 (오피스 표 복사)
+  new_case image_text_first
+  printf 'x' >"$T/p.md"
+  make_png "$T/clip.png" 20 20 || return 1
+  start "$T/p.md" || return 1
+  clip_multi --text '표 글자' --png "$T/clip.png" || return 1
+  key ctrl+v
+  sleep 0.5
+  clip_stop
+  grep -aq '붙여넣기 형식: .*글자 true, 그림 true' "$T/log" || { echo "  두 형식이 같이 오지 않음:"; grep -a '붙여넣기 형식' "$T/log"; return 1; }
+  [[ -z "$(img_files)" ]] || { echo "  이미지를 저장함: $(img_files)"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'x표 글자'
+}
+
+t_image_paste_uri_list() {   # IMG-3: 파일 관리자에서 복사한 이미지 파일 → 이미지 폴더로 복사 + 링크, 이미지가 아니면 거절
+  new_case image_uri
+  printf '' >"$T/p.md"
+  mkdir -p "$T/src dir"
+  convert -size 64x48 xc:red "$T/src dir/사진 1.jpg" || return 1
+  printf 'hello' >"$T/src dir/notes.txt"
+  start "$T/p.md" || return 1
+  # 이미지 + 이미지가 아닌 파일.
+  clip_xclip -t text/uri-list -i <(printf 'file://%s\r\nfile://%s\r\n' "$(python3 -c 'import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1]))' "$T/src dir/사진 1.jpg")" "$T/src%20dir/notes.txt")
+  key ctrl+v
+  wait_log '이미지 링크 넣음' || { clip_stop; return 1; }
+  clip_stop
+  local f; f=$(img_files)
+  [[ $(echo "$f" | wc -l) = 1 && "$f" == *.jpg ]] || { echo "  복사한 파일: $f"; return 1; }
+  cmp -s "$(img_dir)/$f" "$T/src dir/사진 1.jpg" || { echo "  복사한 내용이 다름"; return 1; }
+  [[ "$(stat -c %a "$(img_dir)/$f")" = 600 ]] || { echo "  권한 $(stat -c %a "$(img_dir)/$f")"; return 1; }
+  grep -aq '64×48 · .* · 이미지가 아닌 파일 1개는 뺐어요' "$T/log" || { echo "  안내:"; grep -a '알림' "$T/log"; return 1; }
+  # 원본을 지워도 링크는 이미지 폴더를 가리킨다.
+  rm "$T/src dir/사진 1.jpg"
+  # 이미지가 아닌 파일만: 거절 안내 (경고 색), 아무것도 넣지 않음.
+  clip_xclip -t text/uri-list -i <(printf 'file://%s\r\n' "$T/src%20dir/notes.txt")
+  key ctrl+v
+  wait_log '안내 줄 알림: 이미지 파일만 넣을 수 있어요' || { clip_stop; return 1; }
+  clip_stop
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" "![이미지 1]($(img_dir)/$f)"
+}
+
+t_image_undo() {   # IMG-6: Ctrl+Z 한 번 = 링크만 지움 (앞서 친 글자·파일은 그대로, 뒤에 친 글자와 합치지 않음)
+  new_case image_undo
+  printf '앞\n' >"$T/p.md"
+  make_png "$T/clip.png" 30 30 || return 1
+  start "$T/p.md" || return 1
+  typ 'abc'
+  clip_xclip -t image/png -i "$T/clip.png"
+  key ctrl+v
+  wait_log '이미지 링크 넣음' || { clip_stop; return 1; }
+  clip_stop
+  key ctrl+z
+  sleep 0.3
+  grep -a '안내 줄 상태' "$T/log" | tail -1 | grep -q 'default' || { echo "  되돌린 뒤에도 알림이 남음"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '앞\nabc' || return 1
+  # 붙여 넣은 바로 뒤에 친 글자는 따로 되돌린다 (GTK가 넣기와 합치지 않게).
+  start "$T/p.md" || return 1
+  clip_xclip -t image/png -i "$T/clip.png"
+  key ctrl+v
+  wait_log '이미지 링크 넣음' || { clip_stop; return 1; }
+  clip_stop
+  typ 'x'
+  key ctrl+z
+  key ctrl+Return; wait_exit
+  expect_rc 0 || return 1
+  tail -1 "$T/p.md" | grep -q '^!\[이미지 1\](/.*\.png)$' || { echo "  첫 Ctrl+Z가 링크까지 지움:"; cat "$T/p.md"; return 1; }
+  [[ -n "$(img_files)" ]] || { echo "  파일까지 지워짐 (IMG-7 정리 때 지울 것)"; return 1; }
+}
+
+t_image_thumbnail() {   # IMG-5, MD-12: 커서 밖 썸네일(자리·접기), 커서 줄은 원문 링크, 썸네일 클릭 → 그 줄
+  new_case image_thumb
+  make_png "$T/a.png" 1280 720 || return 1
+  printf "첫 줄\n![이미지 1](%s)\n끝" "$T/a.png" >"$T/p.md"
+  cp "$T/p.md" "$T/orig.md"
+  export LMP_LOG_TAGS=1
+  start "$T/p.md" || return 1
+  wait_log '썸네일 반영' || return 1
+  sleep 0.2
+  local t; t=$(tags_at 1:0)
+  [[ "$t" == *lmp-Hidden* && "$t" == *lmp-Collapse* && "$t" == *lmp-blockh-* ]] || { echo "  커서 밖 이미지 줄이 썸네일 상태가 아님: $t"; return 1; }
+  local h; h=$(echo "$t" | grep -o 'lmp-blockh-[0-9]*' | grep -o '[0-9]*$')
+  [[ "$h" -ge 110 && "$h" -le 124 ]] || { echo "  썸네일 자리 높이 $h"; return 1; }
+  grep -aq "썸네일: $T/a.png 1280×720 Png" "$T/log" || { echo "  디코딩 로그 없음"; return 1; }
+  # 디코딩은 첫 프레임 뒤에 시작 (NFR-2).
+  local nf nd; nf=$(grep -an '첫 프레임' "$T/log" | head -1 | cut -d: -f1); nd=$(grep -an '썸네일 디코딩 시작' "$T/log" | head -1 | cut -d: -f1)
+  [[ -n "$nf" && -n "$nd" && "$nd" -gt "$nf" ]] || { echo "  디코딩이 첫 프레임 전에 시작함 ($nf / $nd)"; return 1; }
+  shot image_thumb
+  # 위로 한 줄 → 이미지 줄 = 원문 링크 (기호 색, 숨김 없음).
+  key Up
+  t=$(tags_at 1:0)
+  [[ "$t" == *lmp-Syntax* && "$t" != *lmp-Hidden* && "$t" != *lmp-blockh-* ]] || { echo "  커서 줄이 원문 링크가 아님: $t"; return 1; }
+  shot image_raw
+  key Up      # 첫 줄 → 다시 썸네일
+  t=$(tags_at 1:0)
+  [[ "$t" == *lmp-blockh-* ]] || { echo "  나왔는데 썸네일로 돌아가지 않음: $t"; return 1; }
+  # 썸네일 클릭 → 그 줄 처음으로 커서 (MD-R6). 첫 줄 아래 썸네일 가운데쯤.
+  click_at 80 128
+  grep -aq '블록 클릭 → 1:0' "$T/log" || { echo "  썸네일 클릭이 그 줄로 가지 않음"; grep -a '블록 클릭' "$T/log"; return 1; }
+  t=$(tags_at 1:0)
+  [[ "$t" == *lmp-Syntax* && "$t" != *lmp-blockh-* ]] || { echo "  클릭 뒤 원문이 아님: $t"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && cmp -s "$T/p.md" "$T/orig.md" || { echo "  바이트가 바뀜"; return 1; }
+}
+
+t_image_missing() {   # IMG-5: 파일이 없거나 못 읽으면 원문 링크 + "이미지를 찾을 수 없음"
+  new_case image_missing
+  printf 'not an image' >"$T/bad.png"
+  printf "글\n![없음](%s)\n![깨짐](%s)\n끝" "$T/none.png" "$T/bad.png" >"$T/p.md"
+  export LMP_LOG_TAGS=1
+  start "$T/p.md" || return 1
+  wait_log "썸네일 없음: $T/bad.png" || return 1
+  sleep 0.3
+  local l t
+  for l in 1 2; do
+    t=$(tags_at $l:0)
+    [[ "$t" == *lmp-img-note* && "$t" == *lmp-Syntax* && "$t" != *lmp-Hidden* && "$t" != *lmp-blockh-* ]] || { echo "  줄 $l이 원문 + 안내가 아님: $t"; return 1; }
+  done
+  shot image_missing
+  # 나중에 파일이 생기면 (다시 확인 간격 3초 뒤 그 줄을 다시 칠할 때) 썸네일.
+  make_png "$T/none.png" 40 30 || return 1
+  sleep 3.2
+  key ctrl+Home Down Down Down   # 줄 1을 지나가며 다시 칠하게
+  key ctrl+End
+  wait_log "썸네일: $T/none.png 40×30" 80 || return 1
+  sleep 0.3
+  t=$(tags_at 1:0)
+  [[ "$t" == *lmp-blockh-* && "$t" != *lmp-img-note* ]] || { echo "  생긴 파일이 썸네일로 바뀌지 않음: $t"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0
+}
+
+t_image_cleanup() {   # IMG-7: 보관 기간이 지난 이미지 삭제, 고정 기록·현재 문서가 참조하는 것과 최근 것은 남김
+  new_case image_cleanup
+  mkdir -p "$(img_dir)"; chmod 700 "$(img_dir)"
+  local D; D=$(img_dir)
+  local f
+  for f in 20261101-000000-0001.png 20261101-000000-0002.png 20261101-000000-0003.jpg 20261215-000000-0004.png; do printf 'x' >"$D/$f"; done
+  printf 'x' >"$D/notes.txt"
+  # 고정 기록: lmp로 한 번 남긴 뒤 머리줄 pinned를 true로.
+  printf '고정할 글 ![a](%s)\n' "$D/20261101-000000-0002.png" >"$T/old.md"
+  start "$T/old.md" || return 1
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  local e; e=$(hist_latest)
+  sed -i '1s/"pinned":false/"pinned":true/' "$e"
+  grep -q '"pinned":true' "$e" || { echo "  고정 기록을 만들지 못함"; return 1; }
+  # 고정 안 한 기록이 참조하는 것은 지운다 (0001).
+  touch -d '10 days ago' "$D/20261101-000000-0001.png" "$D/20261101-000000-0002.png" "$D/20261101-000000-0003.jpg" "$D/notes.txt"
+  printf '지금 문서 ![b](%s)\n' "$D/20261101-000000-0003.jpg" >"$T/p.md"
+  start "$T/p.md" || return 1
+  wait_log '이미지 정리 (보관 7일)' || return 1
+  grep -aq 'removed: 1, kept_protected: 2, kept_recent: 1' "$T/log" || { echo "  정리 결과:"; grep -a '이미지 정리' "$T/log" | tail -1; return 1; }
+  local nf nc; nf=$(grep -an '첫 프레임' "$T/log" | tail -1 | cut -d: -f1); nc=$(grep -an '이미지 정리' "$T/log" | tail -1 | cut -d: -f1)
+  [[ "$nc" -gt "$nf" ]] || { echo "  정리가 첫 프레임 전에 돌았음"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  [[ ! -e "$D/20261101-000000-0001.png" ]] || { echo "  오래된 이미지가 남음"; return 1; }
+  for f in 20261101-000000-0002.png 20261101-000000-0003.jpg 20261215-000000-0004.png notes.txt; do
+    [[ -e "$D/$f" ]] || { echo "  $f가 지워짐"; return 1; }
+  done
+  # 보관 기간 설정 (30일)이면 아무것도 지우지 않는다.
+  touch -d '10 days ago' "$D/20261215-000000-0004.png"
+  write_config <<'EOF'
+[images]
+keep_days = 30
+EOF
+  printf 'x' >"$T/q.md"
+  start "$T/q.md" || return 1
+  wait_log '이미지 정리 (보관 30일): Ok(CleanupReport { removed: 0' || return 1
+  key ctrl+Return; wait_exit; expect_rc 0
+}
+
+t_image_button_dialog() {   # IMG-4: 이미지 버튼 → 파일 선택 창 → 고른 파일을 복사해 링크 (포털 없음: GTK 자체 대화상자)
+  new_case image_dialog
+  printf '' >"$T/p.md"
+  make_png "$T/pick.png" 50 40 || return 1
+  start "$T/p.md" || return 1
+  xdotool mousemove --window "$WID" "$IMG_BTN_X" "$BAR_Y" click 1
+  wait_log '파일 선택 창 열기' || return 1
+  local dw=""; for _ in $(seq 60); do dw=$(xdotool search --onlyvisible --pid "$PID" 2>/dev/null | grep -v "^$WID$" | head -1); [[ -n "$dw" ]] && break; sleep 0.1; done
+  [[ -n "$dw" ]] || { echo "  파일 선택 창이 뜨지 않음"; return 1; }
+  sleep 0.8
+  # 한 번에 안 되면 다시 (파일 선택 창의 경로 칸이 늦게 준비될 수 있다).
+  local try
+  for try in 1 2 3; do
+    xdotool windowfocus --sync "$dw" 2>/dev/null; sleep 0.2
+    # 경로는 붙여 넣는다 (한 글자씩 치면 자동 완성이 글자 사이에 끼어든다).
+    clip_stop; clip_xclip -i <(printf '%s' "$T/pick.png")
+    key ctrl+l ctrl+a ctrl+v; sleep 0.6
+    key End
+    shot image_dialog
+    key Return
+    for _ in $(seq 40); do grep -aq '이미지 링크 넣음' "$T/log" && break 2; sleep 0.05; done
+  done
+  clip_stop
+  wait_log '이미지 링크 넣음' 20 || return 1
+  sleep 0.2
+  xdotool windowfocus --sync "$WID" 2>/dev/null; sleep 0.2
+  key ctrl+Return; wait_exit
+  local f; f=$(img_files)
+  [[ "$f" == *.png ]] || { echo "  복사한 파일: $f"; return 1; }
+  expect_rc 0 && expect_bytes "$T/p.md" "![이미지 1]($(img_dir)/$f)"
+}
+
+t_image_drop() {   # IMG-3: 파일을 끌어다 놓으면 이미지 폴더로 복사 + 놓은 자리에 링크, 이미지가 아니면 거절
+  new_case image_drop
+  local DS="${DRAG_SOURCE:-$ROOT/target/release/examples/drag_source}"
+  [[ -x "$DS" ]] || { echo "  drag_source가 없음 (cargo build --release --example drag_source)"; return 1; }
+  printf '앞 줄\n뒤 줄' >"$T/p.md"
+  make_png "$T/d.png" 64 48 || return 1
+  printf 'hello' >"$T/n.txt"
+  start "$T/p.md" || return 1
+  local g; g=$(win_geom "$WID"); local wx wy; read -r wx wy _ _ <<<"$g"
+  drag_file() {   # drag_file 파일...: 화면 왼쪽 위 창에서 끌어 lmp 첫 줄 끝 근처에 놓는다
+    "$DS" "$@" >"$T/ds.out" 2>/dev/null & local sp=$!
+    for _ in $(seq 60); do grep -q ready "$T/ds.out" 2>/dev/null && break; sleep 0.1; done
+    local sw; sw=$(xdotool search --onlyvisible --pid "$sp" | head -1)
+    xdotool windowmove "$sw" 0 0; sleep 0.3
+    xdotool mousemove 100 60 mousedown 1; sleep 0.2
+    local i; for i in 1 2 3 4 5 6 7 8; do xdotool mousemove $(( 100 + (wx + 300 - 100) * i / 8 )) $(( 60 + (wy + 65 - 60) * i / 8 )); sleep 0.08; done
+    sleep 0.3; xdotool mousemove $(( wx + 300 )) $(( wy + 65 )); sleep 0.3
+    xdotool mouseup 1; sleep 0.8
+    kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
+  }
+  drag_file "$T/d.png"
+  wait_log '이미지 링크 넣음' || return 1
+  grep -aq '끌어다 놓기: 파일 1개' "$T/log" || return 1
+  local f; f=$(img_files)
+  [[ "$f" == *.png ]] && cmp -s "$(img_dir)/$f" "$T/d.png" || { echo "  복사한 파일: $f"; return 1; }
+  drag_file "$T/n.txt"
+  wait_log '안내 줄 알림: 이미지 파일만 넣을 수 있어요' || return 1
+  [[ $(img_files | wc -l) = 1 ]] || { echo "  이미지가 아닌 파일을 복사함"; return 1; }
+  xdotool windowfocus --sync "$WID"; sleep 0.2
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" "앞 줄\n![이미지 1]($(img_dir)/$f)\n뒤 줄"
+}
+
+# --- F2: 화면·표 수정 ---------------------------------------------------------
+
+# 마지막 "블록 클릭" 로그의 "줄:바이트".
+last_hit() { grep -a '블록 클릭 → ' "$T/log" | tail -1 | sed 's/.*블록 클릭 → //'; }
+
+t_table_indent_first_line() {   # 치명 결함: 원문 표 첫 줄 앞에 공백을 넣어도 칸 맞춤 캐시가 밀린 위치를 쓰지 않는다 (NFR-8)
+  new_case table_indent
+  printf '| 가나 | b |\n|---|---|\n| 가나다라 | c |\n\n소중한 글 끝' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+End; typ 'XYZ'
+  key ctrl+Home          # 표 첫 줄 → 원문 + 칸 맞춤
+  sleep 0.3
+  key space; sleep 0.3
+  key space; sleep 0.3
+  typ '>'; key space; sleep 0.3   # 인용 표로 바뀜
+  key BackSpace BackSpace BackSpace BackSpace; sleep 0.3
+  alive || { wait "$PID"; echo "  죽음 (rc=$?)"; return 1; }
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_quiet && expect_no_midchar || return 1
+  expect_bytes "$T/p.md" '| 가나 | b |\n|---|---|\n| 가나다라 | c |\n\n소중한 글 끝XYZ'
+}
+
+TWIN_DOC='  | 가 | b |\n|---|---|\n| 가나다라 | c |\n\n| 가 | b |\n|---|---|\n| 가나다라 | c |\n\n끝'
+
+t_table_twin_prefix() {   # 치명 결함: 접두(첫 줄 들여쓰기)만 다른 같은 표 두 개 — 둘 사이를 오가고 격자를 눌러도 각자의 위치 (MD-R6, TBL-3)
+  new_case table_twin
+  printf -- "$TWIN_DOC" >"$T/p.md"
+  export LMP_LOG_LINE_Y=0,4
+  start "$T/p.md" || return 1
+  key ctrl+End; typ 'XYZ'
+  # 줄 이동으로 둘째 표(원문 + 칸 맞춤) → 첫째 표 → 다시 둘째 표.
+  key Up Up; sleep 0.2; key Up Up Up Up; sleep 0.2; key Down Down Down Down; sleep 0.2
+  key ctrl+End; sleep 0.3
+  # 격자 클릭: 첫 행 첫 칸 '가' 왼쪽 (셀 글자는 창 x 38부터).
+  local y; y=$(line_y 4)
+  [[ -n "$y" && "$y" != "?" ]] || { echo "  둘째 표 위치 로그 없음"; return 1; }
+  click_at 40 $(( WIN_Y0 + y + 13 ))
+  [[ "$(last_hit)" = 4:2 ]] || { echo "  둘째 표 클릭 → $(last_hit) (기대 4:2)"; return 1; }
+  typ 'Y'
+  key ctrl+End; sleep 0.3
+  # 표가 원문↔격자로 바뀔 때 커서 줄을 화면에 고정하느라(restore_anchor) 스크롤이 내려가 있을 수 있다
+  # (키가 한 프레임에 몇 개 들어가는지에 따라 달라짐). 휠로 맨 위로 올린 뒤 잰다.
+  xdotool mousemove --window "$WID" 300 150 click --repeat 6 --delay 30 4; sleep 0.4
+  y=$(line_y 0)
+  (( y >= 0 )) || { echo "  휠로 올려도 첫째 표가 화면 밖 (y=$y)"; return 1; }
+  click_at 40 $(( WIN_Y0 + y + 13 ))
+  [[ "$(last_hit)" = 0:4 ]] || { echo "  첫째 표 클릭 → $(last_hit) (기대 0:4)"; return 1; }
+  typ 'Z'
+  alive || { wait "$PID"; echo "  죽음 (rc=$?)"; return 1; }
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_quiet && expect_no_midchar || return 1
+  expect_bytes "$T/p.md" '  | Z가 | b |\n|---|---|\n| 가나다라 | c |\n\n| Y가 | b |\n|---|---|\n| 가나다라 | c |\n\n끝XYZ'
+}
+
+t_table_quoted() {   # 치명 결함: `>` 인용 안 표 — 격자 클릭 위치, 원문 칸 맞춤, 바로 뒤 같은 표(인용 아님)와 섞이지 않음
+  new_case table_quoted
+  printf '> | 가 | b |\n> |---|---|\n> | 가나다라 | c |\n\n| 가 | b |\n|---|---|\n| 가나다라 | c |\n\n끝' >"$T/p.md"
+  export LMP_LOG_LINE_Y=0,4
+  start "$T/p.md" || return 1
+  key ctrl+End; sleep 0.3
+  local y x hit ok=""
+  y=$(line_y 0)
+  [[ -n "$y" && "$y" != "?" ]] || { echo "  인용 표 위치 로그 없음"; return 1; }
+  # 인용 표는 왼쪽 여백만큼 오른쪽에 그려진다: 첫 칸 '가'를 찾을 때까지 오른쪽으로.
+  for x in 40 48 56 64 72 80; do
+    click_at "$x" $(( WIN_Y0 + y + 13 ))
+    hit=$(last_hit)
+    key ctrl+End; sleep 0.25; y=$(line_y 0)
+    [[ "$hit" = 0:4 ]] && { ok=$x; break; }
+    [[ "$hit" = 0:* ]] || { echo "  인용 표 클릭 → $hit"; return 1; }
+  done
+  [[ -n "$ok" ]] || { echo "  인용 표 첫 칸 '가'(0:4)에 닿지 않음 (마지막 $hit)"; return 1; }
+  click_at "$ok" $(( WIN_Y0 + y + 13 ))
+  typ 'Q'
+  key Down Down Down Down; sleep 0.2   # 아래 표로 (원문 + 칸 맞춤)
+  key Up Up Up Up; sleep 0.2
+  key ctrl+End; sleep 0.3
+  y=$(line_y 4)
+  click_at 40 $(( WIN_Y0 + y + 13 ))
+  [[ "$(last_hit)" = 4:2 ]] || { echo "  아래 표 클릭 → $(last_hit) (기대 4:2)"; return 1; }
+  typ 'P'
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_quiet && expect_no_midchar || return 1
+  expect_bytes "$T/p.md" '> | Q가 | b |\n> |---|---|\n> | 가나다라 | c |\n\n| P가 | b |\n|---|---|\n| 가나다라 | c |\n\n끝'
+}
+
+t_lone_cr_paste() {   # 결함: `\r`로 끝나는 글을 기존 `\n` 바로 앞에 붙여넣으면 GTK는 `\r`과 `\n`을 다른 줄로 둔다 (INT-6, NFR-8)
+  new_case lone_cr_paste
+  printf '가\n가나다\n**ab** 끝' >"$T/p.md"
+  export LMP_LOG_TAGS=1
+  start "$T/p.md" || return 1
+  printf 'x\r' >"$T/clip.txt"
+  clip_xclip -t UTF8_STRING -i "$T/clip.txt"
+  key ctrl+Home End      # 첫 줄 끝 (`\n` 바로 앞)
+  key ctrl+v
+  sleep 0.4
+  clip_stop
+  alive || { wait "$PID"; echo "  붙여넣기 뒤 죽음 (rc=$?)"; return 1; }
+  # 버퍼 줄: 0 "가x\r", 1 "\n", 2 "가나다", 3 "**ab** 끝" — 넷째 줄의 `**`가 렌더링되어 숨어 있어야 줄 번호가 맞다.
+  key ctrl+Home Down Down End; typ '한'
+  local t; t=$(tags_at 3:0)
+  [[ "$t" == *lmp-Hidden* ]] || { echo "  3:0 태그: $t"; return 1; }
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_quiet && expect_no_midchar || return 1
+  expect_bytes "$T/p.md" '가x\r\n가나다한\n**ab** 끝'
+}
+
+t_hist_search_preedit_enter() {   # HIST-3·5: 검색 창 조합 중 Enter는 입력기가 확정만 하고(넣지 않음), 조합이 없을 때 Enter가 넣기
+  # ibus가 없어 GTK 기본 입력기의 유니코드 입력(Ctrl+Shift+U)으로 조합 상태를 만든다 (preview_preedit과 같은 방법).
+  new_case hist_search_preedit
+  seed_two
+  seed_entry 30 1797392000000 saved false $'# 로그인 버그 수정\n세션 만료\n' >/dev/null
+  printf '' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+r
+  xdotool type -- "세"; sleep 0.3
+  key ctrl+shift+u; typ 'c158'      # '션' 조합 중
+  key Return                        # 조합 중 Enter → 입력기가 '션'으로 확정, 넣지 않음
+  sleep 0.3
+  grep -aq '기록 검색: 조합 중 Enter → 입력기' "$T/log" || { echo "  조합 중 Enter를 입력기에 넘기지 않음"; return 1; }
+  [[ "$(panel_closed)" = 0 ]] || { echo "  조합 중 Enter에 패널이 닫힘 (넣기가 먼저 일어남)"; return 1; }
+  grep -aq '기록 넣기' "$T/log" && { echo "  조합 중 Enter에 넣음"; return 1; }
+  grep -a '기록 검색' "$T/log" | tail -1 | grep -q '"세션": 1/3' || { echo "  확정된 검색어가 아님:"; grep -a '기록 검색' "$T/log" | tail -2; return 1; }
+  key Return                        # 조합이 없을 때 Enter = 넣기
+  [[ "$(panel_closed)" = 1 ]] || { echo "  두 번째 Enter에 넣지 않음"; return 1; }
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '# 로그인 버그 수정\n세션 만료\n'
+}
+
+t_hist_paste_in_panel() {   # IMG-1 + HIST-3: 패널이 열린 동안 Ctrl+V — 글자는 검색 창에, 그림만 있으면 숨은 문서에 넣지 않고 안내만
+  new_case hist_paste_panel
+  seed_two
+  seed_entry 30 1797392000000 saved false $'# 로그인 버그 수정\n세션 만료\n' >/dev/null
+  printf '문서\n' >"$T/p.md"
+  make_png "$T/clip.png" 40 30 || { echo "  convert 실패"; return 1; }
+  start "$T/p.md" || return 1
+  key ctrl+End
+  key ctrl+r
+  clip_xclip -t image/png -i "$T/clip.png"
+  key ctrl+v
+  wait_log '안내 줄 알림: 기록 패널에서는 이미지를 넣을 수 없어요' || { clip_stop; return 1; }
+  clip_stop
+  sleep 0.3
+  grep -aq '이미지 링크 넣음' "$T/log" && { echo "  숨은 문서에 이미지 링크를 넣음"; return 1; }
+  [[ -z "$(img_files)" ]] || { echo "  이미지를 저장함: $(img_files)"; return 1; }
+  [[ "$(panel_closed)" = 0 ]] || { echo "  패널이 닫힘"; return 1; }
+  grep -a '기록 검색' "$T/log" | tail -1 | grep -q '"": 3/3' || { echo "  그림 바이트가 검색 창에 붙음:"; grep -a '기록 검색' "$T/log" | tail -1; return 1; }
+  # 이미지 버튼도 패널이 열린 동안은 안내만 (파일 선택 창을 띄우지 않음).
+  local n; n=$(grep -ac '안내 줄 알림: 기록 패널에서는' "$T/log")
+  xdotool mousemove --window "$WID" "$IMG_BTN_X" "$BAR_Y" click 1; sleep 0.4
+  [[ "$(grep -ac '안내 줄 알림: 기록 패널에서는' "$T/log")" -gt "$n" ]] || { echo "  이미지 버튼 안내 없음"; return 1; }
+  grep -aq '파일 선택 창 열기' "$T/log" && { echo "  파일 선택 창을 띄움"; return 1; }
+  # 글자는 검색 창에 붙는다.
+  printf '세션' >"$T/clip.txt"
+  clip_xclip -t UTF8_STRING -i "$T/clip.txt"
+  key ctrl+v
+  sleep 0.3
+  clip_stop
+  grep -a '기록 검색' "$T/log" | tail -1 | grep -q '"세션": 1/3' || { echo "  글자가 검색 창에 붙지 않음:"; grep -a '기록 검색' "$T/log" | tail -1; return 1; }
+  key ctrl+r
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '문서\n'
+}
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
@@ -1944,7 +2430,11 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   hist_search hist_search_korean hist_empty hist_disabled hist_retry_marks_saved hist_images_meta hist_nav_alt renderer_default
   table_code_pipe lone_cr_enter lone_cr_delete panic_save panic_save_failed panic_key_off
   draft_crash_recover draft_removed_on_exit draft_two_windows draft_history_off preedit_signal_during_wait
-  std_fds_closed write_fail_rollback diskfull_untouched)
+  std_fds_closed write_fail_rollback diskfull_untouched
+  image_paste image_paste_text_first image_paste_uri_list image_undo image_thumbnail image_missing
+  image_cleanup image_button_dialog image_drop
+  table_indent_first_line table_twin_prefix table_quoted lone_cr_paste
+  hist_search_preedit_enter hist_paste_in_panel)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")

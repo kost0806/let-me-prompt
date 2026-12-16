@@ -37,12 +37,76 @@ pub fn from_event(
     let Some(key) = shortcut::canonical_key(&name) else {
         return Ok(None);
     };
-    let m = mods & MODS;
+    let (ctrl, alt, shift, super_) = mod_flags(mods);
     Ok(Some(Shortcut {
-        ctrl: m.contains(gdk::ModifierType::CONTROL_MASK),
-        alt: m.contains(gdk::ModifierType::ALT_MASK),
-        shift: m.contains(gdk::ModifierType::SHIFT_MASK),
-        super_: m.intersects(gdk::ModifierType::SUPER_MASK | gdk::ModifierType::META_MASK),
+        ctrl,
+        alt,
+        shift,
+        super_,
         key,
     }))
+}
+
+/// 수식키 비트 → (Ctrl, Alt, Shift, Super).
+///
+/// X11에서는 Alt 키가 Mod1(`ALT_MASK`)과 함께 가상 수식키 Meta(`META_MASK`)로도 잡히는 키맵이 흔하다
+/// (xkb 기본 `altwin`: Alt_L이 Mod1 + Meta). 그래서 Alt와 함께 온 Meta는 Super로 보지 않는다 (D32):
+/// 그렇지 않으면 `Alt+X`가 `Alt+Super+X`가 되어 `Alt+↑` 같은 단축키가 듣지 않는다.
+/// Alt 없이 온 Meta(Super 키가 Meta로 잡히는 키맵)는 지금처럼 Super다.
+fn mod_flags(mods: gdk::ModifierType) -> (bool, bool, bool, bool) {
+    let m = effective_mods(mods);
+    (
+        m.contains(gdk::ModifierType::CONTROL_MASK),
+        m.contains(gdk::ModifierType::ALT_MASK),
+        m.contains(gdk::ModifierType::SHIFT_MASK),
+        m.contains(gdk::ModifierType::SUPER_MASK),
+    )
+}
+
+/// 단축키 판단용 수식키: Ctrl·Alt·Shift·Super만 남긴다. Meta는 Alt와 함께 오면 버리고(X11 Alt의 Meta),
+/// 혼자 오면 Super로 본다 ([`mod_flags`]). 수식키를 직접 비교하는 곳(`Alt+↑` 등)도 이것을 쓴다.
+pub fn effective_mods(mods: gdk::ModifierType) -> gdk::ModifierType {
+    let mut m = mods & MODS;
+    if m.contains(gdk::ModifierType::META_MASK) {
+        m.remove(gdk::ModifierType::META_MASK);
+        if !m.contains(gdk::ModifierType::ALT_MASK) {
+            m.insert(gdk::ModifierType::SUPER_MASK);
+        }
+    }
+    m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gdk::ModifierType as M;
+
+    #[test]
+    fn alt_with_meta_is_not_super() {
+        // D32: X11에서 Alt에 함께 붙는 Meta.
+        assert_eq!(
+            mod_flags(M::ALT_MASK | M::META_MASK),
+            (false, true, false, false)
+        );
+        assert_eq!(
+            mod_flags(M::ALT_MASK | M::META_MASK | M::CONTROL_MASK),
+            (true, true, false, false)
+        );
+        // Alt 없이 온 Meta는 Super, Super는 언제나 Super.
+        assert_eq!(mod_flags(M::META_MASK), (false, false, false, true));
+        assert_eq!(mod_flags(M::SUPER_MASK), (false, false, false, true));
+        assert_eq!(
+            mod_flags(M::ALT_MASK | M::META_MASK | M::SUPER_MASK),
+            (false, true, false, true)
+        );
+        assert_eq!(
+            mod_flags(M::SHIFT_MASK | M::LOCK_MASK),
+            (false, false, true, false)
+        );
+        assert_eq!(mod_flags(M::empty()), (false, false, false, false));
+        // 직접 비교하는 곳 (HIST-9 `Alt+↑`).
+        assert_eq!(effective_mods(M::ALT_MASK | M::META_MASK), M::ALT_MASK);
+        assert_eq!(effective_mods(M::META_MASK), M::SUPER_MASK);
+        assert_eq!(effective_mods(M::ALT_MASK | M::BUTTON1_MASK), M::ALT_MASK);
+    }
 }

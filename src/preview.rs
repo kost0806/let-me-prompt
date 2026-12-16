@@ -127,6 +127,8 @@ pub enum Style {
     CodeFence,
     /// 링크 텍스트.
     Link,
+    /// 원문 이미지 링크 줄의 경로 (`](`와 `)` 사이, 시안 ImagePaste).
+    LinkPath,
     /// 원문 기호를 보조 색으로 보인다 (원문 줄).
     Syntax,
     /// 숨김. 렌더링된 줄의 기호 (GTK에서는 아주 작은 투명 글자, ui/preview.rs 참고).
@@ -198,12 +200,16 @@ enum LineBlock {
     CodeBlock,
     CodeFence,
     Table,
+    /// 이미지만 있는 줄 (MD-12, IMG-5): 커서 밖이면 썸네일.
+    Image,
 }
 
 /// 분석 단계의 줄 안 표시 (원문/렌더링 결정 전).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mark {
     Syntax,
+    /// 이미지 링크의 경로 (원문에서 [`Style::LinkPath`]).
+    LinkPath,
     Strong,
     Emph,
     Strike,
@@ -225,7 +231,8 @@ enum Mark {
 pub struct Unit {
     pub lines: Range<usize>,
     pub kind: UnitKind,
-    /// 블록 대체 내용: `UnitKind::Table`이면 [`Analysis::table`]의 번호.
+    /// 블록 대체 내용: `UnitKind::Table`이면 [`Analysis::table`]의 번호,
+    /// `UnitKind::Image`이면 [`Analysis::image`]의 번호.
     pub block: Option<u32>,
 }
 
@@ -234,6 +241,19 @@ pub enum UnitKind {
     CodeBlock,
     Table,
     SetextHeading,
+    /// 이미지만 있는 줄 하나 (MD-12, IMG-5).
+    Image,
+}
+
+/// 이미지만 있는 줄의 이미지 (MD-12). 경로 해석·파일 읽기는 GTK 계층이 한다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageRef {
+    /// 링크 대상 그대로 (`<...>`·이스케이프는 푼 값).
+    pub url: String,
+    /// 설명 글자 (강조 기호 뺀 값).
+    pub alt: String,
+    /// 내용 값 (url + 설명). 블록 캐시 열쇠.
+    pub key: u64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -252,6 +272,7 @@ pub struct Analysis {
     info: Vec<LineInfo>,
     pub units: Vec<Unit>,
     tables: Vec<Table>,
+    images: Vec<ImageRef>,
 }
 
 enum FrameKind {
@@ -265,6 +286,7 @@ enum FrameKind {
     },
     Image,
     Table,
+    Paragraph,
     Other,
 }
 
@@ -280,6 +302,7 @@ struct Builder<'a> {
     info: Vec<LineInfo>,
     units: Vec<Unit>,
     tables: Vec<Table>,
+    images: Vec<ImageRef>,
 }
 
 impl Builder<'_> {
@@ -355,6 +378,23 @@ impl Builder<'_> {
             self.mark(g, Mark::Syntax);
         }
     }
+
+    /// 이미지 하나만 있는 줄의 기호: [`Self::syntax_gaps`]와 같되 마지막 틈 `](경로)`의 경로를 따로 칠한다.
+    fn image_syntax(&mut self, r: &Range<usize>, children: &[Range<usize>]) {
+        let tail = children.last().map_or(r.start, |c| c.end.max(r.start));
+        let path = self.text[tail..r.end]
+            .find("](")
+            .map(|i| tail + i + 2)
+            .filter(|&s| s < r.end && self.text.as_bytes()[r.end - 1] == b')' && s < r.end - 1);
+        let Some(ps) = path else {
+            self.syntax_gaps(r, children);
+            return;
+        };
+        let pe = r.end - 1;
+        self.syntax_gaps(&(r.start..ps), children);
+        self.mark(ps..pe, Mark::LinkPath);
+        self.mark(pe..r.end, Mark::Syntax);
+    }
 }
 
 /// 문서 전체를 분석한다. 100KB 문서에서 1ms 안팎 (docs/DEV.md 성능).
@@ -370,6 +410,7 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
         lines,
         units: Vec::new(),
         tables: Vec::new(),
+        images: Vec::new(),
     };
 
     // INT-11: git 메시지의 `#` 줄은 주석. 같은 길이의 공백으로 바꾼 사본을 파싱해 위치를 유지한다.
@@ -392,6 +433,8 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
     let mut stack: Vec<Frame> = Vec::new();
     let mut quotes: Vec<Range<usize>> = Vec::new();
     let mut table: Option<TableBuilder> = None;
+    // 이미지 (MD-12): 열린 이미지의 (url, 설명).
+    let mut image_open: Vec<(String, String)> = Vec::new();
     // 이미지 설명·표 안에서는 인라인 표시를 하지 않는다 (MD-12·TBL은 다음 단계).
     let suppressed = |stack: &[Frame]| {
         stack
@@ -408,6 +451,9 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
             };
             tb.feed(&ev, &r, src, &line_of);
         }
+        if let (Event::Text(t) | Event::Code(t), Some((_, alt))) = (&ev, image_open.last_mut()) {
+            alt.push_str(t);
+        }
         match ev {
             Event::Start(tag) => {
                 if let Some(p) = stack.last_mut() {
@@ -418,7 +464,11 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
                     Tag::Emphasis => FrameKind::Inline(Mark::Emph),
                     Tag::Strikethrough => FrameKind::Inline(Mark::Strike),
                     Tag::Link { .. } => FrameKind::Inline(Mark::Link),
-                    Tag::Image { .. } => FrameKind::Image,
+                    Tag::Image { ref dest_url, .. } => {
+                        image_open.push((dest_url.to_string(), String::new()));
+                        FrameKind::Image
+                    }
+                    Tag::Paragraph => FrameKind::Paragraph,
                     Tag::Table(ref aligns) => {
                         table = Some(TableBuilder::new(aligns));
                         FrameKind::Table
@@ -561,11 +611,50 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
                                 pos = s.end;
                             }
                         }
+                        // 줄 전체 (첫 줄 앞 들여쓰기·`> ` 포함): 열쇠가 줄 기준 위치를 가려야 한다.
+                        let whole = b.lines[lines.start].start..b.lines[lines.end - 1].end;
                         let id = b.add_unit(lines, UnitKind::Table);
-                        if let Some(tb) = table.take() {
+                        // 아주 큰 표(D32)는 격자를 만들지 않는다: 단위는 남기되 표시물(block)이 없어
+                        // 커서 밖에서도 원문으로 보인다 (`resolve`), 원문 칸 맞춤도 없다.
+                        if let Some(tb) = table.take().filter(|tb| !tb.too_big()) {
                             b.units[id].block = Some(b.tables.len() as u32);
-                            b.tables.push(tb.finish(&src[f.range.clone()]));
+                            b.tables.push(tb.finish(&src[whole]));
                         }
+                    }
+                    (FrameKind::Image, _) => {
+                        // 문단 안에서 줄 하나에 이미지만 있으면(앞뒤 공백만 허용) 썸네일 단위 (MD-12).
+                        // 인용 줄(`>`)·리스트 첫 줄(`- `)은 표지가 있어 빠진다 (원문 그대로 보임).
+                        let (url, alt) = image_open.pop().unwrap_or_default();
+                        if !matches!(
+                            stack.last(),
+                            Some(Frame {
+                                kind: FrameKind::Paragraph,
+                                ..
+                            })
+                        ) {
+                            continue;
+                        }
+                        let lines = b.lines_of(&f.range);
+                        if lines.len() != 1 {
+                            continue;
+                        }
+                        let l = b.lines[lines.start];
+                        if src[l.start..l.end].trim_matches([' ', '\t']) != &src[f.range.clone()] {
+                            continue;
+                        }
+                        b.set_block(lines.clone(), LineBlock::Image);
+                        // 원문 상태: `![`, `](`, `)`는 기호 색, 경로는 그보다 진한 색 (시안 ImagePaste).
+                        b.image_syntax(&f.range, &f.children);
+                        let id = b.add_unit(lines, UnitKind::Image);
+                        let key = {
+                            use std::hash::{Hash, Hasher};
+                            let mut h = std::collections::hash_map::DefaultHasher::new();
+                            url.hash(&mut h);
+                            alt.hash(&mut h);
+                            h.finish()
+                        };
+                        b.units[id].block = Some(b.images.len() as u32);
+                        b.images.push(ImageRef { url, alt, key });
                     }
                     (_, TagEnd::BlockQuote(_)) => quotes.push(f.range),
                     _ => {}
@@ -660,6 +749,7 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
         info: b.info,
         units: b.units,
         tables: b.tables,
+        images: b.images,
     }
 }
 
@@ -678,7 +768,18 @@ impl Analysis {
 
     /// 블록 대체 단위의 표 모델 (`Unit::block`).
     pub fn table(&self, unit: &Unit) -> Option<&Table> {
+        if unit.kind != UnitKind::Table {
+            return None;
+        }
         self.tables.get(unit.block? as usize)
+    }
+
+    /// 이미지 줄 단위의 이미지 (`Unit::block`, MD-12).
+    pub fn image(&self, unit: &Unit) -> Option<&ImageRef> {
+        if unit.kind != UnitKind::Image {
+            return None;
+        }
+        self.images.get(unit.block? as usize)
     }
 
     pub fn unit(&self, id: u32) -> Option<&Unit> {
@@ -711,6 +812,9 @@ impl Analysis {
         let Some(info) = self.info.get(line) else {
             return LineRender::default();
         };
+        // 격자가 없는 표(D32 아주 큰 표)는 커서 밖에서도 원문 모양이다.
+        let raw =
+            raw || (info.block == Some(LineBlock::Table) && self.block_unit_of(line).is_none());
         let l = self.lines[line];
         let all = (l.next - l.start) as u32;
         let len = (l.end - l.start) as u32;
@@ -770,6 +874,22 @@ impl Analysis {
                 }
                 return out;
             }
+            Some(LineBlock::Image) if !raw => {
+                // 블록 대체 (IMG-5): 줄을 숨기고 접은 뒤 썸네일을 그린다. 파일을 찾을 수 없으면
+                // GTK 계층이 원문(raw) 결과로 바꿔 칠한다.
+                span(&mut out, 0, all, Style::Hidden);
+                span(&mut out, 0, all, Style::Collapse);
+                if let Some(uid) = info.unit
+                    && let Some(img) = self.image(&self.units[uid as usize])
+                {
+                    out.decos.push(Deco::Block {
+                        unit: uid,
+                        key: img.key,
+                    });
+                }
+                return out;
+            }
+            Some(LineBlock::Image) => {}
             None => {}
         }
 
@@ -780,6 +900,8 @@ impl Analysis {
                 Mark::Strike => span(&mut out, s, e, Style::Strike),
                 Mark::Code => span(&mut out, s, e, Style::Code),
                 Mark::Link => span(&mut out, s, e, Style::Link),
+                Mark::LinkPath if raw => span(&mut out, s, e, Style::LinkPath),
+                Mark::LinkPath => span(&mut out, s, e, Style::Hidden),
                 Mark::TaskDone => span(&mut out, s, e, Style::Muted),
                 Mark::Syntax if raw => span(&mut out, s, e, Style::Syntax),
                 Mark::Syntax => span(&mut out, s, e, Style::Hidden),
@@ -1209,9 +1331,73 @@ mod tests {
 
     #[test]
     fn images_untouched() {
-        // 이미지(MD-12)는 다음 단계: 지금은 원문 그대로.
-        let p = pieces("![**설명**](a.png)", false);
+        // 글 가운데 이미지는 원문 그대로 (썸네일은 이미지만 있는 줄만, MD-12).
+        let p = pieces("글 ![**설명**](a.png) 뒤", false);
         assert!(p[0].iter().all(|(s, _)| *s != Style::Hidden));
+    }
+
+    #[test]
+    fn image_line_block() {
+        // MD-12/IMG-5: 이미지만 있는 줄은 커서 밖에서 블록(썸네일), 커서 줄이면 원문 + 기호 색.
+        let t = "앞\n![이미지 1](/c/a.png)\n  ![**굵은** 설명](</c/b c.png>)  \n글 ![x](/c/x.png)\n- ![y](/y.png)\n> ![z](/z.png)\n![a](/a.png) ![b](/b.png)\n```\n![k](/k.png)\n```";
+        let a = analyze(t, FileMode::Markdown);
+        let kinds: Vec<Option<UnitKind>> = (0..a.line_count())
+            .map(|l| a.unit_of(l).map(|u| u.kind))
+            .collect();
+        assert_eq!(kinds[1], Some(UnitKind::Image));
+        assert_eq!(kinds[2], Some(UnitKind::Image));
+        for (l, k) in kinds.iter().enumerate().take(8).skip(3) {
+            assert_ne!(*k, Some(UnitKind::Image), "줄 {l}");
+        }
+        let u1 = a.unit_of(1).unwrap();
+        let img = a.image(u1).unwrap();
+        assert_eq!(
+            (img.url.as_str(), img.alt.as_str()),
+            ("/c/a.png", "이미지 1")
+        );
+        let img2 = a.image(a.unit_of(2).unwrap()).unwrap();
+        assert_eq!(
+            (img2.url.as_str(), img2.alt.as_str()),
+            ("/c/b c.png", "굵은 설명")
+        );
+        assert!(a.table(u1).is_none());
+        assert!(a.block_unit_of(1).is_some());
+        assert_eq!(a.block_unit_of(0), None);
+        let r = a.resolve(1, false);
+        assert!(r.spans.iter().any(|s| s.style == Style::Collapse));
+        assert!(matches!(r.decos[..], [Deco::Block { key, .. }] if key == img.key));
+        // 원문: `![`·`](`·`)`는 기호 색, 경로는 경로 색, 설명은 그대로, 숨김 없음 (시안 ImagePaste).
+        let p = pieces(t, true);
+        assert!(has(&p[1], Style::Syntax, "!["));
+        assert!(has(&p[1], Style::Syntax, "]("));
+        assert!(has(&p[1], Style::LinkPath, "/c/a.png"));
+        assert!(has(&p[1], Style::Syntax, ")"));
+        assert!(has(&p[2], Style::LinkPath, "</c/b c.png>"));
+        assert!(
+            p[1].iter()
+                .chain(&p[2])
+                .all(|(s, x)| *s != Style::Syntax || !x.contains(".png"))
+        );
+        let e = pieces("![](/e.png)", true);
+        assert_eq!(
+            e[0],
+            vec![
+                (Style::Syntax, "![](".to_string()),
+                (Style::LinkPath, "/e.png".to_string()),
+                (Style::Syntax, ")".to_string())
+            ]
+        );
+        assert!(p[1].iter().all(|(s, _)| *s != Style::Hidden));
+        assert!(a.resolve(1, true).decos.is_empty());
+        assert_eq!(a.raw_lines(1, 1), 1..2);
+        // 내용이 바뀌면 열쇠가 바뀐다.
+        let k = |t: &str| match analyze(t, FileMode::Markdown).resolve(0, false).decos[0] {
+            Deco::Block { key, .. } => key,
+            _ => unreachable!(),
+        };
+        assert_ne!(k("![a](/x.png)"), k("![b](/x.png)"));
+        assert_ne!(k("![a](/x.png)"), k("![a](/y.png)"));
+        assert_eq!(k("![a](/x.png)"), k("![a](/x.png)\n"));
     }
 
     #[test]
@@ -1262,6 +1448,81 @@ mod tests {
         };
         assert_ne!(k("| a |\n|---|\n"), k("| b |\n|---|\n"));
         assert_eq!(k("| a |\n|---|\n"), k("| a |\n|---|\n"));
+    }
+
+    #[test]
+    fn huge_table_stays_raw() {
+        // D32: 200행 또는 셀 4,000개를 넘는 표는 격자 없이 원문 (커서 밖에서도), 칸 맞춤 대상(표 모델)도 없음.
+        let table = |rows: usize, cols: usize| {
+            let row = |i: usize| {
+                format!(
+                    "|{}\n",
+                    (0..cols).map(|c| format!(" {i}-{c} |")).collect::<String>()
+                )
+            };
+            let mut t = row(0);
+            t.push_str(&format!("|{}\n", "---|".repeat(cols)));
+            for i in 1..rows {
+                t.push_str(&row(i));
+            }
+            t.push_str("\n끝");
+            t
+        };
+        let grid = |t: &str| {
+            let a = analyze(t, FileMode::Markdown);
+            assert_eq!(a.unit_of(0).map(|u| u.kind), Some(UnitKind::Table));
+            (a.block_unit_of(0).is_some(), a)
+        };
+        assert!(grid(&table(200, 2)).0, "200행은 격자");
+        assert!(grid(&table(200, 20)).0, "셀 4,000개는 격자");
+        for (rows, cols) in [(201, 2), (191, 21)] {
+            let (g, a) = grid(&table(rows, cols));
+            assert!(!g, "{rows}×{cols}");
+            assert!(a.tables.is_empty());
+            for line in [0, 1, 5] {
+                let r = a.resolve(line, false);
+                assert!(r.decos.is_empty(), "줄 {line}");
+                assert!(
+                    r.spans
+                        .iter()
+                        .all(|s| s.style != Style::Hidden && s.style != Style::Collapse)
+                );
+                assert!(r.spans.iter().any(|s| s.style == Style::Table));
+                assert!(r.spans.iter().any(|s| s.style == Style::Syntax));
+            }
+        }
+    }
+
+    #[test]
+    fn table_key_includes_line_prefix() {
+        // 치명 결함: 열쇠가 줄 앞 접두(첫 줄 들여쓰기·`> `)를 가리지 못하면 GTK 계층 캐시가
+        // 다른 표의 줄 기준 바이트 위치를 쓴다. 열쇠가 같으면 줄 기준 위치도 모두 같아야 한다.
+        let tables = |t: &str| analyze(t, FileMode::Markdown).tables.clone();
+        let plain = "| 가 | b |\n|---|---|\n| 가나다라 | c |\n";
+        let indented = "  | 가 | b |\n|---|---|\n| 가나다라 | c |\n";
+        let quoted = "> | 가 | b |\n> |---|---|\n> | 가나다라 | c |\n";
+        let a = &tables(plain)[0];
+        let b = &tables(indented)[0];
+        let q = &tables(quoted)[0];
+        assert_ne!(a.rows[0].cells[0].src, b.rows[0].cells[0].src);
+        assert_ne!(a.key, b.key);
+        assert_ne!(a.key, q.key);
+        // 한 문서 안 접두만 다른 같은 표 두 개.
+        let two = tables(&format!("{indented}\n{plain}"));
+        assert_eq!(two.len(), 2);
+        assert_ne!(two[0].key, two[1].key);
+        // 위치(줄 번호)만 다르면 열쇠는 같다 (위쪽 줄이 늘어도 다시 재지 않음).
+        let moved = &tables(&format!("앞 문단\n\n{plain}"))[0];
+        assert_eq!(moved.key, a.key);
+        assert_ne!(moved.rows[0].line, a.rows[0].line);
+        // 열쇠가 같은 두 표는 줄 기준 위치가 같다.
+        let rel = |t: &Table| {
+            t.rows
+                .iter()
+                .map(|r| (r.len, r.cells.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rel(a), rel(moved));
     }
 
     #[test]

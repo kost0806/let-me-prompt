@@ -14,6 +14,9 @@ mod checks;
 mod hintbar;
 mod history_panel;
 mod icons;
+mod image_decode;
+mod image_input;
+mod image_thumbs;
 mod keys;
 mod launch;
 mod preview;
@@ -52,6 +55,10 @@ const DRAFT_IDLE: Duration = Duration::from_secs(2);
 const KOREAN_FONT_WARNING: &str = "No Korean font found. Set [appearance] font in config.toml · 한글 글꼴을 찾지 못했어요. 설정 파일에서 글꼴을 지정하세요.";
 /// 시스템 테마(포털) 응답을 기다려 창 표시를 미루는 최대 시간.
 const THEME_WAIT: Duration = Duration::from_millis(50);
+/// 이미지 저장 안내(IMG-6)를 보이는 시간.
+const IMAGE_NOTICE_TIME: Duration = Duration::from_secs(4);
+/// 기록 패널이 열린 동안 이미지를 넣으려 할 때 (Ctrl+V 그림, 이미지 버튼).
+const PANEL_IMAGE_NOTICE: &str = "기록 패널에서는 이미지를 넣을 수 없어요. 패널을 닫고 넣으세요.";
 
 pub fn run(
     args: Args,
@@ -146,6 +153,8 @@ struct Editor {
     finished: Cell<bool>,
     appearance: Rc<appearance::Appearance>,
     preview: Option<Rc<preview::Preview>>,
+    /// 이미지 붙여넣기·끌어다 놓기·파일 선택 (IMG-1·3·4).
+    image_input: Rc<image_input::ImageInput>,
     /// 성능 측정 (로그를 켰을 때만): 마지막 키 입력 시각. 다음 프레임을 그린 뒤 지연을 로그에 남긴다 (NFR-3).
     key_at: Cell<Option<Instant>>,
     config: Config,
@@ -284,9 +293,17 @@ impl Editor {
         // 라이브 프리뷰는 behavior보다 먼저 붙인다 (insert-text 처리 순서, preview.rs 참고).
         let mode = crate::markdown::file_mode(session.borrow().file_path());
         // `LMP_PREVIEW=off`: 라이브 프리뷰 없이 (성능 비교용 디버그 스위치, tests/perf.sh).
-        let preview = (std::env::var_os("LMP_PREVIEW").is_none_or(|v| v != "off"))
-            .then(|| preview::Preview::attach(&lmp_view, &state, mode, appearance.palette()));
+        let doc_dir = session
+            .borrow()
+            .file_path()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .filter(|d| !d.as_os_str().is_empty());
+        let preview = (std::env::var_os("LMP_PREVIEW").is_none_or(|v| v != "off")).then(|| {
+            preview::Preview::attach(&lmp_view, &state, mode, appearance.palette(), doc_dir)
+        });
         behavior::attach(&view, &state);
+        let image_input =
+            image_input::ImageInput::attach(&view, paths::image_dir(&paths::real_env));
 
         let ed = Rc::new(Editor {
             app: app.clone(),
@@ -300,6 +317,7 @@ impl Editor {
             finished: Cell::new(false),
             appearance: appearance.clone(),
             preview,
+            image_input,
             key_at: Cell::new(None),
             config: cfg,
             opened_size: size,
@@ -364,7 +382,7 @@ impl Editor {
                 crate::logging::log(&format!("설정 창을 띄우지 못함: {e}"));
             }
         });
-        // HIST-3: 기록 버튼 = 패널 열기/닫기. 이미지 버튼은 다음 단계 (IMG-4).
+        // HIST-3: 기록 버튼 = 패널 열기/닫기.
         {
             let w = Rc::downgrade(&ed);
             buttons.history.connect_clicked(move |_| {
@@ -373,6 +391,8 @@ impl Editor {
                 }
             });
         }
+        // IMG-4: 이미지 버튼 = 파일 선택. 붙여넣기·끌어다 놓기는 ImageInput이 스스로 붙인다.
+        ed.attach_images(&buttons.image);
 
         // [명령 복사] (WIN-11).
         buttons_copy(&ed);
@@ -498,12 +518,8 @@ impl Editor {
         keyval: gdk::Key,
         mods: gdk::ModifierType,
     ) -> glib::Propagation {
-        let m = mods
-            & (gdk::ModifierType::CONTROL_MASK
-                | gdk::ModifierType::ALT_MASK
-                | gdk::ModifierType::SHIFT_MASK
-                | gdk::ModifierType::SUPER_MASK
-                | gdk::ModifierType::META_MASK);
+        // X11에서 Alt에 함께 붙는 Meta는 버린다 (D32, keys::effective_mods).
+        let m = keys::effective_mods(mods);
         let up = matches!(keyval, gdk::Key::Up | gdk::Key::KP_Up);
         let down = matches!(keyval, gdk::Key::Down | gdk::Key::KP_Down);
         if self.panel_open.get() {
@@ -517,6 +533,12 @@ impl Editor {
                     gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
                 )
             {
+                // 검색 창에서 한글을 조합하는 중이면 Enter는 입력기에 넘겨 먼저 확정하게 한다 (넣지 않음).
+                // 확정된 검색어로 결과를 본 뒤 Enter를 한 번 더 누르면 넣는다.
+                if self.panel().composing() {
+                    crate::logging::log("기록 검색: 조합 중 Enter → 입력기");
+                    return glib::Propagation::Proceed;
+                }
                 self.panel().reuse(Reuse::AtCursor);
                 return glib::Propagation::Stop;
             }
@@ -541,6 +563,21 @@ impl Editor {
         p.on_reuse(move |how, text| {
             if let Some(ed) = w.upgrade() {
                 ed.reuse(how, &text);
+            }
+        });
+        // 패널이 열린 동안 Ctrl+V는 검색 창으로 간다: 글자는 검색어로 붙고(GtkText 기본), 글자 없이 그림·파일만 있는
+        // 클립보드는 숨은 문서에 넣지 않고 안내만 한다 (IMG-1과 기록 패널, F2에서 정함).
+        let w = Rc::downgrade(self);
+        p.search.connect_paste_clipboard(move |t| {
+            let Some(ed) = w.upgrade() else { return };
+            let (files, text, image) = image_input::clipboard_kinds(&t.clipboard());
+            if !text {
+                // GtkText 기본 처리는 글자 형식이 없어도 그림 바이트를 글자로 읽어 붙인다("\u{89}PNG…").
+                // 글자가 없으면 기본 처리를 막는다.
+                t.stop_signal_emission_by_name("paste-clipboard");
+                if files || image {
+                    ed.flash_warning(PANEL_IMAGE_NOTICE);
+                }
             }
         });
         // 기록이 꺼져 있을 때 [설정 열기] (설정 버튼과 같은 경로, SET-2).
@@ -774,6 +811,7 @@ impl Editor {
                 *self.recovered_notice.borrow_mut() = Some(msg);
             }
         }
+        self.start_image_cleanup();
         if checks::should_check_center(&WidgetExt::display(&self.window)) {
             let st = checks::center_new_windows();
             crate::logging::log(&format!("center-new-windows: {st:?}"));
@@ -788,6 +826,109 @@ impl Editor {
             "시작 뒤 확인 {:.1}ms",
             t.elapsed().as_secs_f64() * 1000.0
         ));
+    }
+
+    /// 안내 줄 잠깐 알림 (노란색, 몇 초 뒤 사라짐).
+    fn flash_warning(self: &Rc<Self>, message: &str) {
+        let g = self.hint.flash(hintbar::FlashKind::Warn, message, false);
+        let w = Rc::downgrade(self);
+        glib::timeout_add_local_once(IMAGE_NOTICE_TIME, move || {
+            if let Some(ed) = w.upgrade() {
+                ed.hint.end_flash(Some(g));
+            }
+        });
+    }
+
+    /// 이미지 (IMG-4 버튼, IMG-6 안내 줄). 붙여넣기·끌어다 놓기는 ImageInput이 스스로 붙인다.
+    fn attach_images(self: &Rc<Self>, button: &gtk::Button) {
+        let w = Rc::downgrade(self);
+        button.connect_clicked(move |_| {
+            if let Some(ed) = w.upgrade() {
+                if ed.panel_open.get() {
+                    // 패널 뒤에 숨은 문서에 몰래 넣지 않는다.
+                    ed.flash_warning(PANEL_IMAGE_NOTICE);
+                    return;
+                }
+                ed.image_input.choose_files(ed.window.upcast_ref());
+            }
+        });
+        // 저장 알림이 보이는 동안 이미지 버튼을 강조한다 (시안 ImagePaste: `#e3edfb` 바탕 + `#1a5fb4` 아이콘, 기록 버튼의 `lmp-active`와 같은 색).
+        let b = button.downgrade();
+        self.hint.set_done_watch(Box::new(move |done| {
+            if let Some(b) = b.upgrade() {
+                if done {
+                    b.add_css_class("lmp-active");
+                } else {
+                    b.remove_css_class("lmp-active");
+                }
+            }
+        }));
+        let w = Rc::downgrade(self);
+        self.image_input.set_notify(Box::new(move |n| {
+            let Some(ed) = w.upgrade() else { return };
+            let (kind, undo) = match n {
+                image_input::Notice::Inserted { .. } => (hintbar::FlashKind::Done, true),
+                _ => (hintbar::FlashKind::Warn, false),
+            };
+            let g = ed.hint.flash(kind, &n.message(), undo);
+            let w = Rc::downgrade(&ed);
+            glib::timeout_add_local_once(IMAGE_NOTICE_TIME, move || {
+                if let Some(ed) = w.upgrade() {
+                    ed.hint.end_flash(Some(g));
+                }
+            });
+        }));
+        // 되돌리면(Ctrl+Z) "되돌리기" 알림을 거둔다.
+        let w = Rc::downgrade(self);
+        self.view.buffer().connect_undo(move |_| {
+            if let Some(ed) = w.upgrade()
+                && ed.hint.flash_has_undo()
+            {
+                ed.hint.end_flash(None);
+            }
+        });
+    }
+
+    /// IMG-7: 첫 프레임 뒤, 작업 스레드에서 보관 기간이 지난 이미지를 지운다.
+    /// 고정한 기록과 지금 문서가 참조하는 이미지는 남긴다.
+    fn start_image_cleanup(&self) {
+        let Some(dir) = paths::image_dir(&paths::real_env) else {
+            return;
+        };
+        let keep = self.config.image_keep_days;
+        let history = paths::history_dir(&paths::real_env)
+            .map(|d| HistoryStore::new(d, self.config.history_limit));
+        let text = self.text();
+        let doc_dir = self
+            .session
+            .borrow()
+            .file_path()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .filter(|d| !d.as_os_str().is_empty())
+            .or_else(|| std::env::current_dir().ok());
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute());
+        let spawned = std::thread::Builder::new()
+            .name("lmp-image-cleanup".into())
+            .spawn(move || {
+                let t = Instant::now();
+                let r = crate::images::cleanup_with_protection(
+                    &dir,
+                    keep,
+                    history.as_ref(),
+                    &text,
+                    doc_dir.as_deref(),
+                    home.as_deref(),
+                );
+                crate::logging::log(&format!(
+                    "이미지 정리 (보관 {keep}일): {r:?} ({:.1}ms)",
+                    t.elapsed().as_secs_f64() * 1000.0
+                ));
+            });
+        if let Err(e) = spawned {
+            crate::logging::log(&format!("이미지 정리 스레드를 띄우지 못함: {e}"));
+        }
     }
 
     /// WIN-9: 닫을 때 창 크기를 기억한다 (설정에서 켰을 때, 최대화·전체 화면이 아닐 때, 바뀌었을 때만).
@@ -990,6 +1131,7 @@ struct TopbarButtons {
     close: gtk::Button,
     settings: gtk::Button,
     history: gtk::Button,
+    image: gtk::Button,
 }
 
 /// 기록 버튼 툴팁 (WIN-7): 열려 있으면 "기록 닫기".
@@ -1050,10 +1192,8 @@ fn build_topbar(file_name: &str, history_tip: &str) -> (gtk::WindowHandle, Topba
     file.set_tooltip_text(Some(file_name));
     bar.append(&file);
 
-    bar.append(&bar_button(
-        Icon::Image,
-        "이미지 넣기 (붙여넣기·끌어다 놓기도 됩니다)",
-    ));
+    let image = bar_button(Icon::Image, "이미지 넣기 (붙여넣기·끌어다 놓기도 됩니다)");
+    bar.append(&image);
     let history = bar_button(Icon::History, history_tip);
     bar.append(&history);
     let settings = bar_button(Icon::Settings, "설정 열기");
@@ -1063,6 +1203,9 @@ fn build_topbar(file_name: &str, history_tip: &str) -> (gtk::WindowHandle, Topba
     bar.append(&close);
 
     let handle = gtk::WindowHandle::new();
+    // GTK 기본 테마는 `.titlebar`(set_titlebar가 붙임)에 머리 막대 규칙(min-height 46px, 테두리·그림자)을 준다.
+    // 이 클래스로 그것을 지워 바 높이를 시안대로 34px로 둔다 (theme.rs `.lmp-titlebar`).
+    handle.add_css_class("lmp-titlebar");
     handle.set_child(Some(&bar));
     (
         handle,
@@ -1070,6 +1213,7 @@ fn build_topbar(file_name: &str, history_tip: &str) -> (gtk::WindowHandle, Topba
             close,
             settings,
             history,
+            image,
         },
     )
 }

@@ -43,6 +43,8 @@ pub struct Palette {
     pub divider: &'static str,
     pub text: &'static str,
     pub syntax: &'static str,
+    /// 원문 이미지 링크 줄의 경로 (`](` `)` 사이). 기호 색보다 진하고 본문보다 조금 흐리다 (시안 ImagePaste).
+    pub link_path: &'static str,
     pub muted: &'static str,
     pub accent: &'static str,
     /// 원문 줄 배경 (강조색 8% / 12%).
@@ -122,6 +124,7 @@ pub const LIGHT: Palette = Palette {
     divider: "#e3e3e8",
     text: "#24242a",
     syntax: "#6e6e78",
+    link_path: "#3d3d45",
     muted: "#5c5c65",
     accent: "#1c71d8",
     raw_line_bg: "rgba(28,113,216,0.08)",
@@ -193,6 +196,8 @@ pub const DARK: Palette = Palette {
     divider: "#36363c",
     text: "#e9e9ec",
     syntax: "#9a9aa5",
+    // 시안 Dark에는 이미지 줄이 없다: Dark의 본문(#e9e9ec)보다 한 단계 흐린 kbd 글자색.
+    link_path: "#dcdce2",
     muted: "#a3a3ad",
     accent: "#78aeed",
     raw_line_bg: "rgba(120,174,237,0.12)",
@@ -588,8 +593,17 @@ window.lmp.solid-csd {{
 window.lmp.maximized, window.lmp.tiled, window.lmp.fullscreen {{
   border-radius: 0;
 }}
+window.lmp > .titlebar.lmp-titlebar, window.lmp > windowhandle.lmp-titlebar {{
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: none;
+}}
 .lmp-topbar {{
-  min-height: 34px;
+  min-height: 33px; /* + 아래 테두리 1px = 34px (§4.7, 시안 Main) */
   padding: 0 4px 0 12px;
   background-color: {bar_bg};
   border-bottom: 1px solid {divider};
@@ -735,6 +749,12 @@ button.lmp-info-btn {{
   background: {kbd_bg};
   box-shadow: none;
   color: {info_fg};
+}}
+.lmp-hintbar.lmp-info.lmp-notice {{
+  padding: 0 12px;
+}}
+.lmp-hintbar.lmp-notice .lmp-kbd {{
+  border-color: {info_btn_border};
 }}
 tooltip {{
   font-size: 12px;
@@ -1082,7 +1102,7 @@ mod tests {
     fn css_contains_tokens() {
         let c = css(&LIGHT);
         assert!(c.contains("#f6f6f8"));
-        assert!(c.contains("min-height: 34px"));
+        assert!(c.contains("min-height: 33px; /* + 아래 테두리 1px = 34px"));
         let d = css(&DARK);
         assert!(d.contains("#1e1e22"));
     }
