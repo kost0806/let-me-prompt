@@ -62,6 +62,8 @@ const NO_BASE: u8 = u8::MAX;
 const WALK_BUDGET: std::time::Duration = std::time::Duration::from_millis(24);
 /// 커서를 보이게 한 뒤 몇 프레임 더 커서가 화면 안인지 보는가 (`Preview::restore_anchor`).
 const FOLLOW_FRAMES: i64 = 3;
+/// PageUp/PageDown 뒤 스크롤 애니메이션이 멈추기를 기다리는 가장 긴 시간.
+const SETTLE_MAX: std::time::Duration = std::time::Duration::from_millis(600);
 /// `remeasure`가 줄을 다시 칠한 뒤 이 시간 안에 온 커서 이동도 직접 보이게 한다 (GTK가 그 줄들을 유휴 시간에 다 재기 전).
 const FOLLOW_AFTER_REMEASURE: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -191,10 +193,19 @@ pub struct Preview {
     follow_until: Cell<Option<i64>>,
     /// 마지막으로 `remeasure`가 줄을 다시 칠한 때 ([`FOLLOW_AFTER_REMEASURE`]).
     remeasured_at: Cell<Option<Instant>>,
-    /// 지난번 그릴 때 커서(insert) 위치 (문자 오프셋). 레이아웃 단계에서 커서가 그 뒤 움직였는지 본다.
-    painted_insert: Cell<i32>,
-    /// 지난번 그린 뒤 커서 이동 키가 왔다 (`move-cursor`: 커서가 이미 문서 끝이라 그대로인 Ctrl+End도 GTK는 커서로 스크롤한다).
-    cursor_keyed: Cell<bool>,
+    /// 지난번 그린 뒤 온 커서 이동 키의 단위 (`move-cursor`: 커서가 이미 문서 끝이라 그대로인 Ctrl+End도 GTK는 커서로
+    /// 스크롤한다). 커서 따라가기는 이 키로만 시작한다: 입력·클릭·선택 끌기·IME로 커서가 움직인 것은 GTK에 맡긴다.
+    cursor_key: Cell<Option<gtk::MovementStep>>,
+    /// 지난번 칠한(`render`) 뒤 커서 이동 키가 왔다: 선택을 늘리는 키(Shift+Ctrl+End)로 표들이 원문이 되면 GTK가 그 전 높이로
+    /// 스크롤해 커서가 화면 밖에 남는다 ([`Self::render`]).
+    keyed_render: Cell<bool>,
+    /// 마지막으로 `reveal_cursor`를 부른 프레임 (프레임마다 한 번까지: 같은 프레임에서 되풀이되는 레이아웃 단계마다 부르면
+    /// 창이 뜨기 전 첫 프레임에 스크롤이 수렴하지 않아 GDK가 배정을 포기하고 창이 검게 남았다).
+    revealed_frame: Cell<Option<i64>>,
+    /// PageUp/PageDown 뒤 GTK의 스크롤 애니메이션이 멈출 때를 기다린다: (지난 프레임의 스크롤 값, 프레임, 기다리기 시작한 때).
+    settle: Cell<Option<(f64, i64, Instant)>>,
+    /// 스크롤 막대에 따라가기 멈춤 처리기를 붙였다 (창이 뜰 때마다 붙지 않게).
+    bar_hooked: Cell<bool>,
     /// 지난번 그린 화면의 맨 위 줄과 그 줄의 화면 위 y (`remeasure`가 글꼴 지표가 바뀐 프레임의 고정 줄로 쓴다: 그 프레임에는
     /// 우리 처리기보다 먼저 도는 GtkRoot의 레이아웃 처리기가 줄을 다시 재며 이미 화면을 밀어 놓았다).
     painted_top: Cell<Option<(i32, i32)>>,
@@ -356,8 +367,11 @@ impl Preview {
             follow_cursor: Cell::new(false),
             follow_until: Cell::new(None),
             remeasured_at: Cell::new(None),
-            painted_insert: Cell::new(-1),
-            cursor_keyed: Cell::new(false),
+            cursor_key: Cell::new(None),
+            keyed_render: Cell::new(false),
+            revealed_frame: Cell::new(None),
+            settle: Cell::new(None),
+            bar_hooked: Cell::new(false),
             painted_top: Cell::new(None),
             top_extra: Cell::new(0),
             base_top: view.top_margin(),
@@ -430,10 +444,47 @@ impl Preview {
         this.attach_anchor();
         {
             let w = Rc::downgrade(&this);
-            view.connect_move_cursor(move |_, _, _, _| {
+            view.connect_move_cursor(move |_, step, _, _| {
                 if let Some(p) = w.upgrade() {
-                    p.cursor_keyed.set(true);
+                    p.cursor_key.set(Some(step));
+                    p.keyed_render.set(true);
                 }
+            });
+        }
+        {
+            // 사용자가 직접 스크롤하면(휠·터치패드·스크롤 막대) 커서 따라가기를 그만둔다: 화면 밖으로 내린 것을 되돌리지 않게.
+            let w = Rc::downgrade(&this);
+            let sc = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+            sc.set_propagation_phase(gtk::PropagationPhase::Capture);
+            sc.connect_scroll(move |_, _, _| {
+                if let Some(p) = w.upgrade() {
+                    p.stop_follow();
+                }
+                glib::Propagation::Proceed
+            });
+            view.add_controller(sc);
+            let w = Rc::downgrade(&this);
+            view.connect_map(move |v| {
+                let Some(bar) = v
+                    .parent()
+                    .and_then(|s| s.downcast::<gtk::ScrolledWindow>().ok())
+                    .map(|s| s.vscrollbar())
+                else {
+                    return;
+                };
+                let Some(p) = w.upgrade() else { return };
+                if p.bar_hooked.replace(true) {
+                    return;
+                }
+                let g = gtk::GestureClick::new();
+                g.set_propagation_phase(gtk::PropagationPhase::Capture);
+                let w = w.clone();
+                g.connect_pressed(move |_, _, _, _| {
+                    if let Some(p) = w.upgrade() {
+                        p.stop_follow();
+                    }
+                });
+                bar.add_controller(g);
             });
         }
         {
@@ -548,33 +599,67 @@ impl Preview {
         let resume = self.walk_resume.take();
         // 다시 칠한 뒤 GTK가 그 줄들을 아직 다 재지 않았을 동안(`FOLLOW_AFTER_REMEASURE`) 온 커서 이동 키도: GTK는 그 키의 커서
         // 스크롤을 추정 높이로 계산해(애니메이션 목표) 끝 줄이 화면 아래 5,000px에 남았다 (부하가 있을 때 배율 변경 직후 Ctrl+End).
-        let keyed = self.cursor_keyed.get() || {
-            let b = self.view.buffer();
-            b.iter_at_mark(&b.get_insert()).offset() != self.painted_insert.get()
-        };
+        // 따라가기는 커서 이동 키로만 시작하고(`cursor_key`), 창이 뜨기 전에는 하지 않는다.
+        let key = self.cursor_key.get();
         let recent = self
             .remeasured_at
             .get()
             .is_some_and(|t| t.elapsed() < FOLLOW_AFTER_REMEASURE);
-        let follow = self.follow_cursor.take() || (keyed && recent);
+        let mapped = self.view.is_mapped();
+        let follow = (self.follow_cursor.take() || (key.is_some() && recent)) && mapped;
         if let Some((line, rel)) = self.anchor.take() {
             self.restore_line(line, rel, walk_from, resume, follow);
         }
-        let frame = self.view.frame_clock().map(|c| c.frame_counter());
-        if self.anchor.get().is_none() {
-            if follow {
-                // 뒤 몇 프레임도 본다: GTK가 남은 줄을 유휴 시간에 재며 화면 고정 보정(위 여백 12px + 바뀐 높이)으로 화면을
-                // 밀면 커서가 다시 화면 끝에 걸렸다 (커서가 이미 문서 끝인데 Ctrl+End, 끝 줄 200 → 212).
-                self.follow_until.set(frame.map(|f| f + FOLLOW_FRAMES));
-                self.reveal_cursor();
-            } else if let (Some(f), Some(until)) = (frame, self.follow_until.get()) {
-                if f <= until {
-                    self.reveal_cursor();
+        if !mapped || self.anchor.get().is_some() {
+            return;
+        }
+        let Some(frame) = self.view.frame_clock().map(|c| c.frame_counter()) else {
+            return;
+        };
+        if follow {
+            if key == Some(gtk::MovementStep::Pages) {
+                // PageUp/PageDown: GTK가 화면을 한 쪽 움직이는 애니메이션을 끝낸 뒤에 본다 (중간에 고치면 애니메이션과 싸웠다).
+                let v = self.view.vadjustment().map_or(0.0, |a| a.value());
+                self.settle.set(Some((v, frame, Instant::now())));
+                return;
+            }
+            // 뒤 몇 프레임도 본다: GTK가 남은 줄을 유휴 시간에 재며 화면 고정 보정(위 여백 12px + 바뀐 높이)으로 화면을
+            // 밀면 커서가 다시 화면 끝에 걸렸다 (커서가 이미 문서 끝인데 Ctrl+End, 끝 줄 200 → 212).
+            self.follow_until.set(Some(frame + FOLLOW_FRAMES));
+            self.reveal_once(frame);
+        } else if let Some((v0, f0, t0)) = self.settle.get() {
+            let v = self.view.vadjustment().map_or(0.0, |a| a.value());
+            if frame > f0 {
+                if (v - v0).abs() < 0.5 || t0.elapsed() > SETTLE_MAX {
+                    self.settle.set(None);
+                    self.follow_until.set(Some(frame + FOLLOW_FRAMES));
+                    self.reveal_once(frame);
                 } else {
-                    self.follow_until.set(None);
+                    self.settle.set(Some((v, frame, t0)));
                 }
             }
+        } else if let Some(until) = self.follow_until.get() {
+            if frame <= until {
+                self.reveal_once(frame);
+            } else {
+                self.follow_until.set(None);
+            }
         }
+    }
+
+    /// 프레임마다 한 번까지 [`Self::reveal_cursor`].
+    fn reveal_once(&self, frame: i64) {
+        if self.revealed_frame.replace(Some(frame)) != Some(frame) {
+            self.reveal_cursor();
+        }
+    }
+
+    /// 커서 따라가기를 그만둔다 (사용자가 직접 스크롤함).
+    fn stop_follow(&self) {
+        self.follow_cursor.set(false);
+        self.follow_until.set(None);
+        self.settle.set(None);
+        self.cursor_key.set(None);
     }
 
     /// 화면 위에서 시작한 높이 바뀐 줄을 한 화면씩 스크롤하며 지금 재게 한다 (`start`부터 `line`이 화면에 들 때까지).
@@ -911,11 +996,22 @@ impl Preview {
             inner.analysis.raw_lines(l0.min(l1), l0.max(l1))
         };
         let old_raw = inner.raw.clone();
+        let keyed = self.keyed_render.take();
         // 커서만 움직여 원문 줄이 바뀌면, 바뀌기 전 새 커서 줄이 보이던 화면 위치를 기억한다 (MD-R3).
         // 표 격자 안을 눌렀으면 격자에서 그 행이 있던 자리다.
         if !text_changed && raw != old_raw && self.view.is_mapped() {
             let vis = self.view.visible_rect();
-            if let Some(y) = self.visual_line_y(&inner, ins.line().max(0) as usize)
+            let y = self.visual_line_y(&inner, ins.line().max(0) as usize);
+            if keyed && !y.is_some_and(|y| y >= vis.y() && y < vis.y() + vis.height()) {
+                // 키로 커서가 화면 밖으로 가며 원문 줄이 바뀌었다 (Shift+Ctrl+End로 선택이 표들을 덮어 모두 원문이 됨 등):
+                // GTK는 바뀌기 전 높이로 커서에 스크롤했으므로, 다시 칠한 뒤 그 사이를 재며 커서를 보이게 한다.
+                self.follow_cursor.set(true);
+                self.view.queue_allocate();
+                if let Some(c) = self.view.frame_clock() {
+                    c.request_phase(gtk::gdk::FrameClockPhase::LAYOUT);
+                }
+            }
+            if let Some(y) = y
                 && y >= vis.y()
                 && y < vis.y() + vis.height()
             {
@@ -1594,10 +1690,7 @@ impl Preview {
                 self.anchor.set(Some((top, rel)));
                 // 지난 프레임 뒤 키로 커서가 움직였다: GTK가 미뤄 둔 커서 스크롤은 다시 칠한 줄을 아직 재지 않은 높이로
                 // 계산하므로, 화면 맨 위 줄을 되돌린 다음 커서를 직접 보이게 한다 (`reveal_cursor`).
-                let b = v.buffer();
-                if self.cursor_keyed.get()
-                    || b.iter_at_mark(&b.get_insert()).offset() != self.painted_insert.get()
-                {
+                if self.cursor_key.get().is_some() {
                     self.follow_cursor.set(true);
                 }
             }
@@ -1966,9 +2059,7 @@ impl Preview {
         };
         let c = self.colors.borrow();
         let buffer = view.buffer();
-        self.painted_insert
-            .set(buffer.iter_at_mark(&buffer.get_insert()).offset());
-        self.cursor_keyed.set(false);
+        self.cursor_key.set(None);
         {
             let vis = view.visible_rect();
             let (it, _) = view.line_at_y(vis.y());
