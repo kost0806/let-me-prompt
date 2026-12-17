@@ -1492,31 +1492,37 @@ t_table_grid_resize() {   # TBL-1·2, EDIT-5: 편집 영역 너비가 바뀌어 
   expect_rc 0 && expect_quiet
 }
 
-t_table_grid_scale_keys() {   # TBL-1·2 + EDIT: 화면 배율이 바뀐 바로 그 프레임에 Ctrl+End·Ctrl+Home을 눌러도 커서 줄이 화면 안
+t_table_grid_scale_keys() {   # TBL-1·2 + EDIT: 화면 배율이 바뀐 바로 그 프레임에 Ctrl+End·Ctrl+Home을 눌러도 배율을 안 바꿀 때(GTK 그대로)와 같은 자리
   # 배율이 바뀐 프레임에 접은 줄 높이를 다시 재며 표 줄 태그를 바꾸면, GTK가 미뤄 둔 커서 스크롤을 아직 안 잰 줄(추정 높이)로 계산해
   # 끝 줄이 화면 아래 수천 px에 남았다(Ctrl+End). Ctrl+Home은 화면 맨 위 줄 고정이 키 이동을 덮어 첫 줄이 화면 위 수천 px에 있었다.
+  # 기준은 같은 문서에서 배율을 바꾸지 않고 누른 자리다 (GTK는 Ctrl+Home 뒤 위 여백과 줄 위 간격을 가려 첫 줄 y=−1). 키를 배율 변경과
+  # 같은 프레임(지연 0)에도, 그 뒤 프레임(30ms)에도 보낸다: 한쪽만 맞추던 빌드는 CI에서 키가 늦게 들어가 13px 달랐다.
   command -v xsettingsd >/dev/null || { echo "  (xsettingsd가 없어 건너뜀)"; return 77; }
   new_case table_grid_scale_keys
   printf 'Gdk/WindowScalingFactor 1\n' >"$T/xs.conf"
   xsettingsd -c "$T/xs.conf" >"$T/xs.log" 2>&1 &
   local xs=$!
   sleep 0.5
-  local i j n sc round y
+  local i j n sc d y e0 h0
   { printf '머리\n\n'; for j in $(seq 5); do printf '| 번호 | 값 |\n|---|---|\n'; for i in $(seq 60); do printf '| r%d 가 | 값 %d |\n' "$i" "$i"; done; printf '\n'; for i in $(seq 30); do printf '글 %d-%d\n' "$j" "$i"; done; printf '\n'; done; printf '마지막 줄\n'; } >"$T/p.md"
   n=$(wc -l <"$T/p.md")
   export LMP_LOG_LINE_Y="0,$(( n - 1 ))"
   start "$T/p.md" || { kill "$xs"; return 1; }
   sleep 0.8
-  for round in 1 2; do
+  key ctrl+Home; sleep 1.2
+  key ctrl+End; sleep 1.2; e0=$(line_y $(( n - 1 )))
+  key ctrl+Home; sleep 1.2; h0=$(line_y 0)
+  [[ "$e0" =~ ^-?[0-9]+$ && "$h0" =~ ^-?[0-9]+$ ]] && (( e0 >= 0 && e0 <= 300 && h0 >= -2 && h0 <= 14 )) || { echo "  기준 자리 이상: 끝 줄 $e0, 첫 줄 $h0"; kill "$xs"; return 1; }
+  for d in 0 0.03; do
     for sc in 2 1; do
-      printf 'Gdk/WindowScalingFactor %d\n' "$sc" >"$T/xs.conf"; kill -HUP "$xs"
+      printf 'Gdk/WindowScalingFactor %d\n' "$sc" >"$T/xs.conf"; kill -HUP "$xs"; sleep "$d"
       xdotool key --delay 0 ctrl+End; sleep 1.2
       y=$(line_y $(( n - 1 )))
-      [[ "$y" =~ ^-?[0-9]+$ ]] && (( y >= 0 && y <= 300 )) || { echo "  $round회 배율 $sc + Ctrl+End: 끝 줄 y=$y (0~300이어야)"; kill "$xs"; return 1; }
-      printf 'Gdk/WindowScalingFactor %d\n' $(( 3 - sc )) >"$T/xs.conf"; kill -HUP "$xs"
+      [[ "$y" =~ ^-?[0-9]+$ ]] && (( y - e0 <= 1 && e0 - y <= 1 )) || { echo "  지연 $d 배율 $sc + Ctrl+End: 끝 줄 y=$y (배율 그대로면 $e0)"; kill "$xs"; return 1; }
+      printf 'Gdk/WindowScalingFactor %d\n' $(( 3 - sc )) >"$T/xs.conf"; kill -HUP "$xs"; sleep "$d"
       xdotool key --delay 0 ctrl+Home; sleep 1.2
       y=$(line_y 0)
-      [[ "$y" =~ ^-?[0-9]+$ ]] && (( y >= 10 && y <= 14 )) || { echo "  $round회 배율 $(( 3 - sc )) + Ctrl+Home: 첫 줄 y=$y (12여야)"; kill "$xs"; return 1; }
+      [[ "$y" =~ ^-?[0-9]+$ ]] && (( y - h0 <= 1 && h0 - y <= 1 )) || { echo "  지연 $d 배율 $(( 3 - sc )) + Ctrl+Home: 첫 줄 y=$y (배율 그대로면 $h0)"; kill "$xs"; return 1; }
     done
   done
   kill "$xs"

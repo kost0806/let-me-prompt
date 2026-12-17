@@ -60,6 +60,10 @@ const BASE_TAGS: usize = 3;
 const NO_BASE: u8 = u8::MAX;
 /// 위치 맞추기 걸음(`Preview::walk`)이 한 프레임에 쓸 수 있는 시간. 넘으면 다음 프레임에 이어 간다.
 const WALK_BUDGET: std::time::Duration = std::time::Duration::from_millis(24);
+/// 커서를 보이게 한 뒤 몇 프레임 더 커서가 화면 안인지 보는가 (`Preview::restore_anchor`).
+const FOLLOW_FRAMES: i64 = 3;
+/// `remeasure`가 줄을 다시 칠한 뒤 이 시간 안에 온 커서 이동도 직접 보이게 한다 (GTK가 그 줄들을 유휴 시간에 다 재기 전).
+const FOLLOW_AFTER_REMEASURE: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// 접은 줄 높이 캐시(`Preview::folded`)에 두는 블록 수 상한.
 const FOLDED_CACHE: usize = 256;
@@ -183,6 +187,10 @@ pub struct Preview {
     walk_hold: Cell<Option<i64>>,
     /// 다시 잰 프레임에 커서가 움직였다 (키 이동): 화면 위 줄을 그 자리에 둔 다음 커서를 화면 안으로 ([`Self::reveal_cursor`]).
     follow_cursor: Cell<bool>,
+    /// 이 프레임(프레임 시계 번호)까지는 커서가 화면 밖으로 밀리면 다시 보이게 한다 ([`FOLLOW_FRAMES`]).
+    follow_until: Cell<Option<i64>>,
+    /// 마지막으로 `remeasure`가 줄을 다시 칠한 때 ([`FOLLOW_AFTER_REMEASURE`]).
+    remeasured_at: Cell<Option<Instant>>,
     /// 지난번 그릴 때 커서(insert) 위치 (문자 오프셋). 레이아웃 단계에서 커서가 그 뒤 움직였는지 본다.
     painted_insert: Cell<i32>,
     /// 지난번 그린 뒤 커서 이동 키가 왔다 (`move-cursor`: 커서가 이미 문서 끝이라 그대로인 Ctrl+End도 GTK는 커서로 스크롤한다).
@@ -346,6 +354,8 @@ impl Preview {
             walk_resume: Cell::new(None),
             walk_hold: Cell::new(None),
             follow_cursor: Cell::new(false),
+            follow_until: Cell::new(None),
+            remeasured_at: Cell::new(None),
             painted_insert: Cell::new(-1),
             cursor_keyed: Cell::new(false),
             painted_top: Cell::new(None),
@@ -536,12 +546,34 @@ impl Preview {
         // 걸음 시작 줄은 들어오자마자 가져간다: 아래에서 일찍 돌아가도 묵은 값이 다음 고정에 남지 않게.
         let walk_from = self.walk_from.take();
         let resume = self.walk_resume.take();
-        let follow = self.follow_cursor.take();
+        // 다시 칠한 뒤 GTK가 그 줄들을 아직 다 재지 않았을 동안(`FOLLOW_AFTER_REMEASURE`) 온 커서 이동 키도: GTK는 그 키의 커서
+        // 스크롤을 추정 높이로 계산해(애니메이션 목표) 끝 줄이 화면 아래 5,000px에 남았다 (부하가 있을 때 배율 변경 직후 Ctrl+End).
+        let keyed = self.cursor_keyed.get() || {
+            let b = self.view.buffer();
+            b.iter_at_mark(&b.get_insert()).offset() != self.painted_insert.get()
+        };
+        let recent = self
+            .remeasured_at
+            .get()
+            .is_some_and(|t| t.elapsed() < FOLLOW_AFTER_REMEASURE);
+        let follow = self.follow_cursor.take() || (keyed && recent);
         if let Some((line, rel)) = self.anchor.take() {
             self.restore_line(line, rel, walk_from, resume, follow);
         }
-        if follow && self.anchor.get().is_none() {
-            self.reveal_cursor();
+        let frame = self.view.frame_clock().map(|c| c.frame_counter());
+        if self.anchor.get().is_none() {
+            if follow {
+                // 뒤 몇 프레임도 본다: GTK가 남은 줄을 유휴 시간에 재며 화면 고정 보정(위 여백 12px + 바뀐 높이)으로 화면을
+                // 밀면 커서가 다시 화면 끝에 걸렸다 (커서가 이미 문서 끝인데 Ctrl+End, 끝 줄 200 → 212).
+                self.follow_until.set(frame.map(|f| f + FOLLOW_FRAMES));
+                self.reveal_cursor();
+            } else if let (Some(f), Some(until)) = (frame, self.follow_until.get()) {
+                if f <= until {
+                    self.reveal_cursor();
+                } else {
+                    self.follow_until.set(None);
+                }
+            }
         }
     }
 
@@ -613,27 +645,29 @@ impl Preview {
         let buffer = v.buffer();
         let ins = buffer.iter_at_mark(&buffer.get_insert());
         let line = ins.line();
-        let shown = |v: &gtk::TextView| {
-            let r = v.iter_location(&ins);
-            let vis = v.visible_rect();
-            if r.y() < vis.y() {
-                r.y() - vis.y()
-            } else if r.y() + r.height() > vis.y() + vis.height() {
-                r.y() + r.height() - vis.y() - vis.height()
-            } else {
-                0
-            }
-        };
-        if shown(v) == 0 {
+        let r = v.iter_location(&ins);
+        let vis = v.visible_rect();
+        let above = r.y() < vis.y();
+        if !above && r.y() + r.height() <= vis.y() + vis.height() {
             return;
         }
-        let (top_it, _) = v.line_at_y(v.visible_rect().y());
+        let (top_it, _) = v.line_at_y(vis.y());
         let from = top_it.line().min(line);
         if self.walk(from, line, &adj).is_some() {
             // 아직 다 재지 못했다: 지금까지 잰 높이로 커서를 보이게 하고 다음 프레임에 다시 본다.
             self.walk_next_frame(None, None, true);
         }
-        let d = shown(v);
+        // 걸음이 어디서 멈췄든 GTK의 커서 스크롤(GTK 4.14 `_gtk_text_view_scroll_to_iter`, 여유 0)과 같은 자리로: 커서가 화면
+        // 위에 있었으면 커서 칸 위를 화면 맨 위에(위 여백은 가려짐), 아래에 있었으면 커서 칸 아래에 아래 여백만큼 남기고. 걸음이 남긴
+        // 자리를 그대로 두면 Ctrl+Home 뒤 첫 줄이 GTK가 처리할 때(y=−1, 위 여백 12px + 줄 위 간격 1px 가려짐)와 13px,
+        // Ctrl+End 뒤 끝 줄이 12px 달라, 키가 배율 바뀐 프레임에 들었느냐에 따라 자리가 갈렸다 (CI `table_grid_scale_keys`).
+        let r = v.iter_location(&ins);
+        let vis = v.visible_rect();
+        let d = if above {
+            r.y() - vis.y()
+        } else {
+            r.y() + r.height() - vis.y() - vis.height()
+        };
         if d != 0 {
             crate::logging::log(&format!(
                 "커서 보이게: 줄 {line} {d}px (스크롤 {:.0})",
@@ -1552,6 +1586,7 @@ impl Preview {
         }
         drop(inner);
         if painted > 0 {
+            self.remeasured_at.set(Some(Instant::now()));
             // 화면 맨 위 줄을 그 자리에 (커서 줄 고정이 걸려 있으면 그것을 따른다). 그 위에서 다시 칠한 첫 줄부터 위에서
             // 아래로 지금 재게 한다(`restore_anchor`): 안 그러면 GTK가 그 줄들을 유휴 시간에 재는 동안 화면 위에서 시작한
             // 격자가 아직 추정인 받침 줄 자리에 그려지고(너비 변경 뒤 1~3프레임), 잴 때마다 화면이 위 여백만큼 밀렸다.
