@@ -19,6 +19,10 @@
         → next.md가 있으면 {{tag}}를 태그로 채워 v0.1.2.md로 옮긴다 ("renamed"). 없으면 "existing"(v0.1.2.md가 있음) 또는 "none".
     tools/release_version.py check-notes --dir docs/releases
         → next.md가 있으면 release-notes가 받아들이는지만 본다 (CI가 PR에서).
+    tools/release_version.py classify-commits --commits-file commits.json [--summary-out 목록.md]
+        → PR 커밋 메시지(Conventional Commits, AGENTS.md)로 릴리스 자리: 주요 변경(! 또는 BREAKING CHANGE:) major,
+          feat minor, 그 밖의 type patch. 가장 큰 것을 낸다. 형식이 틀린 커밋이 있으면 그 커밋들과 함께 멈춘다.
+          commits.json은 GitHub "PR의 커밋" 응답을 줄인 JSON 배열들 ({sha, message, parents: 부모 수}). 합치기 커밋은 뺀다.
 
 규칙: 새 버전 = 정확히 vX.Y.Z 모양인 태그 가운데 가장 높은 것(숫자로 비교, 없으면 0.0.0)을 bump만큼 올린 값.
 다른 모양의 태그(v1.0.0-rc.1, v1.0, 0.1.0 등)는 무시한다. 새 태그가 이미 있거나 새 버전이 Cargo.toml 버전보다
@@ -36,8 +40,9 @@ BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
 # bump.yml·release.yml의 grep -E 정규식과 같아야 한다 (tests/release_version_test.py가 확인).
 TAG_RE = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
-RELEASE_SUBJECT_RE = re.compile(r"^릴리스 v[0-9]+\.[0-9]+\.[0-9]+$")
-# PR 라벨 → 올릴 자리 (D51). release-label.yml의 라벨 이름과 같아야 한다 (tests/release_version_test.py가 확인).
+# 릴리스 커밋 제목: 지금은 "chore(release): vX.Y.Z" (AGENTS.md 커밋 규칙), v0.1.1까지는 "릴리스 vX.Y.Z".
+RELEASE_SUBJECT_RE = re.compile(r"^(?:릴리스|chore\(release\):) v[0-9]+\.[0-9]+\.[0-9]+$")
+# PR 라벨 → 올릴 자리 (D51). labeler.yml의 라벨 이름과 같아야 한다 (tests/release_version_test.py가 확인).
 RELEASE_LABELS = {"release:major": "major", "release:minor": "minor", "release:patch": "patch"}
 BUMP_ORDER = ("patch", "minor", "major")
 
@@ -255,7 +260,8 @@ def bump_from_prs(prs):
         raise Stop(
             "릴리스 라벨(" + labels + " 가운데 하나)이 맞지 않는 PR이 있어 릴리스하지 않습니다: "
             + ", ".join(problems)
-            + ". 그 PR에 라벨 하나를 붙인 뒤 Actions → 릴리스 만들기 → Run workflow(bump: auto)로 다시 돌리세요."
+            + ". 라벨러(labeler.yml)가 붙이지 못한 PR입니다(커밋 메시지 규칙 위반 등). 합쳐진 PR에는 라벨러가 다시 돌지 않으므로"
+            + " 그 PR에 커밋 메시지에 맞는 라벨 하나를 직접 붙인 뒤 Actions → 릴리스 만들기 → Run workflow(bump: auto)로 다시 돌리세요."
         )
     if not kinds:
         return None
@@ -273,6 +279,92 @@ def summary_lines(prs):
     for pr in prs:
         kind, problem = pr_kind(pr)
         out.append(f"- #{pr['number']} {one_line(pr.get('title', ''))} → {kind or problem}")
+    return out
+
+
+# 커밋 메시지 규칙 (Conventional Commits 1.0.0, AGENTS.md, D52): type → 릴리스 자리.
+# 주요 변경(type 뒤 ! 또는 꼬리말 "BREAKING CHANGE: …")은 type과 상관없이 major.
+COMMIT_TYPES = {
+    "feat": "minor",
+    "fix": "patch",
+    "perf": "patch",
+    "refactor": "patch",
+    "docs": "patch",
+    "style": "patch",
+    "test": "patch",
+    "build": "patch",
+    "ci": "patch",
+    "chore": "patch",
+    "revert": "patch",
+}
+# <type>(<scope>)!: <설명>. type·scope는 영어 소문자, 설명은 비어 있지 않게.
+COMMIT_HEADER_RE = re.compile(r"^(?P<type>[a-z]+)(?:\((?P<scope>[a-z0-9][a-z0-9._/-]*)\))?(?P<bang>!)?: (?P<desc>\S.*)$")
+BREAKING_RE = re.compile(r"^BREAKING[ -]CHANGE: \S", re.M)
+AUTOSQUASH_RE = re.compile(r"^(?:fixup|squash|amend)! ")
+GIT_REVERT_RE = re.compile(r'^Revert ".+"$')  # git revert가 만드는 기본 제목
+
+
+def commit_kind(message):
+    """커밋 메시지 → (자리, None) 또는 (None, 문제)."""
+    lines = str(message).replace("\r\n", "\n").split("\n")
+    header = lines[0].rstrip()
+    while AUTOSQUASH_RE.match(header):  # 합칠 때 없어질 fixup!·squash!는 뒤쪽 제목으로
+        header = AUTOSQUASH_RE.sub("", header, count=1)
+    if len(lines) > 1 and lines[1].strip():
+        return None, "제목 다음 줄이 비어 있지 않음"
+    if GIT_REVERT_RE.match(header):
+        return "patch", None
+    m = COMMIT_HEADER_RE.match(header)
+    if not m:
+        return None, "제목이 <type>(<scope>)!: <설명> 모양이 아님"
+    if m["type"] not in COMMIT_TYPES:
+        return None, f"모르는 type {m['type']!r} (" + "·".join(COMMIT_TYPES) + ")"
+    if m["bang"] or BREAKING_RE.search("\n".join(lines[1:])):
+        return "major", None
+    return COMMIT_TYPES[m["type"]], None
+
+
+def pr_commits(values):
+    """PR 커밋 배열들 → 합치기 커밋(부모 둘 이상)을 뺀 커밋, 받은 순서대로 sha 하나씩."""
+    out, seen = [], set()
+    for value in values:
+        if not isinstance(value, list):
+            raise Stop("커밋 목록이 JSON 배열이 아닙니다.")
+        for c in value:
+            if not isinstance(c, dict) or not isinstance(c.get("sha"), str) or not isinstance(c.get("message"), str):
+                raise Stop("커밋 목록의 항목에 sha·message가 없습니다.")
+            if c["sha"] in seen or int(c.get("parents", 1)) > 1:
+                continue
+            seen.add(c["sha"])
+            out.append(c)
+    return out
+
+
+def classify_commits(commits):
+    """PR 커밋들 → 가장 큰 자리. 형식이 틀린 커밋이 하나라도 있으면 멈춘다."""
+    kinds, problems = [], []
+    for c in commits:
+        kind, problem = commit_kind(c["message"])
+        if problem:
+            problems.append(f'{c["sha"][:7]} "{one_line(c["message"].split(chr(10))[0], 80)}" ({problem})')
+        else:
+            kinds.append(kind)
+    if problems:
+        raise Stop(
+            "커밋 메시지가 규칙(Conventional Commits, AGENTS.md)에 맞지 않아 릴리스 자리를 정하지 못했습니다: "
+            + "; ".join(problems)
+            + ". 커밋 메시지를 고쳐(git commit --amend, git rebase) 다시 push하세요."
+        )
+    if not kinds:
+        raise Stop("합치기 커밋 말고는 커밋이 없어 릴리스 자리를 정하지 못했습니다.")
+    return max(kinds, key=BUMP_ORDER.index)
+
+
+def commit_summary_lines(commits):
+    out = []
+    for c in commits:
+        kind, problem = commit_kind(c["message"])
+        out.append(f"- {c['sha'][:7]} {one_line(c['message'].split(chr(10))[0])} → {kind or problem}")
     return out
 
 
@@ -384,6 +476,9 @@ def main(argv):
     rn.add_argument("--dir", required=True)
     cn = sub.add_parser("check-notes", help="next.md가 release-notes에 맞는지만 보기")
     cn.add_argument("--dir", required=True)
+    cc = sub.add_parser("classify-commits", help="PR 커밋 메시지로 릴리스 자리 정하기")
+    cc.add_argument("--commits-file", required=True)
+    cc.add_argument("--summary-out", help="커밋 목록(마크다운 줄)을 쓸 파일")
     args = ap.parse_args(argv)
     try:
         if args.cmd == "next":
@@ -409,6 +504,13 @@ def main(argv):
             print(release_notes(args.tag, args.dir))
         elif args.cmd == "check-notes":
             print(check_notes(args.dir))
+        elif args.cmd == "classify-commits":
+            with open(args.commits_file, encoding="utf-8") as f:
+                commits = pr_commits(read_json_values(f.read()))
+            if args.summary_out:
+                with open(args.summary_out, "w", encoding="utf-8") as f:
+                    f.write("".join(line + "\n" for line in commit_summary_lines(commits)))
+            print(classify_commits(commits))
         else:
             return 0 if is_release_commit(args.subject, args.author_email) else 1
     except Stop as e:

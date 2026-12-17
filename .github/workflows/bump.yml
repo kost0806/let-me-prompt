@@ -1,11 +1,12 @@
 # 릴리스 만들기 (D48·D51).
 # 자동: 기본 브랜치에 push된 커밋(PR 합치기)의 CI가 성공하면 돈다 (workflow_run). 마지막 vX.Y.Z 태그 뒤로 기본 브랜치에
 #   합쳐진 PR들의 릴리스 라벨(release:major·release:minor·release:patch, PR마다 정확히 하나) 가운데 가장 큰 자리만큼 올린다.
+#   라벨은 labeler.yml이 PR의 커밋 메시지(Conventional Commits, AGENTS.md)로 붙인다 (D52).
 #   라벨을 붙인 PR을 사람이 합치는 것이 외부 공개 확인이다 (D27·D51). 라벨이 없거나 여러 개인 PR이 있으면 멈춘다.
 #   PR 없이 push한 커밋만 있으면 릴리스하지 않는다.
 # 수동: Actions → 릴리스 만들기 → Run workflow (기본 브랜치). bump=auto는 자동과 같은 계산, patch·minor·major는 그 값.
 #   draft(초안으로 두기)·dry_run(계산과 확인만)은 수동에서만.
-# 그다음은 같다: 버전 커밋("릴리스 vX.Y.Z": Cargo.toml·Cargo.lock 버전 줄, 홍보 페이지·요구사항 머리말의 최신 릴리스 표시,
+# 그다음은 같다: 버전 커밋("chore(release): vX.Y.Z": Cargo.toml·Cargo.lock 버전 줄, 홍보 페이지·요구사항 머리말의 최신 릴리스 표시,
 #   docs/releases/next.md → vX.Y.Z.md) → 주석 태그 vX.Y.Z → 한 번에 push → release.yml을 그 태그 ref로 실행.
 #
 # 새 버전 = 정확히 vX.Y.Z 모양인 태그 가운데 가장 높은 것(숫자로 비교, 없으면 0.0.0)을 bump만큼 올린 값.
@@ -338,7 +339,7 @@ jobs:
             echo "바꿀 것이 없어(이미 $VERSION) 버전 커밋은 만들지 않습니다. 태그는 실행한 커밋에."
             commit=skipped
           else
-            git commit -m "릴리스 $TAG"
+            git commit -m "chore(release): $TAG"
             commit=made
           fi
           {
@@ -418,7 +419,7 @@ jobs:
             echo "- 이전 태그: $PREV, bump: \`$BUMP\` → **$TAG**"
             echo "- 실행한 커밋: \`${SHA:0:7}\` ($DEFAULT_BRANCH)"
             case "$COMMIT" in
-              made) echo "- 버전 커밋: \`$(git rev-parse --short HEAD)\` 릴리스 $TAG (Cargo.toml·Cargo.lock 버전 줄, 최신 릴리스 표시)" ;;
+              made) echo "- 버전 커밋: \`$(git rev-parse --short HEAD)\` chore(release): $TAG (Cargo.toml·Cargo.lock 버전 줄, 최신 릴리스 표시)" ;;
               skipped) echo "- 버전 커밋: 없음 (이미 그 버전, 태그는 실행한 커밋에)" ;;
             esac
             case "$NOTES" in

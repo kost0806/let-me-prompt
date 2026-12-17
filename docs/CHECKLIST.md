@@ -393,11 +393,14 @@ PR을 합치면 Actions의 "릴리스 만들기" 워크플로가 그 라벨대�
 L1~L3은 릴리스마다 하고, L4~L8은 첫 릴리스가 공개된 뒤에 한다 (L5는 그 상태에서 0.0.9로 빌드해 확인).
 
 - [ ] **L1 PR을 합치면 자동 릴리스** (필수, D29·D35·D48·D51) — 라벨 방식의 첫 릴리스 때
-  - 하기: 기본 브랜치로 가는 PR 하나에 라벨을 붙이지 않은 채 본다 → `release:patch`를 붙인다 → `release:minor`도 붙인다 → 하나만 남긴다.
+  - 하기: 기본 브랜치로 가는 PR 하나를 `fix: …` 커밋으로 연다 → `feat: …` 커밋을 더해 push → 손으로 `release:major`를 붙인다 →
+    형식이 틀린 커밋(`wip`)을 더해 push → 그 커밋을 `git commit --amend -m "docs: …"`로 고쳐 다시 push.
     사용자에게 보일 변경이면 `docs/releases/next.md`가 PR에 있는지 본다. PR을 합친 뒤 Actions에서 그 커밋의 **CI** → **릴리스 만들기**
     (plan·release 잡) → **Release**(ref가 새 태그) → **Pages**가 차례로 도는지 보고, Releases 페이지와 홍보 페이지를 본다.
-  - 기대: PR 체크 "릴리스 종류"가 라벨 없음·두 개일 때 실패, 하나일 때 성공. 릴리스 만들기 plan 잡 요약에 마지막 릴리스 뒤 합쳐진 PR과 자리가 있고,
-    release 잡이 "릴리스 vX.Y.Z" 커밋(Cargo.toml·Cargo.lock 버전 줄, `site/index.html`·`docs/REQUIREMENTS.md`의 최신 릴리스 표시,
+  - 기대: "릴리스 라벨" 체크가 차례로 `release:patch` → `release:minor`(patch는 뗌) → 손으로 단 `release:major`를 떼고 `release:minor` →
+    실패하며 릴리스 라벨을 모두 뗌(잡 요약에 그 커밋이 "제목이 … 모양이 아님") → 다시 `release:minor`. 릴리스 만들기 plan 잡 요약에
+    마지막 릴리스 뒤 합쳐진 PR과 자리가 있고,
+    release 잡이 "chore(release): vX.Y.Z" 커밋(Cargo.toml·Cargo.lock 버전 줄, `site/index.html`·`docs/REQUIREMENTS.md`의 최신 릴리스 표시,
     `docs/releases/next.md` → `vX.Y.Z.md`)과 주석 태그를 만든다. Release의 빌드·시험·publish 잡이 모두 성공하고, 릴리스가 공개(Latest)돼 있으며
     본문이 `docs/releases/<태그>.md`, `lmp-x86_64-linux`와 `lmp-x86_64-linux.sha256`, 출처 증명이 붙어 있다.
     `gh attestation verify lmp-x86_64-linux --repo kost0806/popup-editor --cert-identity https://github.com/kost0806/popup-editor/.github/workflows/release.yml@refs/tags/<태그>`가 통과한다.

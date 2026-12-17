@@ -68,6 +68,9 @@ class NextVersion(unittest.TestCase):
 
     def test_release_commit(self):
         self.assertTrue(rv.is_release_commit("릴리스 v0.1.0", rv.BOT_EMAIL))
+        self.assertTrue(rv.is_release_commit("chore(release): v0.1.2", rv.BOT_EMAIL))
+        self.assertFalse(rv.is_release_commit("chore(release): v0.1.2", "someone@example.com"))
+        self.assertFalse(rv.is_release_commit("chore(release): 준비", rv.BOT_EMAIL))
         self.assertFalse(rv.is_release_commit("릴리스 v0.1.0", "someone@example.com"))
         self.assertFalse(rv.is_release_commit("릴리스 준비", rv.BOT_EMAIL))
 
@@ -372,17 +375,119 @@ class ReleaseNotes(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (0, "none\n"))
 
 
+def commit(sha, message, parents=1):
+    return {"sha": sha * 40 if len(sha) == 1 else sha, "message": message, "parents": parents}
+
+
+class ClassifyCommits(unittest.TestCase):
+    def test_kinds(self):
+        ok = {
+            "feat: 새 기능": "minor",
+            "feat(install): lmp-notepad 링크": "minor",
+            "fix: 고침": "patch",
+            "fix(ui)!: 단축키 바꿈": "major",
+            "refactor!: 설정 파일 모양 바꿈\n\n본문": "major",
+            "docs: 설명\n\nBREAKING CHANGE: 옵션 이름이 바뀜": "major",
+            "chore: x\n\nBREAKING-CHANGE: y": "major",
+            "perf: 빠르게": "patch",
+            "ci(release): 라벨러": "patch",
+            "chore(release): v0.1.2": "patch",
+            "build(deps): gtk4 0.10": "patch",
+            "revert: feat: 되돌림": "patch",
+            'Revert "feat: 새 기능"': "patch",
+            "fixup! feat: 새 기능": "minor",
+            "squash! fixup! fix: x": "patch",
+            "test: x\r\n\r\n본문": "patch",
+            "style(site/index.html): 들여쓰기": "patch",
+        }
+        for msg, kind in ok.items():
+            self.assertEqual(rv.commit_kind(msg), (kind, None), msg)
+
+    def test_problems(self):
+        bad = [
+            "Claude Code에서 lmp를 띄우는 동안",  # 예전 모양
+            "Feat: 대문자 type",
+            "feat:붙여 씀",
+            "feat: ",
+            "feat(): 빈 scope",
+            "feat(UI): 대문자 scope",
+            "feat(설치): 한글 scope",
+            "release: 모르는 type",
+            "fix: 제목\n본문이 바로 붙음",
+            "wip",
+            "",
+            "docs: x\n\nbreaking change: 소문자는 주요 변경 아님",  # 형식은 맞음 → patch (아래에서 따로)
+        ]
+        for msg in bad[:-1]:
+            kind, problem = rv.commit_kind(msg)
+            self.assertIsNone(kind, msg)
+            self.assertTrue(problem, msg)
+        self.assertEqual(rv.commit_kind(bad[-1]), ("patch", None))
+
+    def test_classify(self):
+        cs = [commit("a", "fix: 하나"), commit("b", "docs: 둘"), commit("c", "Merge branch 'main' into x", parents=2)]
+        self.assertEqual(rv.classify_commits(rv.pr_commits([cs])), "patch")
+        cs.append(commit("d", "feat: 셋"))
+        self.assertEqual(rv.classify_commits(rv.pr_commits([cs])), "minor")
+        cs.append(commit("e", "fix!: 넷"))
+        self.assertEqual(rv.classify_commits(rv.pr_commits([cs[:2], cs[2:]])), "major")
+        with self.assertRaisesRegex(rv.Stop, r'ffffff\w "엉터리 제목" \(제목이'):
+            rv.classify_commits(rv.pr_commits([cs + [commit("f", "엉터리 제목\n\n본문")]]))
+        with self.assertRaisesRegex(rv.Stop, "합치기 커밋 말고는"):
+            rv.classify_commits(rv.pr_commits([[commit("c", "Merge x", parents=2)]]))
+        # 같은 sha는 한 번만, 합치기 커밋은 형식을 보지 않는다.
+        self.assertEqual(len(rv.pr_commits([[commit("a", "fix: x")], [commit("a", "fix: x")]])), 1)
+        with self.assertRaises(rv.Stop):
+            rv.pr_commits([[{"sha": "x"}]])
+
+    def test_summary_no_control_chars(self):
+        lines = rv.commit_summary_lines([commit("a", "fix: 제목\x1b[31m\n\n본문"), commit("b", "엉터리")])
+        self.assertEqual(lines[0], "- aaaaaaa fix: 제목 [31m → patch")
+        self.assertTrue(lines[1].startswith("- bbbbbbb 엉터리 → 제목이"), lines[1])
+
+    def test_cli(self):
+        tool = os.path.join(ROOT, "tools", "release_version.py")
+        tmp = tempfile.mkdtemp(prefix="lmp-relver.")
+        self.addCleanup(shutil.rmtree, tmp)
+        path, summary = os.path.join(tmp, "commits.json"), os.path.join(tmp, "commits.md")
+
+        def run(*pages):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("".join(json.dumps(p, ensure_ascii=False) + "\n" for p in pages))
+            return subprocess.run([sys.executable, "-I", tool, "classify-commits", "--commits-file", path,
+                                   "--summary-out", summary], capture_output=True, text=True)
+
+        r = run([commit("a", "fix(install): 링크"), commit("b", "ci: 라벨러")], [], [])
+        self.assertEqual((r.returncode, r.stdout), (0, "patch\n"))
+        self.assertEqual(read(summary), "- aaaaaaa fix(install): 링크 → patch\n- bbbbbbb ci: 라벨러 → patch\n")
+        r = run([commit("a", "feat: 기능"), commit("b", "옛 모양 커밋")])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('bbbbbbb "옛 모양 커밋"', r.stderr)
+        self.assertIn("- bbbbbbb 옛 모양 커밋 → 제목이", read(summary))  # 멈출 때도 목록은 남긴다
+
+    def test_agents_md_lists_same_types(self):
+        with open(os.path.join(ROOT, "AGENTS.md"), encoding="utf-8") as f:
+            doc = f.read()
+        for t, kind in rv.COMMIT_TYPES.items():
+            self.assertRegex(doc, rf"\| `{t}` \|[^\n]*\| `release:{kind}` \|", t)
+        self.assertIn("BREAKING CHANGE:", doc)
+
+
 class WorkflowLabels(unittest.TestCase):
-    """release-label.yml(PR 확인)과 bump.yml이 RELEASE_LABELS와 같은 이름·명령을 쓰는지."""
+    """labeler.yml(PR 라벨러)과 bump.yml이 RELEASE_LABELS와 같은 이름·명령을 쓰는지."""
 
     def wf(self, name):
         with open(os.path.join(ROOT, ".github", "workflows", name), encoding="utf-8") as f:
             return f.read()
 
     def test_label_check_uses_same_names(self):
-        wf = self.wf("release-label.yml")
-        m = re.search(r"grep -cxE '\^release:\(([a-z|]+)\)\$'", wf)
-        self.assertIsNotNone(m, "release-label.yml의 라벨 정규식")
+        wf = self.wf("labeler.yml")
+        m = re.search(r"grep -xE '\^release:\(([a-z|]+)\)\$'", wf)
+        self.assertIsNotNone(m, "labeler.yml의 라벨 정규식")
+        self.assertEqual(sorted(set(rv.COMMIT_TYPES.values()) | {"major"}), sorted(k.split(":")[1] for k in rv.RELEASE_LABELS))
+        for needle in ("classify-commits", "pull_request_target", 'labels[]=$want', "persist-credentials: false"):
+            self.assertIn(needle, wf)
+        self.assertNotIn("github.event.pull_request.head", wf)  # PR 쪽 코드를 받지 않는다
         self.assertEqual(sorted("release:" + k for k in m.group(1).split("|")), sorted(rv.RELEASE_LABELS))
         for name in rv.RELEASE_LABELS:
             self.assertIn(name, wf)
