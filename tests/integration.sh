@@ -1531,6 +1531,39 @@ t_table_grid_scale_keys() {   # TBL-1·2 + EDIT: 화면 배율이 바뀐 바로 
   expect_rc 0 && expect_quiet
 }
 
+t_table_grid_startup_scrollbar() {   # TBL-1·2, NFR-2: 스크롤 막대가 늘 보이는 설정(Gtk/OverlayScrolling 0)에서 첫 화면 표가 다시 감겨도 창이 그려지고 처음 자리 그대로
+  # 막대가 15px를 차지해 편집 영역이 창이 뜨기 전 짐작(590)보다 좁다(575): 창이 뜰 때 보이는 표를 다시 칠한다. 그 프레임의 레이아웃 단계마다
+  # 커서 따라가기가 돌던 빌드는 스크롤이 수렴하지 않아 GDK가 배정을 포기했고("layout continuously requested") 창이 크기를 바꿀 때까지 검게
+  # 남았다. 그 전 빌드는 창이 93px 내려간 채 떴다. 커서는 문서 끝이지만 GTK 혼자 띄울 때처럼 문서 맨 위가 보여야 한다(첫 줄 y=12).
+  command -v xsettingsd >/dev/null || { echo "  (xsettingsd가 없어 건너뜀)"; return 77; }
+  new_case table_grid_startup_scrollbar
+  printf 'Gtk/OverlayScrolling 0\n' >"$T/xs.conf"
+  xsettingsd -c "$T/xs.conf" >"$T/xs.log" 2>&1 &
+  local xs=$!
+  sleep 0.5
+  local long='셀 내용 조금 긴 칸 이 칸은 좁은 창에서 줄바꿈된다 셀 내용 조금 긴 칸 이 칸은 좁은 창에서 줄바꿈된다 셀 내용'
+  local i n p0 p1 y
+  { printf '머리\n\n| 번호 | 값 |\n|---|---|\n'; for i in $(seq 40); do printf '| r%d | %s %s |\n' "$i" "$long" "$(printf '%*s' $(( i * 2 )) '' | tr ' ' x)"; done; printf '\n'; for i in $(seq 300); do printf '뒤 문단 %d\n' "$i"; done; } >"$T/p.md"
+  n=$(wc -l <"$T/p.md")
+  export LMP_LOG_LINE_Y="0,$(( n - 1 ))"
+  start "$T/p.md" || { kill "$xs"; return 1; }
+  sleep 1.5
+  grep -aq '너비 575: 보이는 블록' "$T/log" || { echo "  (확인용) 창이 뜰 때 너비가 짐작과 달라 다시 칠하지 않음: $(grep -a '너비 [0-9]*:' "$T/log" | head -1)"; kill "$xs"; return 1; }
+  p0=$(grep -ac '\] 줄 위치 ' "$T/log")
+  (( p0 > 0 )) || { echo "  창을 그리지 않음 (줄 위치 로그 없음)"; kill "$xs"; return 1; }
+  ! grep -aq 'giving up\|without a current allocation' "$T/log" || { echo "  GDK가 배정을 포기함: $(grep -a 'giving up' "$T/log" | head -1)"; kill "$xs"; return 1; }
+  y=$(line_y 0)
+  [[ "$y" = 12 ]] || { echo "  처음 자리: 첫 줄 y=$y (12여야)"; kill "$xs"; return 1; }
+  # 그 뒤에도 그린다 (키 하나에 새 프레임).
+  key Up; sleep 0.5
+  p1=$(grep -ac '\] 줄 위치 ' "$T/log")
+  (( p1 > p0 )) || { echo "  키를 눌러도 그리지 않음"; kill "$xs"; return 1; }
+  kill "$xs"
+  unset LMP_LOG_LINE_Y
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet
+}
+
 t_table_click_tall() {   # MD-R6 + G3, D45 ①: 칸이 여러 줄로 감겨 원문이 아주 긴 200행 표의 아래쪽 행을 표 끝이 화면 위쪽에 있을 때 눌러도 누른 행은 그대로
   # 커서 줄 고정은 표 첫 줄부터 커서 줄까지 한 화면씩 재는데, 걸음 수를 64번으로 묶던 빌드는 여기서 끝까지 닿지 못해 누른 행이 80px쯤 밀렸다.
   # 150단어 칸은 원문 행 하나가 한 화면보다 높다: 한 화면씩만 걷던 빌드는 걸음이 모자라 누른 행이 100px쯤 밀렸다.
@@ -3987,7 +4020,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   file_panel_defer file_close_wait file_settings syntax_inserted_file
   file_preedit_insert file_lone_cr file_unreadable file_drop_url file_replace_selection file_in_code_block
   preedit_late_commit file_request_during_settle file_in_code_closing
-  git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep table_click_big table_click_tall table_grid_gap table_grid_scale_live table_grid_scale_keys table_grid_resize
+  git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep table_click_big table_click_tall table_grid_gap table_grid_scale_live table_grid_scale_keys table_grid_startup_scrollbar table_grid_resize
 
   update_notice update_notice_foreign_link update_check_off update_no_notice update_state_corrupt)
 
@@ -3996,9 +4029,27 @@ CASES=("$@")
 
 SKIP=0
 SKIPPED=()
+# lmp 로그의 GTK·GLib 경고는 실패로 센다 (lmp는 GLib 경고를 LMP_LOG로 보내 stderr 검사가 보지 못한다).
+# 예: 레이아웃을 4번 되풀이하다 포기한 GDK가 창을 배정 없이 그려 창이 검게 남았다.
+# 뺀 것 둘 (둘 다 표 격자 작업 전 빌드부터 나며, 따로 고칠 일):
+# - D-Bus 세션 버스가 없는 환경(이 컨테이너: dbus-launch 없음)에서 GTK가 시작할 때 내는 경고.
+# - "Trying to snapshot GtkGizmo … without a current allocation": 스크롤 막대 안 부품(GtkGizmo)을 배정 전에 그림. 짧은 문서가
+#   한 화면을 넘게 될 때 table_bytes_unchanged·table_twin_prefix·write_fail_rollback·syntax_big_insert에서 난다.
+#   창 자체(GtkApplicationWindow)가 배정 없이 그려지는 경고는 빼지 않는다.
+GTK_WARN_RE='Gtk-WARNING|Gdk-WARNING|GLib-WARNING|GLib-GObject-WARNING|Pango-WARNING|CRITICAL'
+GTK_WARN_OK='Unable to acquire session bus|Trying to snapshot GtkGizmo 0x[0-9a-f]* without a current allocation'
+gtk_warnings() {   # gtk_warnings <표시 파일>: 그 뒤에 바뀐 lmp 로그에서 경고 줄
+  find "$WORK" -newer "$1" -type f \( -name 'log' -o -name '*log' -o -name '*log[0-9]' -o -name 'log.*' \) -print0 2>/dev/null |
+    xargs -0 -r grep -aHE "$GTK_WARN_RE" 2>/dev/null | grep -avE "$GTK_WARN_OK" | grep -av '/xs\.log:' | head -3
+}
 for c in "${CASES[@]}"; do
   # 테스트 함수가 77을 돌려주면 건너뜀(필요한 권한·도구가 없음): 통과로 세지 않고 따로 센다.
+  touch "$WORK/.case-start"
   out=$("t_$c" 2>&1); rc=$?
+  if [[ $rc -eq 0 ]]; then
+    warn=$(gtk_warnings "$WORK/.case-start")
+    [[ -z "$warn" ]] || { rc=1; out+="${out:+$'\n'}  lmp 로그에 GTK 경고:"$'\n'"$warn"; }
+  fi
   if [[ $rc -eq 0 ]]; then
     PASS=$((PASS + 1)); echo "ok   $c"
   elif [[ $rc -eq 77 ]]; then

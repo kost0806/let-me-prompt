@@ -94,7 +94,7 @@ cargo fmt --check
 python3 -I tests/release_version_test.py   # 릴리스 버전 계산(tools/release_version.py, D48). cargo 빌드·시험 뒤에 (오프라인 cargo metadata, 리눅스 crate만: --filter-platform)
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (152개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 5개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (153개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 6개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -727,8 +727,7 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
       프레임은 그리기 전에 되돌린다. 배율 2에서 맨 위에 표가 있고 끝까지 내린 문서의 DPI 변경: 한 프레임 105ms(5천 줄)·388ms(2만 줄)
       멈추던 것이 프레임마다 약 28ms씩 나뉘고(2만 줄 약 16프레임), 모든 프레임에서 맨 위 줄이 그 자리(리뷰 시나리오 `rv_walk_cost`).
       걸음 시작 줄(`walk_from`)은 `restore_anchor`에 들어오자마자 가져간다(일찍 돌아가도 묵은 값이 다음 고정에 남지 않게).
-    - **키로 커서를 옮긴 프레임**: 다시 잰 프레임에 커서 이동 키(`move-cursor`)가 왔거나 지난번 그린 뒤 커서 위치가 바뀌었으면
-      (`painted_insert`, `cursor_keyed`) 맨 위 줄을 되돌린 다음 커서가 화면 밖일 때 그 사이를 걸어 잰 뒤 최소한으로 스크롤해 보이게 한다
+    - **키로 커서를 옮긴 프레임**: 다시 잰 프레임에 커서 이동 키(`move-cursor`, `cursor_key`)가 왔으면 맨 위 줄을 되돌린 다음 커서가 화면 밖일 때 그 사이를 걸어 잰 뒤 최소한으로 스크롤해 보이게 한다
       (`reveal_cursor`, `scroll_mark_onscreen`과 같은 자리). GTK는 키를 처리할 때 커서 스크롤을 미뤄 두었다가 프레임 뒤 유휴 시간에 아직 안
       잰 줄(추정 높이)로 계산해, 배율을 바꾸고 50ms 안에 Ctrl+End를 누르면 끝 줄이 화면 아래 7,000~12,000px에 남았다(표 60행 × 5개).
       Ctrl+Home은 맨 위 줄 고정이 키 이동을 덮어 첫 줄이 화면 위 5,000px에 있었다.
@@ -741,6 +740,20 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
         (CPU 4개를 바쁘게 돌리면 5번에 3번).
       - 보이게 한 뒤 3프레임(`FOLLOW_FRAMES`)은 커서가 다시 화면 끝에 걸리는지 본다: 남은 줄을 GTK가 재며 화면 고정 보정(위 여백 12px +
         바뀐 높이)으로 밀면 커서가 이미 문서 끝인데 Ctrl+End를 누른 때 끝 줄이 200 → 212로 내려갔다.
+      - **따라가기를 시작·멈추는 조건**: 커서 이동 키로만 시작한다. 입력·클릭·선택 끌기·IME로 커서가 움직인 것은 GTK에 맡긴다(앞 버전은 커서
+        위치가 바뀐 것만 봐서, 그 뒤 3프레임 안에 휠로 커서를 화면 밖으로 내리면 되돌렸다). 휠·터치패드(`EventControllerScroll`, 잡기 단계)나
+        스크롤 막대를 누르면 그만둔다. PageUp/PageDown은 GTK가 한 쪽 움직이는 애니메이션이 멈춘 뒤(스크롤 값이 두 프레임 같을 때, 600ms까지)
+        한 번 본다(`settle`: 중간에 고치면 애니메이션과 싸워 86px 고쳤다). 창이 뜨기 전에는 하지 않고, `reveal_cursor`는 프레임마다 한 번까지
+        (`revealed_frame`).
+      - **창이 검게 남던 결함**(8b3fc90): 아직 그리지 않았을 때의 커서 위치를 −1로 두어 첫 프레임의 레이아웃 단계마다 "커서가 움직였다"가 참이었고,
+        창이 뜰 때 너비가 짐작과 달라 다시 칠한 직후라 따라가기가 레이아웃 단계마다 돌았다. 그 프레임에는 스크롤이 수렴하지 않아(46 → 140 →
+        234 → 9,291) GDK가 레이아웃을 4번 되풀이한 뒤 포기했고("layout continuously requested, giving up after 4 tries", "Trying to snapshot
+        GtkApplicationWindow … without a current allocation"), 창은 크기를 바꿀 때까지 그려지지 않았다. 스크롤 막대가 늘 보이는 설정
+        (GNOME "스크롤 막대 항상 표시", `Gtk/OverlayScrolling 0`)에서 막대가 15px를 차지해 짐작(590)과 실제(575)가 달라지면 첫 화면에 다시
+        감기는 표가 있는 긴 문서에서 10번에 10번. a945edb는 같은 원인으로 창이 93px 내려간 채 떴다. 통합 `table_grid_startup_scrollbar`.
+      - **선택을 늘리는 키**(Shift+Ctrl+End): 선택이 표들을 덮으면 모두 원문이 되어 줄 높이가 바뀌는데, GTK는 바뀌기 전 높이로 커서에 스크롤해
+        커서가 화면 아래 약 8,000px에 남았다(격자 전 빌드부터). 칠하기(`render`)가 키로 옮긴 커서(`keyed_render`)가 화면 밖인데 원문 줄이
+        바뀐 것을 보면 따라가기를 건다. 같은 문서에서 끝 줄 y=200 (Shift 없는 Ctrl+End와 같음).
   - **너비가 바뀔 때**: 같은 레이아웃 단계에서 화면에 보이는(화면 아래 끝보다 위에서 시작하는) 블록 단위만 지금 다시 칠하고 위와 같이
     화면 맨 위 줄을 지킨다. 격자는 그릴 때 새 너비로 다시 만들어지므로, 다시 훑기(`resweep`, 유휴)를 기다리면 그사이 1~3프레임은
     격자와 줄 자리가 어긋났다(격자 아래가 −420~+2,820px). 화면 위에 줄바꿈되는 표가 있으면 너비를 바꿀 때마다 12px씩 밀리던 것도 없어졌다.
@@ -782,8 +795,14 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
     표가 화면 위일 때 맨 위 글 줄 ±2px).
   - 다시 재기가 보는 `Metrics`에는 글꼴 맵의 변경 번호(`pango_font_map_get_serial`)도 들어 있어 시험 글자 밖의 글꼴 구성 변경도 잡는다.
     창이 뜰 때는 바뀌지 않는다(`table_grid_gap`의 "시작할 때 다시 재지 않음").
-  - 확인하지 못한 것: 합성 관리자가 있는 X11·Wayland에서 `width_hint`가 실제 편집 영역 너비와 맞는지(맞지 않아도 첫 프레임 안에서 고치며
-    그때 드는 시간은 위 표의 3174fcc 열과 같다). DPI 변경은 Xvfb + xsettingsd(`Xft/DPI`)로만 봤다.
+  - `width_hint` 확인(QA): 합성 없는 X11 590, 합성 X11(xcompmgr, openbox 있이·없이) 600, `GDK_SCALE=2` 502(=512 − 10), 기본 테마
+    Default-dark·Default-hc에서 실제 편집 영역 너비와 같다. 틀리는 것: 스크롤 막대가 늘 보이는 설정(575, 막대 15px. 환경 변수
+    `GTK_OVERLAY_SCROLLING=0`은 GTK가 따르지 않고 설정만 따른다) — 그때는 창이 뜰 때 보이는 표를 다시 만든다(첫 프레임에 그만큼 더 듦).
+    확인하지 못한 것: Wayland, 다른 GTK4 테마. DPI 변경은 Xvfb + xsettingsd(`Xft/DPI`)로만 봤다.
+  - 통합 테스트는 lmp 로그(`LMP_LOG`)에 `Gtk-WARNING`·`Gdk-WARNING`·`GLib-WARNING`·`CRITICAL` 등이 있으면 실패로 센다(lmp는 GLib 경고를
+    로그로 보내 stderr 검사가 보지 못했다). 뺀 것은 둘이다: D-Bus 세션 버스가 없을 때 GTK가 시작하며 내는 "Unable to acquire session bus",
+    그리고 스크롤 막대 부품을 배정 전에 그리는 "Trying to snapshot GtkGizmo … without a current allocation"(짧은 문서가 한 화면을 넘을 때,
+    격자 전 빌드부터 `table_bytes_unchanged`·`table_twin_prefix`·`write_fail_rollback`·`syntax_big_insert`에서 난다. 원인은 아직 안 봄).
   - 전에는 자리를 받침 줄에만 잡아 접은 줄이 격자 아래에 줄마다 2px씩 빈칸으로 남았다: 200행 표 402px, 2행 표 8px (통합 `table_grid_gap`:
     다음 줄 위 − 격자 아래가 −1~2px 안, 고치기 전 402px. 배율 1·2와 DejaVu Sans 본문에서 본다: 높이를 올림으로 잡던 빌드는 뒤 둘에서 −201px). 받침 줄 자리만 줄이면(접은 줄을 격자 아래쪽 2N px에 겹치게) 화면 맨 위가 그 띠에
     있을 때 GTK의 첫 문단(9절 "커서·클릭" 화면 튐 보정)이 행과 상관없는 접은 줄이 되어 `table_click_big`이 1,300px 밀렸다. 줄마다 나누면 격자 위
