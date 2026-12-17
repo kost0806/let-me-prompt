@@ -213,6 +213,25 @@ class BumpFromPrs(unittest.TestCase):
         self.assertEqual(rv.bump_from_prs([pr(1, ["release:patch"]), pr(2, ["bug", "release:minor"])]), "minor")
         self.assertEqual(rv.bump_from_prs([pr(3, ["release:major"]), pr(1, ["release:patch"])]), "major")
         self.assertIsNone(rv.bump_from_prs([]))
+        # release:none: 그 PR만으로는 릴리스하지 않고, 다른 PR과 함께면 그 PR의 자리 (D53).
+        self.assertIsNone(rv.bump_from_prs([pr(1, ["release:none"]), pr(2, ["release:none"])]))
+        self.assertEqual(rv.bump_from_prs([pr(1, ["release:none"]), pr(2, ["release:patch"])]), "patch")
+        with self.assertRaisesRegex(rv.Stop, r"#6 \(릴리스 라벨 여러 개: release:none, release:patch\)"):
+            rv.bump_from_prs([pr(6, ["release:none", "release:patch"])])
+
+    def test_auto_bump_before_1_0(self):
+        # 1.0 전에는 주요 변경도 minor (D53). 1.0 뒤에는 그대로.
+        self.assertEqual(rv.auto_bump("major", "v0.1.2"), "minor")
+        self.assertEqual(rv.auto_bump("major", ""), "minor")  # 아직 릴리스 없음 (0.0.0)
+        self.assertEqual(rv.auto_bump("major", "v1.0.0"), "major")
+        self.assertEqual(rv.auto_bump("major", "v2.3.4"), "major")
+        for kind in ("minor", "patch"):
+            self.assertEqual(rv.auto_bump(kind, "v0.1.2"), kind)
+            self.assertEqual(rv.auto_bump(kind, "v1.2.0"), kind)
+        with self.assertRaises(rv.Stop):
+            rv.auto_bump("major", "0.1.2")
+        # 수동 실행의 major는 next가 그대로 올린다: 0.x → 1.0.0.
+        self.assertEqual(rv.next_version(["v0.1.2"], "major", "0.1.2"), "1.0.0")
 
     def test_label_problems(self):
         with self.assertRaisesRegex(rv.Stop, r"#2 \(릴리스 라벨 없음\)"):
@@ -258,10 +277,13 @@ class BumpFromPrs(unittest.TestCase):
         prs, summary = os.path.join(tmp, "prs.json"), os.path.join(tmp, "summary.md")
 
         def run(*values):
+            return run_tag("v0.1.2", *values)
+
+        def run_tag(tag, *values):
             with open(prs, "w", encoding="utf-8") as f:
                 f.write("".join(json.dumps(v, ensure_ascii=False) + "\n" for v in values))
             return subprocess.run([sys.executable, "-I", tool, "bump-from-prs", "--prs-file", prs, "--base", "main",
-                                   "--summary-out", summary], capture_output=True, text=True)
+                                   "--last-tag", tag, "--summary-out", summary], capture_output=True, text=True)
 
         r = run([pr(1, ["release:patch"])], [pr(2, ["release:minor"], title="둘째")])
         self.assertEqual((r.returncode, r.stdout), (0, "minor\n"))
@@ -273,6 +295,17 @@ class BumpFromPrs(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("#2 (릴리스 라벨 없음)", r.stderr)
         self.assertIn("- #2 제목 → 릴리스 라벨 없음", read(summary))  # 멈출 때도 요약은 남긴다
+        r = run([pr(1, ["release:none"])], [pr(2, ["release:none"], title="CI")])
+        self.assertEqual((r.returncode, r.stdout), (0, "none\n"))
+        self.assertEqual(read(summary), "- #1 제목 → none\n- #2 CI → none\n")
+        r = run([pr(1, ["release:major"])], [pr(2, ["release:patch"])])
+        self.assertEqual((r.returncode, r.stdout), (0, "minor\n"))
+        self.assertIn("1.0 전(마지막 릴리스 v0.1.2)이라 major 대신 minor", read(summary))
+        r = run_tag("", [pr(1, ["release:major"])])
+        self.assertEqual((r.returncode, r.stdout), (0, "minor\n"))
+        r = run_tag("v1.2.3", [pr(1, ["release:major"])])
+        self.assertEqual((r.returncode, r.stdout), (0, "major\n"))
+        self.assertNotIn("1.0 전", read(summary))
 
 
 class MarkLatest(unittest.TestCase):
@@ -390,15 +423,26 @@ class ClassifyCommits(unittest.TestCase):
             "docs: 설명\n\nBREAKING CHANGE: 옵션 이름이 바뀜": "major",
             "chore: x\n\nBREAKING-CHANGE: y": "major",
             "perf: 빠르게": "patch",
-            "ci(release): 라벨러": "patch",
-            "chore(release): v0.1.2": "patch",
+            "refactor(editor): 나눔": "patch",
             "build(deps): gtk4 0.10": "patch",
+            # 내려받는 프로그램이 그대로인 type은 none (D53).
+            "docs(site): 설치 설명": "none",
+            "ci(release): 라벨러": "none",
+            "chore(release): v0.1.2": "none",
+            "test: x\r\n\r\n본문": "none",
+            "style(site/index.html): 들여쓰기": "none",
+            "squash! fixup! ci: x": "none",
+            # 되돌리기: 되돌린 커밋이 none인 type이면 none, 그 밖(모르는 모양 포함)은 patch.
             "revert: feat: 되돌림": "patch",
             'Revert "feat: 새 기능"': "patch",
+            'Revert "docs: 설명"': "none",
+            "revert: ci(release): 라벨러": "none",
+            'Revert "ci!: 주요 변경"': "patch",
+            "revert: 지난 커밋": "patch",
+            'Revert "Revert "docs: x""': "patch",
+            "revert!: docs: x": "major",
             "fixup! feat: 새 기능": "minor",
             "squash! fixup! fix: x": "patch",
-            "test: x\r\n\r\n본문": "patch",
-            "style(site/index.html): 들여쓰기": "patch",
         }
         for msg, kind in ok.items():
             self.assertEqual(rv.commit_kind(msg), (kind, None), msg)
@@ -416,7 +460,7 @@ class ClassifyCommits(unittest.TestCase):
             "fix: 제목\n본문이 바로 붙음",
             "wip",
             "",
-            "docs: x\n\nbreaking change: 소문자는 주요 변경 아님",  # 형식은 맞음 → patch (아래에서 따로)
+            "fix: x\n\nbreaking change: 소문자는 주요 변경 아님",  # 형식은 맞음 → patch (아래에서 따로)
         ]
         for msg in bad[:-1]:
             kind, problem = rv.commit_kind(msg)
@@ -425,7 +469,9 @@ class ClassifyCommits(unittest.TestCase):
         self.assertEqual(rv.commit_kind(bad[-1]), ("patch", None))
 
     def test_classify(self):
-        cs = [commit("a", "fix: 하나"), commit("b", "docs: 둘"), commit("c", "Merge branch 'main' into x", parents=2)]
+        cs = [commit("b", "docs: 둘"), commit("c", "Merge branch 'main' into x", parents=2)]
+        self.assertEqual(rv.classify_commits(rv.pr_commits([cs])), "none")
+        cs.insert(0, commit("a", "fix: 하나"))
         self.assertEqual(rv.classify_commits(rv.pr_commits([cs])), "patch")
         cs.append(commit("d", "feat: 셋"))
         self.assertEqual(rv.classify_commits(rv.pr_commits([cs])), "minor")
@@ -459,7 +505,9 @@ class ClassifyCommits(unittest.TestCase):
 
         r = run([commit("a", "fix(install): 링크"), commit("b", "ci: 라벨러")], [], [])
         self.assertEqual((r.returncode, r.stdout), (0, "patch\n"))
-        self.assertEqual(read(summary), "- aaaaaaa fix(install): 링크 → patch\n- bbbbbbb ci: 라벨러 → patch\n")
+        self.assertEqual(read(summary), "- aaaaaaa fix(install): 링크 → patch\n- bbbbbbb ci: 라벨러 → none\n")
+        r = run([commit("a", "docs: 설명"), commit("b", "ci: 라벨러")])
+        self.assertEqual((r.returncode, r.stdout), (0, "none\n"))
         r = run([commit("a", "feat: 기능"), commit("b", "옛 모양 커밋")])
         self.assertEqual(r.returncode, 1)
         self.assertIn('bbbbbbb "옛 모양 커밋"', r.stderr)
@@ -495,8 +543,14 @@ class WorkflowLabels(unittest.TestCase):
     def test_bump_uses_subcommands(self):
         wf = self.wf("bump.yml")
         for needle in ("bump-from-prs", "mark-latest", "release-notes", "--base", '"$DEFAULT_BRANCH"', "docs/releases/next.md",
-                       'case "$notes" in'):
+                       'case "$notes" in', '--last-tag "$prev"', "gh workflow run pages.yml --ref \"$DEFAULT_BRANCH\"",
+                       "needs.plan.outputs.site == 'true'"):
             self.assertIn(needle, wf)
+        # site 잡(릴리스 없이 페이지 배포)은 pages.yml 실행 권한만, 저장소 코드를 받지 않는다 (D53).
+        site = wf[wf.index("\n  site:\n"):wf.index("\n  release:\n")]
+        self.assertIn("actions: write", site)
+        self.assertNotIn("contents: write", site)
+        self.assertNotIn("actions/checkout", site)
 
 
 class WorkflowRegex(unittest.TestCase):

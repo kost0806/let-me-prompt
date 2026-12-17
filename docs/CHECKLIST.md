@@ -392,7 +392,7 @@ GitHub Release가 공개돼 있어야 할 수 있다. 릴리스 라벨을 붙인
 PR을 합치면 Actions의 "릴리스 만들기" 워크플로가 그 라벨대로 릴리스한다 (D48·D51). 첫 릴리스 v0.1.0부터 `lmp update`가 들어 있다.
 L1~L3은 릴리스마다 하고, L4~L8은 첫 릴리스가 공개된 뒤에 한다 (L5는 그 상태에서 0.0.9로 빌드해 확인).
 
-- [ ] **L1 PR을 합치면 자동 릴리스** (필수, D29·D35·D48·D51) — 라벨 방식의 첫 릴리스 때
+- [ ] **L1 PR을 합치면 자동 릴리스** (필수, D29·D35·D48·D51·D53) — 라벨 방식의 첫 릴리스 때
   - 하기: 기본 브랜치로 가는 PR 하나를 `fix: …` 커밋으로 연다 → `feat: …` 커밋을 더해 push → 손으로 `release:major`를 붙인다 →
     형식이 틀린 커밋(`wip`)을 더해 push → 그 커밋을 `git commit --amend -m "docs: …"`로 고쳐 다시 push.
     사용자에게 보일 변경이면 `docs/releases/next.md`가 PR에 있는지 본다. PR을 합친 뒤 Actions에서 그 커밋의 **CI** → **릴리스 만들기**
@@ -406,6 +406,10 @@ L1~L3은 릴리스마다 하고, L4~L8은 첫 릴리스가 공개된 뒤에 한�
     `gh attestation verify lmp-x86_64-linux --repo kost0806/popup-editor --cert-identity https://github.com/kost0806/popup-editor/.github/workflows/release.yml@refs/tags/<태그>`가 통과한다.
     Pages 실행이 그 태그의 `site/`를 올려 홍보 페이지의 배지·바닥글·소스 설치 명령이 새 버전이다.
     릴리스 커밋에는 CI가 돌지 않고, 릴리스 만들기를 수동(bump `auto`)으로 곧바로 한 번 더 돌리면 "릴리스할 것이 없습니다"로 멈춘다.
+  - 하기 (릴리스 없는 PR, D53): 위 릴리스 뒤 홍보 페이지 문구 한 줄만 고친 PR을 `docs(site): …` 커밋으로 열어 합친다.
+  - 기대: "릴리스 라벨" 체크가 `release:none`을 붙이고 요약에 "합쳐도 릴리스하지 않습니다". 합친 뒤 릴리스 만들기 plan 잡이
+    "모두 release:none … 릴리스하지 않습니다"로 끝나고(새 태그·Release 실행 없음) site 잡이 **Pages**를 tag 없이 돌려,
+    고친 문구가 홍보 페이지에 보이고 배지·바닥글은 그대로 직전 릴리스 번호다.
   - 실패하면: 실패한 잡 로그 링크와 잡 요약. 라벨이 맞지 않는 PR 때문에 멈췄으면 그 PR에 라벨을 고친 뒤 Actions → 릴리스 만들기 → Run workflow
     (기본 브랜치, bump `auto`). Release만 실패했거나 "태그는 push됐지만 release.yml을 실행하지 못했습니다"로 끝났으면 릴리스 만들기는 다시 돌리지 말고
     Actions → Release → Run workflow → Use workflow from: 그 태그, draft 끔 (DEV.md "릴리스"). Pages가 실패했으면(github-pages 환경의 배포 규칙이

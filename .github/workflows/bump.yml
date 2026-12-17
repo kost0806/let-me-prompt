@@ -1,11 +1,13 @@
-# 릴리스 만들기 (D48·D51).
+# 릴리스 만들기 (D48·D51·D53).
 # 자동: 기본 브랜치에 push된 커밋(PR 합치기)의 CI가 성공하면 돈다 (workflow_run). 마지막 vX.Y.Z 태그 뒤로 기본 브랜치에
-#   합쳐진 PR들의 릴리스 라벨(release:major·release:minor·release:patch, PR마다 정확히 하나) 가운데 가장 큰 자리만큼 올린다.
-#   라벨은 labeler.yml이 PR의 커밋 메시지(Conventional Commits, AGENTS.md)로 붙인다 (D52).
+#   합쳐진 PR들의 릴리스 라벨(release:major·release:minor·release:patch·release:none, PR마다 정확히 하나) 가운데
+#   가장 큰 자리만큼 올린다. 라벨은 labeler.yml이 PR의 커밋 메시지(Conventional Commits, AGENTS.md)로 붙인다 (D52).
 #   라벨을 붙인 PR을 사람이 합치는 것이 외부 공개 확인이다 (D27·D51). 라벨이 없거나 여러 개인 PR이 있으면 멈춘다.
-#   PR 없이 push한 커밋만 있으면 릴리스하지 않는다.
-# 수동: Actions → 릴리스 만들기 → Run workflow (기본 브랜치). bump=auto는 자동과 같은 계산, patch·minor·major는 그 값.
-#   draft(초안으로 두기)·dry_run(계산과 확인만)은 수동에서만.
+#   1.0 전(마지막 태그가 v0.x이거나 없음)에는 major도 minor만큼 올린다 (D53).
+#   PR이 모두 release:none이거나 PR 없이 push한 커밋만 있으면 릴리스하지 않는다. 그때 마지막 릴리스 뒤 site/가
+#   바뀌었으면 기본 브랜치의 site/를 홍보 페이지로 배포한다 (site 잡: pages.yml, D53).
+# 수동: Actions → 릴리스 만들기 → Run workflow (기본 브랜치). bump=auto는 자동과 같은 계산, patch·minor·major는 그 값
+#   (major는 1.0 전에도 major: 1.0.0은 이렇게 낸다). draft(초안으로 두기)·dry_run(계산과 확인만)은 수동에서만.
 # 그다음은 같다: 버전 커밋("chore(release): vX.Y.Z": Cargo.toml·Cargo.lock 버전 줄, 홍보 페이지·요구사항 머리말의 최신 릴리스 표시,
 #   docs/releases/next.md → vX.Y.Z.md) → 주석 태그 vX.Y.Z → 한 번에 push → release.yml을 그 태그 ref로 실행.
 #
@@ -20,7 +22,7 @@
 # - workflow_run은 기본 브랜치의 이 파일로 돈다. 기본 브랜치에 push된 커밋의 CI만 받는다 (PR의 CI, 포크의 같은 이름 브랜치는 빼기).
 # - checkout은 토큰을 남기지 않는다. 토큰(GH_TOKEN)은 gh·git push를 쓰는 단계의 env에만 둔다
 #   (tools/release_version.py는 env -u GH_TOKEN 또는 토큰 없는 단계에서). git에는 환경 변수 설정(GIT_CONFIG_*)으로 넘긴다.
-# - 계획 잡(plan)은 읽기 권한만. 쓰기 권한(contents·actions)은 릴리스 잡에만.
+# - 계획 잡(plan)은 읽기 권한만. 쓰기 권한(contents·actions)은 릴리스 잡에만, 홍보 페이지 잡(site)은 actions: write만.
 # - 태그를 GITHUB_TOKEN으로 push하면 다른 워크플로가 깨지 않으므로 release.yml은 workflow_dispatch로 직접 부른다.
 #   --ref를 태그로 줘야 출처 증명 신원이 release.yml@refs/tags/vX.Y.Z가 된다 (lmp update가 확인, D44 ①).
 #   같은 까닭으로 릴리스 커밋에는 CI가 돌지 않아 이 워크플로가 다시 깨지 않는다.
@@ -35,7 +37,7 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: "올릴 자리 (auto: 마지막 릴리스 뒤에 합쳐진 PR들의 라벨로)"
+        description: "올릴 자리 (auto: 마지막 릴리스 뒤에 합쳐진 PR들의 라벨로. major는 1.0 전에도 major)"
         type: choice
         options: [auto, patch, minor, major]
         default: auto
@@ -75,6 +77,7 @@ jobs:
     outputs:
       sha: ${{ steps.decide.outputs.sha }}
       bump: ${{ steps.decide.outputs.bump }}
+      site: ${{ steps.decide.outputs.site }}
     env:
       GH_REPO: ${{ github.repository }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -186,20 +189,31 @@ jobs:
               --jq '[.[] | {number, title, url: .html_url, merged_at, base: .base.ref, labels: [.labels[].name]}]' >>"$RUNNER_TEMP/prs.json"
           done <"$RUNNER_TEMP/commits"
           # 스크립트에는 토큰을 넘기지 않는다.
+          # --last-tag: 1.0 전이면 major 대신 minor (D53).
           bump="$(env -u GH_TOKEN python3 -I tools/release_version.py bump-from-prs --prs-file "$RUNNER_TEMP/prs.json" \
-            --base "$DEFAULT_BRANCH" --summary-out "$RUNNER_TEMP/prs.md")" || {
+            --base "$DEFAULT_BRANCH" --last-tag "$prev" --summary-out "$RUNNER_TEMP/prs.md")" || {
             cat "$RUNNER_TEMP/prs.md" 2>/dev/null || true
             echo "::error::올릴 자리를 정하지 못했습니다 (위 문구 참고)."
             exit 1
           }
           cat "$RUNNER_TEMP/prs.md"
           if [ "$bump" = none ]; then
-            msg="마지막 릴리스 ${prev:-없음} 뒤로 $DEFAULT_BRANCH에 합쳐진 PR이 없어 릴리스하지 않습니다 (PR 없이 push한 커밋뿐). 릴리스하려면 수동 실행에서 bump를 고르세요."
-            if [ "$AUTO" = true ]; then echo "::notice::$msg"; exit 0; fi
-            echo "::error::$msg"
-            exit 1
+            msg="마지막 릴리스 ${prev:-없음} 뒤로 $DEFAULT_BRANCH에 합쳐진 PR이 모두 release:none이거나 PR 없이 push한 커밋뿐이라 릴리스하지 않습니다. 릴리스하려면 수동 실행에서 bump를 고르세요."
+            if [ "$AUTO" != true ]; then
+              echo "::error::$msg"
+              exit 1
+            fi
+            echo "::notice::$msg"
+            # 릴리스하지 않는 변경(문서 등)의 홍보 페이지 수정은 바로 배포한다 (D53). 마지막 릴리스 뒤 site/가 바뀌었을 때만
+            # (릴리스가 아직 없으면 배포하지 않음). 그 뒤 합친 PR이 모두 release:none이라 기본 브랜치의 site/에는
+            # 릴리스되지 않은 기능 설명이 없다. 최신 릴리스 표시는 릴리스 커밋이 바꿔 둔 그대로.
+            if [ -n "$prev" ] && ! git diff --quiet "$prev" "$SHA" -- site ':(exclude)site/tools'; then
+              echo "마지막 릴리스 $prev 뒤 site/가 바뀌어 홍보 페이지를 배포합니다 (site 잡)."
+              echo "site=true" >>"$GITHUB_OUTPUT"
+            fi
+            exit 0
           fi
-          echo "합쳐진 PR들의 가장 큰 자리: $bump"
+          echo "올릴 자리: $bump"
           echo "bump=$bump" >>"$GITHUB_OUTPUT"
 
       - name: 요약
@@ -207,6 +221,7 @@ jobs:
         env:
           GO: ${{ steps.gate.outputs.go }}
           BUMP: ${{ steps.decide.outputs.bump }}
+          SITE: ${{ steps.decide.outputs.site }}
           CI_URL: ${{ github.event.workflow_run.html_url }}
         run: |
           {
@@ -222,8 +237,41 @@ jobs:
             elif [ "$GO" = false ]; then
               echo "- 릴리스하지 않음 (잡 로그의 알림 참고)"
             else
-              echo "- 릴리스하지 않음 (실패했거나 합쳐진 PR 없음: 잡 로그 참고)"
+              echo "- 릴리스하지 않음 (PR이 모두 release:none, PR 없음, 또는 실패: 잡 로그 참고)"
             fi
+            if [ "$SITE" = true ]; then
+              echo "- 마지막 릴리스 뒤 site/가 바뀌어 $DEFAULT_BRANCH의 site/를 홍보 페이지로 배포 (다음 잡: Pages 실행)"
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  site:
+    name: 홍보 페이지 배포 (릴리스 없이)
+    needs: plan
+    if: ${{ needs.plan.outputs.site == 'true' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write   # pages.yml 실행
+    env:
+      GH_REPO: ${{ github.repository }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      SHA: ${{ needs.plan.outputs.sha }}
+    steps:
+      - name: pages.yml을 기본 브랜치에서 실행
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # pages.yml은 tag 없이 실행하면 실행한 브랜치 끝의 site/를 올린다. 그 사이 새 커밋이 합쳐졌으면 그 커밋의 실행에
+          # 맡긴다 (릴리스면 release.yml이, 아니면 이 잡이 그 커밋에서 배포).
+          tip="$(gh api "repos/$GH_REPO/git/ref/heads/$DEFAULT_BRANCH" --jq .object.sha)"
+          if [ "$tip" != "$SHA" ]; then
+            echo "::notice::커밋 ${SHA:0:7} 뒤로 $DEFAULT_BRANCH에 새 커밋 ${tip:0:7}이 있어 홍보 페이지는 그 커밋의 실행이 배포합니다."
+            exit 0
+          fi
+          gh workflow run pages.yml --ref "$DEFAULT_BRANCH"
+          {
+            echo "## 홍보 페이지 배포 요청 (릴리스 없이)"
+            echo "- $DEFAULT_BRANCH \`${SHA:0:7}\`의 site/ → Pages 실행: ${GITHUB_SERVER_URL}/$GH_REPO/actions/workflows/pages.yml"
           } >>"$GITHUB_STEP_SUMMARY"
 
   release:

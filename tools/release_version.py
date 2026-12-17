@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""릴리스 버전 계산과 Cargo.toml·Cargo.lock 버전 바꾸기 ("릴리스 만들기" 워크플로 bump.yml, D48·D51).
+"""릴리스 버전 계산과 Cargo.toml·Cargo.lock 버전 바꾸기 ("릴리스 만들기" 워크플로 bump.yml, D48·D51·D53).
 
 표준 라이브러리만 쓴다. 저장소의 다른 코드(빌드 스크립트·의존성)는 부르지 않는다.
 
@@ -9,8 +9,9 @@
         → [package] version 줄과 Cargo.lock의 name = "lmp" 버전 줄만 바꾼다. "changed" 또는 "unchanged".
     tools/release_version.py is-release-commit --subject "릴리스 v0.1.0" --author-email <메일>
         → 이 워크플로가 만든 릴리스 커밋이면 0, 아니면 1.
-    tools/release_version.py bump-from-prs --prs-file prs.json --base main [--summary-out 목록.md]
-        → 합쳐진 PR들의 릴리스 라벨(release:major·minor·patch) 가운데 가장 큰 종류. PR이 없으면 "none".
+    tools/release_version.py bump-from-prs --prs-file prs.json --base main --last-tag v0.1.2 [--summary-out 목록.md]
+        → 합쳐진 PR들의 릴리스 라벨(release:major·minor·patch·none) 가운데 가장 큰 종류. PR이 없거나 모두
+          release:none이면 "none" (릴리스하지 않음). 1.0 전(--last-tag가 v0.x이거나 비어 있음)에는 major 대신 minor.
           PR마다 라벨이 정확히 하나여야 한다 (아니면 PR 번호와 함께 멈춤). prs.json은 GitHub
           "커밋에 연결된 PR" 응답을 줄인 JSON 배열들 ({number, title, url, merged_at, base, labels}).
     tools/release_version.py mark-latest v0.1.2 --site site/index.html --requirements docs/REQUIREMENTS.md
@@ -21,7 +22,8 @@
         → next.md가 있으면 release-notes가 받아들이는지만 본다 (CI가 PR에서).
     tools/release_version.py classify-commits --commits-file commits.json [--summary-out 목록.md]
         → PR 커밋 메시지(Conventional Commits, AGENTS.md)로 릴리스 자리: 주요 변경(! 또는 BREAKING CHANGE:) major,
-          feat minor, 그 밖의 type patch. 가장 큰 것을 낸다. 형식이 틀린 커밋이 있으면 그 커밋들과 함께 멈춘다.
+          feat minor, fix·perf·refactor·build·revert patch, docs·style·test·ci·chore none (COMMIT_TYPES).
+          가장 큰 것을 낸다. 형식이 틀린 커밋이 있으면 그 커밋들과 함께 멈춘다.
           commits.json은 GitHub "PR의 커밋" 응답을 줄인 JSON 배열들 ({sha, message, parents: 부모 수}). 합치기 커밋은 뺀다.
 
 규칙: 새 버전 = 정확히 vX.Y.Z 모양인 태그 가운데 가장 높은 것(숫자로 비교, 없으면 0.0.0)을 bump만큼 올린 값.
@@ -42,9 +44,10 @@ TAG_RE = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 # 릴리스 커밋 제목: 지금은 "chore(release): vX.Y.Z" (AGENTS.md 커밋 규칙), v0.1.1까지는 "릴리스 vX.Y.Z".
 RELEASE_SUBJECT_RE = re.compile(r"^(?:릴리스|chore\(release\):) v[0-9]+\.[0-9]+\.[0-9]+$")
-# PR 라벨 → 올릴 자리 (D51). labeler.yml의 라벨 이름과 같아야 한다 (tests/release_version_test.py가 확인).
-RELEASE_LABELS = {"release:major": "major", "release:minor": "minor", "release:patch": "patch"}
-BUMP_ORDER = ("patch", "minor", "major")
+# PR 라벨 → 올릴 자리 (D51). none은 릴리스하지 않음 (D53).
+# labeler.yml의 라벨 이름과 같아야 한다 (tests/release_version_test.py가 확인).
+RELEASE_LABELS = {"release:major": "major", "release:minor": "minor", "release:patch": "patch", "release:none": "none"}
+BUMP_ORDER = ("none", "patch", "minor", "major")
 
 
 class Stop(Exception):
@@ -247,7 +250,7 @@ def pr_kind(pr):
 
 
 def bump_from_prs(prs):
-    """합쳐진 PR들 → 가장 큰 자리 (PR이 없으면 None). 라벨이 어긋난 PR이 하나라도 있으면 멈춘다."""
+    """합쳐진 PR들 → 가장 큰 자리 (PR이 없거나 모두 release:none이면 None). 라벨이 어긋난 PR이 하나라도 있으면 멈춘다."""
     kinds, problems = [], []
     for pr in prs:
         kind, problem = pr_kind(pr)
@@ -263,9 +266,18 @@ def bump_from_prs(prs):
             + ". 라벨러(labeler.yml)가 붙이지 못한 PR입니다(커밋 메시지 규칙 위반 등). 합쳐진 PR에는 라벨러가 다시 돌지 않으므로"
             + " 그 PR에 커밋 메시지에 맞는 라벨 하나를 직접 붙인 뒤 Actions → 릴리스 만들기 → Run workflow(bump: auto)로 다시 돌리세요."
         )
-    if not kinds:
-        return None
-    return max(kinds, key=BUMP_ORDER.index)
+    kind = max(kinds, key=BUMP_ORDER.index) if kinds else "none"
+    return None if kind == "none" else kind
+
+
+def auto_bump(kind, last_tag):
+    """라벨로 정한 자리 → 실제로 올릴 자리. 1.0 전(마지막 릴리스 태그가 v0.x이거나 아직 없음)에는
+    주요 변경도 minor만큼 올린다 (D53). 1.0.0은 수동 실행에서 bump major를 골라 낸다 (next는 그대로 major)."""
+    if last_tag and not TAG_RE.match(last_tag):
+        raise Stop(f"마지막 릴리스 태그가 vX.Y.Z 모양이 아닙니다: {last_tag!r}")
+    if kind == "major" and (not last_tag or release_tags([last_tag])[0][0] == 0):
+        return "minor"
+    return kind
 
 
 def one_line(text, limit=120):
@@ -284,24 +296,25 @@ def summary_lines(prs):
 
 # 커밋 메시지 규칙 (Conventional Commits 1.0.0, AGENTS.md, D52): type → 릴리스 자리.
 # 주요 변경(type 뒤 ! 또는 꼬리말 "BREAKING CHANGE: …")은 type과 상관없이 major.
+# none: 내려받는 프로그램이 바뀌지 않는 type. 이런 커밋만 있는 PR은 release:none이라 릴리스하지 않는다 (D53).
 COMMIT_TYPES = {
     "feat": "minor",
     "fix": "patch",
     "perf": "patch",
     "refactor": "patch",
-    "docs": "patch",
-    "style": "patch",
-    "test": "patch",
+    "docs": "none",
+    "style": "none",
+    "test": "none",
     "build": "patch",
-    "ci": "patch",
-    "chore": "patch",
+    "ci": "none",
+    "chore": "none",
     "revert": "patch",
 }
 # <type>(<scope>)!: <설명>. type·scope는 영어 소문자, 설명은 비어 있지 않게.
 COMMIT_HEADER_RE = re.compile(r"^(?P<type>[a-z]+)(?:\((?P<scope>[a-z0-9][a-z0-9._/-]*)\))?(?P<bang>!)?: (?P<desc>\S.*)$")
 BREAKING_RE = re.compile(r"^BREAKING[ -]CHANGE: \S", re.M)
 AUTOSQUASH_RE = re.compile(r"^(?:fixup|squash|amend)! ")
-GIT_REVERT_RE = re.compile(r'^Revert ".+"$')  # git revert가 만드는 기본 제목
+GIT_REVERT_RE = re.compile(r'^Revert "(?P<inner>.+)"$')  # git revert가 만드는 기본 제목
 
 
 def commit_kind(message):
@@ -312,8 +325,9 @@ def commit_kind(message):
         header = AUTOSQUASH_RE.sub("", header, count=1)
     if len(lines) > 1 and lines[1].strip():
         return None, "제목 다음 줄이 비어 있지 않음"
-    if GIT_REVERT_RE.match(header):
-        return "patch", None
+    r = GIT_REVERT_RE.match(header)
+    if r:
+        return revert_kind(r["inner"]), None
     m = COMMIT_HEADER_RE.match(header)
     if not m:
         return None, "제목이 <type>(<scope>)!: <설명> 모양이 아님"
@@ -321,7 +335,18 @@ def commit_kind(message):
         return None, f"모르는 type {m['type']!r} (" + "·".join(COMMIT_TYPES) + ")"
     if m["bang"] or BREAKING_RE.search("\n".join(lines[1:])):
         return "major", None
+    if m["type"] == "revert":
+        return revert_kind(m["desc"]), None
     return COMMIT_TYPES[m["type"]], None
+
+
+def revert_kind(reverted):
+    """되돌린 커밋의 제목(revert: <제목> 또는 Revert "<제목>")이 none인 type이면 none, 아니면 patch.
+    기능을 되돌리는 것도 사용자에게 보이는 변경이라 patch다 (주요 변경을 되돌려도 patch)."""
+    m = COMMIT_HEADER_RE.match(reverted)
+    if m and not m["bang"] and COMMIT_TYPES.get(m["type"]) == "none":
+        return "none"
+    return "patch"
 
 
 def pr_commits(values):
@@ -466,6 +491,7 @@ def main(argv):
     b = sub.add_parser("bump-from-prs", help="합쳐진 PR들의 라벨로 올릴 자리 정하기")
     b.add_argument("--prs-file", required=True)
     b.add_argument("--base", required=True, help="PR이 합쳐진 브랜치 (기본 브랜치)")
+    b.add_argument("--last-tag", required=True, help="마지막 릴리스 태그 vX.Y.Z (아직 없으면 빈 문자열). 1.0 전인지 본다")
     b.add_argument("--summary-out", help="PR 목록(마크다운 줄)을 쓸 파일")
     m = sub.add_parser("mark-latest", help="홍보 페이지·요구사항 머리말의 최신 릴리스 표시 바꾸기")
     m.add_argument("tag")
@@ -497,7 +523,13 @@ def main(argv):
             if args.summary_out:
                 with open(args.summary_out, "w", encoding="utf-8") as f:
                     f.write("".join(line + "\n" for line in summary_lines(prs)))
-            print(bump_from_prs(prs) or "none")
+            kind = bump_from_prs(prs)
+            bump_kind = auto_bump(kind, args.last_tag) if kind else None
+            if bump_kind != kind and args.summary_out:
+                with open(args.summary_out, "a", encoding="utf-8") as f:
+                    f.write(f"- 주요 변경이 있지만 1.0 전(마지막 릴리스 {args.last_tag or '없음'})이라 major 대신 minor만큼 올림"
+                            " (1.0.0은 수동 실행에서 bump major)\n")
+            print(bump_kind or "none")
         elif args.cmd == "mark-latest":
             print("changed" if mark_latest(args.tag, args.site, args.requirements) else "unchanged")
         elif args.cmd == "release-notes":

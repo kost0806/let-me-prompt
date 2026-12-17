@@ -1,7 +1,9 @@
-# 릴리스 라벨 붙이기 (D52): PR의 커밋 메시지(Conventional Commits, AGENTS.md)를 보고 release:major·release:minor·release:patch
-# 가운데 하나를 붙이고 나머지는 뗀다. 주요 변경(type 뒤 ! 또는 꼬리말 BREAKING CHANGE:)이면 major, feat이면 minor,
-# 그 밖의 type이면 patch. 커밋이 여럿이면 가장 큰 것. 형식이 틀린 커밋이 있으면 릴리스 라벨을 모두 떼고 실패한다.
-# PR을 합치면 "릴리스 만들기"(bump.yml)가 이 라벨대로 버전을 올려 릴리스한다 (D51).
+# 릴리스 라벨 붙이기 (D52·D53): PR의 커밋 메시지(Conventional Commits, AGENTS.md)를 보고
+# release:major·release:minor·release:patch·release:none 가운데 하나를 붙이고 나머지는 뗀다.
+# 주요 변경(type 뒤 ! 또는 꼬리말 BREAKING CHANGE:)이면 major, feat이면 minor, fix·perf·refactor·build·revert면 patch,
+# docs·style·test·ci·chore면 none. 커밋이 여럿이면 가장 큰 것. 형식이 틀린 커밋이 있으면 릴리스 라벨을 모두 떼고 실패한다.
+# PR을 합치면 "릴리스 만들기"(bump.yml)가 이 라벨대로 버전을 올려 릴리스한다 (D51). none이면 릴리스하지 않고,
+# 1.0 전에는 major도 minor만큼 올린다 (D53).
 # 라벨은 커밋에서 정해진다: 사람이 라벨을 바꾸면 다시 계산해 되돌린다. 다른 자리를 원하면 커밋 메시지를 고친다.
 #
 # 보안 (D35):
@@ -75,7 +77,7 @@ jobs:
           set -euo pipefail
           want=""
           if [ -n "$KIND" ]; then want="release:$KIND"; fi
-          have="$(gh api "repos/$GH_REPO/issues/$PR/labels?per_page=100" --jq '.[].name' | grep -xE '^release:(major|minor|patch)$' || true)"
+          have="$(gh api "repos/$GH_REPO/issues/$PR/labels?per_page=100" --jq '.[].name' | grep -xE '^release:(major|minor|patch|none)$' || true)"
           for l in $have; do
             if [ "$l" != "$want" ]; then
               gh api -X DELETE "repos/$GH_REPO/issues/$PR/labels/${l/:/%3A}" >/dev/null
@@ -87,12 +89,13 @@ jobs:
             echo "붙임: $want"
           fi
           {
-            if [ -n "$want" ]; then
-              echo "### 릴리스 라벨: \`$want\`"
-              echo "합치면 이 자리만큼 버전을 올려 릴리스합니다."
-            else
-              echo "### 릴리스 라벨 없음: 커밋 메시지가 규칙(AGENTS.md)에 맞지 않음"
-            fi
+            if [ -n "$want" ]; then echo "### 릴리스 라벨: \`$want\`"; fi
+            case "$want" in
+              "") echo "### 릴리스 라벨 없음: 커밋 메시지가 규칙(AGENTS.md)에 맞지 않음" ;;
+              release:none) echo "합쳐도 릴리스하지 않습니다 (다음 릴리스에 함께 들어감). 홍보 페이지(site/)를 고쳤으면 합친 뒤 바로 배포합니다." ;;
+              release:major) echo "합치면 major만큼 버전을 올려 릴리스합니다. 1.0 전(0.x)에는 minor만큼 올립니다." ;;
+              *) echo "합치면 이 자리만큼 버전을 올려 릴리스합니다." ;;
+            esac
             echo
             cat "$RUNNER_TEMP/commits.md" 2>/dev/null || true
           } >>"$GITHUB_STEP_SUMMARY"

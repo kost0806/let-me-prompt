@@ -8,8 +8,8 @@
 ## 커밋 메시지
 
 [Conventional Commits 1.0.0](https://www.conventionalcommits.org/ko/v1.0.0/)을 따른다. PR을 열면 라벨러(`.github/workflows/labeler.yml`)가
-PR의 커밋 메시지를 보고 릴리스 라벨을 붙이고, PR을 합치면 그 라벨대로 버전을 올려 자동으로 릴리스한다 (아래 "PR과 릴리스", D51·D52).
-그래서 커밋 메시지의 type이 곧 다음 버전을 정한다.
+PR의 커밋 메시지를 보고 릴리스 라벨을 붙이고, PR을 합치면 그 라벨대로 버전을 올려 자동으로 릴리스한다 (아래 "PR과 릴리스", D51·D52·D53).
+그래서 커밋 메시지의 type이 곧 다음 버전을 정한다. 릴리스할지도 정한다: 문서·CI·시험만 바꾼 PR은 릴리스하지 않는다.
 
 ```
 <type>(<scope>)!: <설명>
@@ -30,20 +30,23 @@ PR의 커밋 메시지를 보고 릴리스 라벨을 붙이고, PR을 합치면 
 | type | 쓰는 때 | 붙는 라벨 |
 | --- | --- | --- |
 | `feat` | 사용자가 쓸 수 있는 기능이 새로 생김 | `release:minor` |
-| `fix` | 사용자가 겪는 결함을 고침 | `release:patch` |
+| `fix` | 사용자가 겪는 결함을 고침 (프로그램이 보여 주는 글·도움말을 고친 것도) | `release:patch` |
 | `perf` | 동작은 같고 더 빠르거나 가벼워짐 | `release:patch` |
 | `refactor` | 동작은 같고 코드 구조만 바뀜 | `release:patch` |
-| `docs` | 문서만 (README, docs/, 코드 주석, 홍보 페이지 글) | `release:patch` |
-| `style` | 동작과 상관없는 서식 (rustfmt, 들여쓰기) | `release:patch` |
-| `test` | 시험만 더하거나 고침 | `release:patch` |
 | `build` | 빌드·의존성 (Cargo.toml, Cargo.lock, build.rs) | `release:patch` |
-| `ci` | GitHub Actions 워크플로와 그 도구 (`.github/`, `tools/`) | `release:patch` |
-| `chore` | 그 밖의 잡일 (릴리스 커밋 등) | `release:patch` |
 | `revert` | 이전 커밋 되돌리기 (`git revert`의 기본 제목 `Revert "…"`도 됨) | `release:patch` |
+| `docs` | 저장소 문서만 (README, docs/, 코드 주석, 홍보 페이지 글) | `release:none` |
+| `style` | 동작과 상관없는 서식 (rustfmt, 들여쓰기) | `release:none` |
+| `test` | 시험만 더하거나 고침 | `release:none` |
+| `ci` | GitHub Actions 워크플로와 그 도구 (`.github/`, `tools/`) | `release:none` |
+| `chore` | 그 밖의 잡일 (`.gitignore` 등, 릴리스 커밋) | `release:none` |
 
+- **`release:none`**: 내려받는 프로그램이 그대로인 type이다. 이런 커밋만 있는 PR은 합쳐도 릴리스하지 않고,
+  다음 릴리스에 함께 들어간다. 프로그램에 들어가는 글(도움말, 오류 문구, `data/`)을 고치면 `docs`가 아니라 `fix`로 쓴다.
+  `revert`는 되돌린 커밋의 type이 none이면(`Revert "docs: …"`, `revert: ci: …`) none, 그 밖에는 patch다.
 - **주요 변경 → `release:major`**: type 뒤에 `!`를 붙이거나(`feat(install)!: …`) 꼬리말에 `BREAKING CHANGE: …`를 쓰면
   type과 상관없이 major다. 셸 설정 줄, 명령줄 옵션, 설정 파일, 기록·설정 저장 위치처럼 사용자가 손대야 하는 변경일 때만 쓴다.
-  1.0 전이라도 major는 다음 버전을 1.0.0으로 만든다.
+  1.0 전(0.x)에는 major 라벨이어도 minor만큼 올린다 (0.1.2 → 0.2.0). 1.0.0은 "릴리스 만들기"를 수동 실행해 bump `major`로 낸다.
 - 한 커밋에는 한 가지 성격의 변경만 담는다. 기능과 그 기능의 문서·시험은 같은 `feat` 커밋에 넣어도 된다.
 - 예:
 
@@ -69,15 +72,17 @@ PR의 커밋 메시지를 보고 릴리스 라벨을 붙이고, PR을 합치면 
 ## PR과 릴리스
 
 - PR은 `main`으로 연다. 제목도 커밋과 같은 모양으로 쓴다 (가장 큰 변경의 type. squash로 합치면 이 제목이 `main`의 커밋 메시지가 된다).
-- 릴리스 라벨(`release:major`·`release:minor`·`release:patch`)은 라벨러가 PR의 커밋 가운데 가장 큰 자리(major > minor > patch)로
-  하나만 붙인다. 손으로 바꾸면 라벨러가 다시 계산해 되돌린다. 다른 자리를 원하면 커밋 메시지를 고친다.
+- 릴리스 라벨(`release:major`·`release:minor`·`release:patch`·`release:none`)은 라벨러가 PR의 커밋 가운데 가장 큰 자리
+  (major > minor > patch > none)로 하나만 붙인다. 손으로 바꾸면 라벨러가 다시 계산해 되돌린다. 다른 자리를 원하면 커밋 메시지를 고친다.
   커밋 메시지가 규칙에 맞지 않으면 라벨을 모두 떼고 "릴리스 라벨" 체크가 실패한다.
 - PR을 합치면 `main`의 CI가 성공한 뒤 "릴리스 만들기"(`bump.yml`)가 마지막 릴리스 뒤 합쳐진 PR들의 라벨 가운데 가장 큰 자리로
-  버전을 올리고 태그를 달아 릴리스를 공개한다. 합치는 것이 공개 확인이다 (D27). 문서만 고친 PR도 patch 릴리스가 된다.
+  버전을 올리고 태그를 달아 릴리스를 공개한다. 합치는 것이 공개 확인이다 (D27). 마지막 릴리스 뒤 PR이 모두 `release:none`이면
+  릴리스하지 않는다.
 - 사용자에게 보이는 변경이면 `docs/releases/next.md`에 릴리스 노트를 쓴다 (한국어 다음 영어, 지난 노트 `docs/releases/v*.md` 참고).
   버전은 합칠 때 정해지므로 버전 자리는 `{{tag}}`로 쓴다 (예: `cargo install … --tag {{tag}} --locked`). 여러 PR이 한 릴리스에
   들어가면 같은 파일에 이어 쓴다. 릴리스 커밋이 채워 `docs/releases/vX.Y.Z.md`로 옮긴다.
-- 홍보 페이지(`site/`) 수정도 PR에 넣는다. 릴리스가 공개되면 그 태그의 `site/`가 배포된다. 페이지의 최신 릴리스 번호
+- 홍보 페이지(`site/`) 수정도 PR에 넣는다. 릴리스가 공개되면 그 태그의 `site/`가 배포된다. 릴리스하지 않는 PR(`release:none`)만
+  합쳤으면 CI가 성공한 뒤 `main`의 `site/`가 바로 배포된다 (마지막 릴리스 뒤 `site/`가 바뀌었을 때). 페이지의 최신 릴리스 번호
   (배지, 바닥글, `--tag vX.Y.Z`)와 `docs/REQUIREMENTS.md` 제목 줄의 "최신 vX.Y.Z"는 릴리스 커밋이 바꾸므로 손대지 않는다.
 - 자세한 절차와 실패했을 때 다시 하는 법: [`docs/DEV.md`](docs/DEV.md) "릴리스".
 

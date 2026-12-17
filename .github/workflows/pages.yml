@@ -2,6 +2,8 @@
 # release.yml이 릴리스를 공개하고 그 태그가 최신(Latest)이면 이 워크플로를 기본 브랜치에서 실행하며 tag에 그 태그를 넘긴다.
 # 그 태그의 site/를 올린다 (릴리스 커밋이 최신 릴리스 표시를 바꿔 둠). 그래서 페이지는 받을 수 있는 최신 릴리스와 같다:
 # PR에 넣은 페이지 수정은 그 PR이 릴리스될 때 함께 올라간다.
+# 릴리스하지 않는 PR(release:none, 문서 등)만 합쳤는데 마지막 릴리스 뒤 site/가 바뀌었으면 bump.yml이 tag 없이 실행해
+# 기본 브랜치 끝의 site/를 올린다 (D53). 그 브랜치에는 최신 릴리스 뒤로 release:none PR만 들어 있다.
 # 직접 [Run workflow]로 돌릴 수도 있다. tag를 비우면 실행한 브랜치 끝의 site/.
 # site/tools(스크린샷 찍기 스크립트)는 올리지 않는다.
 # 처음 한 번: 저장소 Settings → Pages → Source를 "GitHub Actions"로 바꿔 둔다.
