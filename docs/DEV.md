@@ -94,7 +94,7 @@ cargo fmt --check
 python3 -I tests/release_version_test.py   # 릴리스 버전 계산(tools/release_version.py, D48). cargo 빌드·시험 뒤에 (오프라인 cargo metadata, 리눅스 crate만: --filter-platform)
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (153개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 6개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (154개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -738,8 +738,11 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
       - 다시 잰 프레임 뒤 500ms(`FOLLOW_AFTER_REMEASURE`) 안에 온 커서 이동 키도 같이 한다: 다시 칠한 줄을 GTK가 유휴 시간에 다 재기 전이면
         GTK의 커서 스크롤(애니메이션)도 추정 높이로 목표를 잡아, 부하가 있을 때 배율 변경 직후 Ctrl+End의 끝 줄이 화면 아래 5,000px에 남았다
         (CPU 4개를 바쁘게 돌리면 5번에 3번).
-      - 보이게 한 뒤 3프레임(`FOLLOW_FRAMES`)은 커서가 다시 화면 끝에 걸리는지 본다: 남은 줄을 GTK가 재며 화면 고정 보정(위 여백 12px +
-        바뀐 높이)으로 밀면 커서가 이미 문서 끝인데 Ctrl+End를 누른 때 끝 줄이 200 → 212로 내려갔다.
+      - 보이게 한 뒤에도 스크롤 값과 범위(`upper`)가 두 프레임 그대로일 때까지(`FOLLOW_STABLE`, 길어도 2.5초 `FOLLOW_MAX`) 프레임마다 커서를
+        다시 보이게 한다(`follow_track`): 남은 줄을 GTK가 재며 화면 고정 보정(위 여백 12px + 바뀐 높이)으로 밀면 커서가 이미 문서 끝인데
+        Ctrl+End를 누른 때 끝 줄이 200 → 212로 내려갔다. 3프레임(`FOLLOW_FRAMES`)만 보던 빌드는 표 50개 문서(2,400줄)에서 GTK가 그 뒤에도
+        위쪽 원문 표 줄을 재며 프레임마다 약 96px씩 밀어 Shift+Ctrl+End 1.5초 뒤 끝 줄이 392~524였다(지금 200, 격자 전 빌드 10,513).
+        Ctrl+End → Ctrl+A → →도 같다(476 → 200). 휠·막대로 멈추는 것은 아래와 같다.
       - **따라가기를 시작·멈추는 조건**: 커서 이동 키로만 시작한다. 입력·클릭·선택 끌기·IME로 커서가 움직인 것은 GTK에 맡긴다(앞 버전은 커서
         위치가 바뀐 것만 봐서, 그 뒤 3프레임 안에 휠로 커서를 화면 밖으로 내리면 되돌렸다). 휠·터치패드(`EventControllerScroll`, 잡기 단계)나
         스크롤 막대를 누르면 그만둔다. PageUp/PageDown은 GTK가 한 쪽 움직이는 애니메이션이 멈춘 뒤(스크롤 값이 두 프레임 같을 때, 600ms까지)
@@ -752,8 +755,11 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
         (GNOME "스크롤 막대 항상 표시", `Gtk/OverlayScrolling 0`)에서 막대가 15px를 차지해 짐작(590)과 실제(575)가 달라지면 첫 화면에 다시
         감기는 표가 있는 긴 문서에서 10번에 10번. a945edb는 같은 원인으로 창이 93px 내려간 채 떴다. 통합 `table_grid_startup_scrollbar`.
       - **선택을 늘리는 키**(Shift+Ctrl+End): 선택이 표들을 덮으면 모두 원문이 되어 줄 높이가 바뀌는데, GTK는 바뀌기 전 높이로 커서에 스크롤해
-        커서가 화면 아래 약 8,000px에 남았다(격자 전 빌드부터). 칠하기(`render`)가 키로 옮긴 커서(`keyed_render`)가 화면 밖인데 원문 줄이
-        바뀐 것을 보면 따라가기를 건다. 같은 문서에서 끝 줄 y=200 (Shift 없는 Ctrl+End와 같음).
+        커서가 화면 아래 약 8,000px에 남았다(격자 전 빌드부터). 칠하기(`render`)가 키로 옮긴 커서(`keyed_render`)가 화면 밖인데 커서 줄이나
+        그 위의 블록 단위(표·이미지)가 격자 ↔ 원문으로 바뀐 것을 보면 따라가기를 건다. 같은 문서에서 끝 줄 y=200 (Shift 없는 Ctrl+End와 같음).
+        블록 단위가 안 바뀌면 GTK 스크롤 그대로다: 원문 줄 범위가 바뀌기만 하면 걸던 빌드(5f880f5)는 표가 없는 문서에서도 화면 밖으로 가는
+        키(맨 위 줄 ↑, Ctrl+Home·End, PageUp/Down)마다 GTK의 부드러운 스크롤(약 280ms) 대신 한 프레임에 뛰었고, 첫 줄이 제목이면 Ctrl+Home
+        뒤 첫 줄이 GTK의 −26 대신 −1이었다. 통합 `table_grid_plain_keys`(표 없는 문서: "커서 보이게" 로그 없음, 같은 키는 같은 자리).
   - **너비가 바뀔 때**: 같은 레이아웃 단계에서 화면에 보이는(화면 아래 끝보다 위에서 시작하는) 블록 단위만 지금 다시 칠하고 위와 같이
     화면 맨 위 줄을 지킨다. 격자는 그릴 때 새 너비로 다시 만들어지므로, 다시 훑기(`resweep`, 유휴)를 기다리면 그사이 1~3프레임은
     격자와 줄 자리가 어긋났다(격자 아래가 −420~+2,820px). 화면 위에 줄바꿈되는 표가 있으면 너비를 바꿀 때마다 12px씩 밀리던 것도 없어졌다.
@@ -799,10 +805,14 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
     Default-dark·Default-hc에서 실제 편집 영역 너비와 같다. 틀리는 것: 스크롤 막대가 늘 보이는 설정(575, 막대 15px. 환경 변수
     `GTK_OVERLAY_SCROLLING=0`은 GTK가 따르지 않고 설정만 따른다) — 그때는 창이 뜰 때 보이는 표를 다시 만든다(첫 프레임에 그만큼 더 듦).
     확인하지 못한 것: Wayland, 다른 GTK4 테마. DPI 변경은 Xvfb + xsettingsd(`Xft/DPI`)로만 봤다.
-  - 통합 테스트는 lmp 로그(`LMP_LOG`)에 `Gtk-WARNING`·`Gdk-WARNING`·`GLib-WARNING`·`CRITICAL` 등이 있으면 실패로 센다(lmp는 GLib 경고를
-    로그로 보내 stderr 검사가 보지 못했다). 뺀 것은 둘이다: D-Bus 세션 버스가 없을 때 GTK가 시작하며 내는 "Unable to acquire session bus",
-    그리고 스크롤 막대 부품을 배정 전에 그리는 "Trying to snapshot GtkGizmo … without a current allocation"(짧은 문서가 한 화면을 넘을 때,
-    격자 전 빌드부터 `table_bytes_unchanged`·`table_twin_prefix`·`write_fail_rollback`·`syntax_big_insert`에서 난다. 원인은 아직 안 봄).
+  - 통합 테스트는 lmp 로그(`LMP_LOG`)에 GLib 경고(`도메인-WARNING **:`·`-CRITICAL **:`, 도메인은 Gtk·Gdk·Gsk·GdkPixbuf·GLib-GIO 등 무엇이든,
+    도메인 없는 `WARNING **:`도)나 `CRITICAL`이 있으면 실패로 센다(lmp는 GLib 경고를 로그로 보내 stderr 검사가 보지 못했다). 중간에 로그를
+    비우는 테스트 6곳은 비우기 전에 같은 검사를 한다(`log_clean`). 뺀 것은 셋이다: D-Bus 세션 버스가 없을 때 GTK가 시작하며 내는
+    "Unable to acquire session bus"와 같은 까닭으로 파일 고르기 창이 GSettings를 dconf에 쓰지 못하는 "dconf-WARNING … failed to commit
+    changes to dconf: … dbus-launch"(모든 도메인을 보게 되며 처음 잡힘, 파일·이미지 고르기 창을 여는 테스트 8개), 그리고 스크롤 막대 부품을 배정 전에 그리는 "Trying to snapshot GtkGizmo … without a current allocation"
+    (격자 전 빌드부터 난다. 짧은 문서가 한 화면을 넘을 때 — `table_bytes_unchanged`·`table_twin_prefix`·`write_fail_rollback`·
+    `syntax_big_insert` — 뿐 아니라 보통 이동에서도: 막대가 늘 보일 때 Ctrl+Home 뒤 휠, 줄바꿈되는 표를 화살표로 지나기, 표 많은 문서에서
+    Shift+Ctrl+End, Ctrl+A. 원인은 아래 "알려진 한계").
   - 전에는 자리를 받침 줄에만 잡아 접은 줄이 격자 아래에 줄마다 2px씩 빈칸으로 남았다: 200행 표 402px, 2행 표 8px (통합 `table_grid_gap`:
     다음 줄 위 − 격자 아래가 −1~2px 안, 고치기 전 402px. 배율 1·2와 DejaVu Sans 본문에서 본다: 높이를 올림으로 잡던 빌드는 뒤 둘에서 −201px). 받침 줄 자리만 줄이면(접은 줄을 격자 아래쪽 2N px에 겹치게) 화면 맨 위가 그 띠에
     있을 때 GTK의 첫 문단(9절 "커서·클릭" 화면 튐 보정)이 행과 상관없는 접은 줄이 되어 `table_click_big`이 1,300px 밀렸다. 줄마다 나누면 격자 위
@@ -844,7 +854,8 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   current allocation`이 한 번 나올 수 있다 (G2 L12 조사, 고치지 않음). 경고의 위젯은 스크롤 막대의 `trough`(GtkGizmo ← GtkRange ← GtkScrollbar ←
   GtkScrolledWindow, gdb로 확인). G2 때는 같은 프레임에 "gdk-frame-clock: layout continuously requested, giving up after 4 tries"도 났는데
   (`apply_pending_scroll`이 같은 프레임에 레이아웃을 거듭 요청), G3에서 스크롤 범위를 바로 넓히게 바꿔 그 경고는 없어졌다. trough 경고는 남는다
-  (창의 크기 배정 뒤 레이아웃 단계에서 조정값 범위가 바뀌는 순서). 화면·바이트에는 영향이 없다.
+  (창의 크기 배정 뒤 레이아웃 단계에서 조정값 범위가 바뀌는 순서). 화면·바이트에는 영향이 없다. QA는 격자 전 빌드에서도 보통 이동 중에
+  봤다: 막대가 늘 보일 때 Ctrl+Home 뒤 휠, 줄바꿈되는 표를 화살표로 지나기, 표 많은 문서에서 Shift+Ctrl+End, Ctrl+A.
 
 ### 10. 설정 파일 (CFG-1/2/4, SET-3/5, HIST-7)
 

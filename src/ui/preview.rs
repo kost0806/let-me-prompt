@@ -60,8 +60,12 @@ const BASE_TAGS: usize = 3;
 const NO_BASE: u8 = u8::MAX;
 /// 위치 맞추기 걸음(`Preview::walk`)이 한 프레임에 쓸 수 있는 시간. 넘으면 다음 프레임에 이어 간다.
 const WALK_BUDGET: std::time::Duration = std::time::Duration::from_millis(24);
-/// 커서를 보이게 한 뒤 몇 프레임 더 커서가 화면 안인지 보는가 (`Preview::restore_anchor`).
-const FOLLOW_FRAMES: i64 = 3;
+/// 커서를 보이게 한 뒤 스크롤 값·범위가 몇 프레임 그대로면 따라가기를 그만두는가 (`Preview::track_follow`).
+const FOLLOW_STABLE: u8 = 2;
+/// 따라가기 중 마지막으로 본 스크롤 값·범위(`upper`)·프레임, 그대로였던 프레임 수, 시작 시각.
+type FollowTrack = (f64, f64, i64, u8, Instant);
+/// 커서를 보이게 한 뒤 다시 보는 가장 긴 시간 (화면이 그보다 오래 움직여도 그만둔다).
+const FOLLOW_MAX: std::time::Duration = std::time::Duration::from_millis(2500);
 /// PageUp/PageDown 뒤 스크롤 애니메이션이 멈추기를 기다리는 가장 긴 시간.
 const SETTLE_MAX: std::time::Duration = std::time::Duration::from_millis(600);
 /// `remeasure`가 줄을 다시 칠한 뒤 이 시간 안에 온 커서 이동도 직접 보이게 한다 (GTK가 그 줄들을 유휴 시간에 다 재기 전).
@@ -189,8 +193,9 @@ pub struct Preview {
     walk_hold: Cell<Option<i64>>,
     /// 다시 잰 프레임에 커서가 움직였다 (키 이동): 화면 위 줄을 그 자리에 둔 다음 커서를 화면 안으로 ([`Self::reveal_cursor`]).
     follow_cursor: Cell<bool>,
-    /// 이 프레임(프레임 시계 번호)까지는 커서가 화면 밖으로 밀리면 다시 보이게 한다 ([`FOLLOW_FRAMES`]).
-    follow_until: Cell<Option<i64>>,
+    /// 커서를 보이게 한 뒤 스크롤 값·범위(`upper`)가 [`FOLLOW_STABLE`]프레임 그대로일 때까지([`FOLLOW_MAX`]까지) 프레임마다 커서가
+    /// 화면 밖으로 밀렸는지 본다: (지난 프레임의 스크롤 값, upper, 프레임, 그대로인 프레임 수, 시작한 때).
+    follow_track: Cell<Option<FollowTrack>>,
     /// 마지막으로 `remeasure`가 줄을 다시 칠한 때 ([`FOLLOW_AFTER_REMEASURE`]).
     remeasured_at: Cell<Option<Instant>>,
     /// 지난번 그린 뒤 온 커서 이동 키의 단위 (`move-cursor`: 커서가 이미 문서 끝이라 그대로인 Ctrl+End도 GTK는 커서로
@@ -365,7 +370,7 @@ impl Preview {
             walk_resume: Cell::new(None),
             walk_hold: Cell::new(None),
             follow_cursor: Cell::new(false),
-            follow_until: Cell::new(None),
+            follow_track: Cell::new(None),
             remeasured_at: Cell::new(None),
             cursor_key: Cell::new(None),
             keyed_render: Cell::new(false),
@@ -623,28 +628,51 @@ impl Preview {
                 self.settle.set(Some((v, frame, Instant::now())));
                 return;
             }
-            // 뒤 몇 프레임도 본다: GTK가 남은 줄을 유휴 시간에 재며 화면 고정 보정(위 여백 12px + 바뀐 높이)으로 화면을
-            // 밀면 커서가 다시 화면 끝에 걸렸다 (커서가 이미 문서 끝인데 Ctrl+End, 끝 줄 200 → 212).
-            self.follow_until.set(Some(frame + FOLLOW_FRAMES));
             self.reveal_once(frame);
+            self.track_follow(frame);
         } else if let Some((v0, f0, t0)) = self.settle.get() {
             let v = self.view.vadjustment().map_or(0.0, |a| a.value());
             if frame > f0 {
                 if (v - v0).abs() < 0.5 || t0.elapsed() > SETTLE_MAX {
                     self.settle.set(None);
-                    self.follow_until.set(Some(frame + FOLLOW_FRAMES));
                     self.reveal_once(frame);
+                    self.track_follow(frame);
                 } else {
                     self.settle.set(Some((v, frame, t0)));
                 }
             }
-        } else if let Some(until) = self.follow_until.get() {
-            if frame <= until {
-                self.reveal_once(frame);
-            } else {
-                self.follow_until.set(None);
+        } else if let Some((v0, u0, f0, stable, t0)) = self.follow_track.get()
+            && frame > f0
+        {
+            if t0.elapsed() > FOLLOW_MAX {
+                self.follow_track.set(None);
+                return;
             }
+            self.reveal_once(frame);
+            let (v, u) = self.adj_state();
+            let stable = if (v - v0).abs() < 0.5 && (u - u0).abs() < 0.5 {
+                stable + 1
+            } else {
+                0
+            };
+            self.follow_track
+                .set((stable < FOLLOW_STABLE).then_some((v, u, frame, stable, t0)));
         }
+    }
+
+    fn adj_state(&self) -> (f64, f64) {
+        self.view
+            .vadjustment()
+            .map_or((0.0, 0.0), |a| (a.value(), a.upper()))
+    }
+
+    /// 커서를 보이게 한 뒤 화면이 멈출 때까지 따라간다: GTK가 남은 줄(원문이 된 표 행 등)을 유휴 시간에 재며 화면 고정 보정
+    /// (위 여백 12px + 바뀐 높이)으로 화면을 밀면 커서가 다시 화면 밖으로 나갔다. 3프레임만 보던 빌드는 표 50개 문서에서
+    /// Shift+Ctrl+End 뒤 끝 줄이 200이 아니라 392~524에 남았다 (커서가 이미 문서 끝인데 Ctrl+End면 200 → 212).
+    fn track_follow(&self, frame: i64) {
+        let (v, u) = self.adj_state();
+        self.follow_track
+            .set(Some((v, u, frame, 0, Instant::now())));
     }
 
     /// 프레임마다 한 번까지 [`Self::reveal_cursor`].
@@ -657,7 +685,7 @@ impl Preview {
     /// 커서 따라가기를 그만둔다 (사용자가 직접 스크롤함).
     fn stop_follow(&self) {
         self.follow_cursor.set(false);
-        self.follow_until.set(None);
+        self.follow_track.set(None);
         self.settle.set(None);
         self.cursor_key.set(None);
     }
@@ -1002,7 +1030,14 @@ impl Preview {
         if !text_changed && raw != old_raw && self.view.is_mapped() {
             let vis = self.view.visible_rect();
             let y = self.visual_line_y(&inner, ins.line().max(0) as usize);
-            if keyed && !y.is_some_and(|y| y >= vis.y() && y < vis.y() + vis.height()) {
+            // 그 사이 높이가 바뀌는 때만(표·이미지 단위가 격자 ↔ 원문으로 바뀜): 보통 줄만 원문이 바뀌면 GTK가 제 스크롤(애니메이션)로
+            // 커서에 간다. 커서 줄이 바뀔 때마다 걸던 빌드는 표 없는 문서에서도 화면 밖으로 가는 키마다 애니메이션 없이 한 번에 뛰었다.
+            let cursor_line = ins.line().max(0) as usize;
+            let flips = inner.analysis.units.iter().any(|u| {
+                let hit = |r: &Range<usize>| u.lines.start < r.end && r.start < u.lines.end;
+                u.block.is_some() && u.lines.start <= cursor_line && hit(&raw) != hit(&old_raw)
+            });
+            if keyed && flips && !y.is_some_and(|y| y >= vis.y() && y < vis.y() + vis.height()) {
                 // 키로 커서가 화면 밖으로 가며 원문 줄이 바뀌었다 (Shift+Ctrl+End로 선택이 표들을 덮어 모두 원문이 됨 등):
                 // GTK는 바뀌기 전 높이로 커서에 스크롤했으므로, 다시 칠한 뒤 그 사이를 재며 커서를 보이게 한다.
                 self.follow_cursor.set(true);

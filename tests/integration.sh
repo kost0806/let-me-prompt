@@ -1531,6 +1531,33 @@ t_table_grid_scale_keys() {   # TBL-1·2 + EDIT: 화면 배율이 바뀐 바로 
   expect_rc 0 && expect_quiet
 }
 
+t_table_grid_plain_keys() {   # TBL-1·2 + EDIT: 표·그림이 없는 문서에서는 커서 키 스크롤을 GTK에 그대로 맡긴다 (따라가기·되돌리기 없음)
+  # 키 뒤 화면 밖 커서를 따라가는 조건이 "커서 줄 범위가 바뀜"이던 빌드는 표가 없는 문서에서도 Ctrl+Home·Ctrl+End·맨 위 줄 Up마다
+  # 커서를 직접 보이게 해 GTK의 부드러운 스크롤 대신 한 프레임에 뛰었고, 첫 줄이 제목이면 Ctrl+Home 뒤 y가 GTK(−26)와 달리 −1이었다.
+  # 따라가기는 표 줄이 격자↔원문으로 바뀔 때만 시작해야 하므로, 여기서는 "커서 보이게" 로그가 한 줄도 없어야 하고 같은 키는 같은 자리다.
+  new_case table_grid_plain_keys
+  local i n e0 h0 y
+  { printf '# 제목 줄\n\n'; for i in $(seq 400); do printf '문단 %d 글자 조금 더 있는 줄 abc def\n' "$i"; done; } >"$T/p.md"
+  n=$(wc -l <"$T/p.md")
+  export LMP_LOG_LINE_Y="0,$(( n - 1 ))"
+  start "$T/p.md" || return 1
+  sleep 0.8
+  key ctrl+End; sleep 1.2; e0=$(line_y $(( n - 1 )))
+  key ctrl+Home; sleep 1.2; h0=$(line_y 0)
+  key Down; key Down; key Up; key Up; key Up; sleep 0.6
+  key ctrl+End; sleep 1.2; y=$(line_y $(( n - 1 )))
+  [[ "$y" == "$e0" ]] || { echo "  두 번째 Ctrl+End: 끝 줄 y=$y (처음 $e0)"; return 1; }
+  key Page_Up; sleep 1; key Page_Down; sleep 1
+  key ctrl+Home; sleep 1.2; y=$(line_y 0)
+  [[ "$y" == "$h0" ]] || { echo "  두 번째 Ctrl+Home: 첫 줄 y=$y (처음 $h0)"; return 1; }
+  key shift+ctrl+End; sleep 1.2; y=$(line_y $(( n - 1 )))
+  [[ "$y" == "$e0" ]] || { echo "  Shift+Ctrl+End: 끝 줄 y=$y (Ctrl+End $e0)"; return 1; }
+  ! grep -aq '커서 보이게' "$T/log" || { echo "  표가 없는데 커서를 직접 보이게 함: $(grep -a '커서 보이게' "$T/log" | head -2 | tr '\n' ' ')"; return 1; }
+  unset LMP_LOG_LINE_Y
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet
+}
+
 t_table_grid_startup_scrollbar() {   # TBL-1·2, NFR-2: 스크롤 막대가 늘 보이는 설정(Gtk/OverlayScrolling 0)에서 첫 화면 표가 다시 감겨도 창이 그려지고 처음 자리 그대로
   # 막대가 15px를 차지해 편집 영역이 창이 뜨기 전 짐작(590)보다 좁다(575): 창이 뜰 때 보이는 표를 다시 칠한다. 그 프레임의 레이아웃 단계마다
   # 커서 따라가기가 돌던 빌드는 스크롤이 수렴하지 않아 GDK가 배정을 포기했고("layout continuously requested") 창이 크기를 바꿀 때까지 검게
@@ -2164,7 +2191,7 @@ t_renderer_default() {   # D24: GSK_RENDERER가 없으면 cairo, 있으면 그�
   grep -aq '렌더러: cairo (기본값 D24)' "$T/log" || { echo "  기본 렌더러 로그"; grep -a '렌더러' "$T/log"; return 1; }
   grep -aq 'GskCairoRenderer' "$T/log" || { echo "  GTK가 cairo 렌더러를 쓰지 않음"; grep -ai 'renderer' "$T/log" | tail -3; return 1; }
   key ctrl+Return; wait_exit; expect_rc 0 || return 1
-  : >"$T/log"
+  log_clean || return 1; : >"$T/log"
   EXTRA_ENV="GSK_RENDERER=gl GSK_DEBUG=renderer" start "$T/p.md" || return 1
   grep -aq '렌더러: gl (사용자 지정)' "$T/log" || { echo "  사용자 지정 렌더러 로그"; grep -a '렌더러' "$T/log"; return 1; }
   grep -aq 'GskCairoRenderer' "$T/log" && { echo "  사용자 지정을 덮어씀"; return 1; }
@@ -3534,7 +3561,7 @@ t_file_close_wait() {   # FILE-4, D33: 붙이고 바로 Ctrl+Enter/신호 → �
     expect_bytes "$T/p.md" "로그:\n\`$T/n.txt\`\n\`\`\`\n$(seq -s '\n' 1 4000)\n\`\`\`\n" || return 1
   done
   # 2초 안에 끝나지 않으면 저장 닫기는 닫지 않고 머물며 알린다 (D33). 끝난 뒤 다시 닫으면 내용까지.
-  printf '로그:\n' >"$T/p.md"; rm -f "$T/log"
+  printf '로그:\n' >"$T/p.md"; log_clean || return 1; rm -f "$T/log"
   EXTRA_ENV="LMP_TEST_ATTACH_DELAY_MS=3000" start "$T/p.md" || return 1
   clip_uris "$T/n.txt"
   xdotool key ctrl+v ctrl+Return
@@ -3617,7 +3644,7 @@ t_file_preedit_insert() {   # D43 ③: 조합 중 Ctrl+O·파일 버튼·이미�
     else
       expect_bytes "$T/p.md" "ab´\n\`$T/x.txt\`\n\`\`\`\nx\n\`\`\`\n" || { echo "  ($how)"; return 1; }
     fi
-    rm -f "$T/log"
+    log_clean || return 1; rm -f "$T/log"
   done
 }
 
@@ -3705,7 +3732,7 @@ t_file_replace_selection() {   # D43 ⑥: 선택 영역이 있으면 파일·이
   for what in file image; do
     for undo in 0 1; do
       printf 'a SEL b' >"$T/p.md"
-      rm -f "$T/log"
+      log_clean || return 1; rm -f "$T/log"
       start "$T/p.md" || return 1
       key Home Right Right shift+Right shift+Right shift+Right
       if [[ $what = file ]]; then clip_uris "$T/x.txt"; else clip_xclip -t image/png -i "$T/clip.png"; fi
@@ -3729,7 +3756,7 @@ t_file_replace_selection() {   # D43 ⑥: 선택 영역이 있으면 파일·이
   local where
   for where in end inside; do
     printf 'a SEL b' >"$T/p.md"
-    rm -f "$T/log"
+    log_clean || return 1; rm -f "$T/log"
     EXTRA_ENV="LMP_TEST_ATTACH_DELAY_MS=1500" start "$T/p.md" || return 1
     key Home Right Right shift+Right shift+Right shift+Right
     clip_uris "$T/x.txt"
@@ -3780,7 +3807,7 @@ t_preedit_late_commit() {   # D43 ⑪: reset 뒤 늦게(비동기로) 확정하�
   local how
   for how in shortcut paste_path panel; do
     printf 'a' >"$T/p.md"
-    rm -f "$T/log"
+    log_clean || return 1; rm -f "$T/log"
     EXTRA_ENV="LMP_TEST_LATE_COMMIT_MS=80" start "$T/p.md" || return 1
     typ 'b'
     key dead_acute
@@ -4020,7 +4047,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   file_panel_defer file_close_wait file_settings syntax_inserted_file
   file_preedit_insert file_lone_cr file_unreadable file_drop_url file_replace_selection file_in_code_block
   preedit_late_commit file_request_during_settle file_in_code_closing
-  git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep table_click_big table_click_tall table_grid_gap table_grid_scale_live table_grid_scale_keys table_grid_startup_scrollbar table_grid_resize
+  git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep table_click_big table_click_tall table_grid_gap table_grid_scale_live table_grid_scale_keys table_grid_plain_keys table_grid_startup_scrollbar table_grid_resize
 
   update_notice update_notice_foreign_link update_check_off update_no_notice update_state_corrupt)
 
@@ -4029,18 +4056,29 @@ CASES=("$@")
 
 SKIP=0
 SKIPPED=()
-# lmp 로그의 GTK·GLib 경고는 실패로 센다 (lmp는 GLib 경고를 LMP_LOG로 보내 stderr 검사가 보지 못한다).
+# lmp 로그의 GLib 경고는 도메인과 상관없이(Gtk·Gdk·Gsk·GdkPixbuf·GLib-GIO·도메인 없음 …) 실패로 센다
+# (lmp는 GLib 경고를 LMP_LOG로 보내 stderr 검사가 보지 못한다). GLib 형식은 "(lmp:PID): 도메인-WARNING **: …"이다.
 # 예: 레이아웃을 4번 되풀이하다 포기한 GDK가 창을 배정 없이 그려 창이 검게 남았다.
+# 테스트 중간에 로그를 비우는 테스트는 비우기 전에 log_clean으로 같은 검사를 한다.
 # 뺀 것 둘 (둘 다 표 격자 작업 전 빌드부터 나며, 따로 고칠 일):
-# - D-Bus 세션 버스가 없는 환경(이 컨테이너: dbus-launch 없음)에서 GTK가 시작할 때 내는 경고.
+# - D-Bus 세션 버스가 없는 환경(이 컨테이너: dbus-launch 없음)에서 GTK가 시작할 때 내는 경고, 그리고 같은 까닭으로 파일 고르기 창이
+#   설정(GSettings)을 dconf에 쓰지 못하는 "dconf-WARNING … failed to commit changes to dconf: … dbus-launch" (모든 도메인을 보게 되며
+#   처음 잡힘: image_button_dialog·file_button_dialog·file_shortcut·file_settings·syntax_inserted_file·file_preedit_insert·
+#   preedit_late_commit·file_request_during_settle).
 # - "Trying to snapshot GtkGizmo … without a current allocation": 스크롤 막대 안 부품(GtkGizmo)을 배정 전에 그림. 짧은 문서가
-#   한 화면을 넘게 될 때 table_bytes_unchanged·table_twin_prefix·write_fail_rollback·syntax_big_insert에서 난다.
+#   한 화면을 넘게 될 때(table_bytes_unchanged·table_twin_prefix·write_fail_rollback·syntax_big_insert)뿐 아니라 보통 이동에서도
+#   난다: 막대가 늘 보일 때 Ctrl+Home 뒤 휠, 줄바꿈되는 표를 화살표로 지나기, 큰 표 문서에서 Shift+Ctrl+End, Ctrl+A (QA, 이전 빌드도 같음).
 #   창 자체(GtkApplicationWindow)가 배정 없이 그려지는 경고는 빼지 않는다.
-GTK_WARN_RE='Gtk-WARNING|Gdk-WARNING|GLib-WARNING|GLib-GObject-WARNING|Pango-WARNING|CRITICAL'
-GTK_WARN_OK='Unable to acquire session bus|Trying to snapshot GtkGizmo 0x[0-9a-f]* without a current allocation'
+GTK_WARN_RE='(WARNING|CRITICAL) \*\*:|CRITICAL'
+GTK_WARN_OK='Unable to acquire session bus|dconf-WARNING \*\*: [0-9:.]*: failed to commit changes to dconf: Failed to execute child process .dbus-launch.|Trying to snapshot GtkGizmo 0x[0-9a-f]* without a current allocation'
 gtk_warnings() {   # gtk_warnings <표시 파일>: 그 뒤에 바뀐 lmp 로그에서 경고 줄
   find "$WORK" -newer "$1" -type f \( -name 'log' -o -name '*log' -o -name '*log[0-9]' -o -name 'log.*' \) -print0 2>/dev/null |
     xargs -0 -r grep -aHE "$GTK_WARN_RE" 2>/dev/null | grep -avE "$GTK_WARN_OK" | grep -av '/xs\.log:' | head -3
+}
+log_clean() {   # 테스트가 $T/log를 비우기 전에: 지금까지의 GLib 경고를 실패로 (gtk_warnings와 같은 규칙)
+  local w
+  w=$(grep -aE "$GTK_WARN_RE" "$T/log" 2>/dev/null | grep -avE "$GTK_WARN_OK" | head -3)
+  [[ -z "$w" ]] || { echo "  lmp 로그에 GTK/GLib 경고 (로그를 비우기 전): $w"; return 1; }
 }
 for c in "${CASES[@]}"; do
   # 테스트 함수가 77을 돌려주면 건너뜀(필요한 권한·도구가 없음): 통과로 세지 않고 따로 센다.
