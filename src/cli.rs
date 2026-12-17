@@ -114,9 +114,11 @@ Let Me Prompt (lmp) {ver} — 터미널 에이전트용 마크다운 프롬프�
 
 설치하는 것:
   ~/.local/bin/lmp
+  ~/.local/bin/lmp-notepad → lmp                     (Claude Code가 GUI 에디터로 알아보는 이름)
   $XDG_DATA_HOME/applications/lmp.desktop            (기본 ~/.local/share/...)
   $XDG_DATA_HOME/icons/hicolor/scalable/apps/lmp.svg
-  원하면: ~/.bashrc, ~/.zshrc 또는 ~/.config/fish/conf.d/lmp.fish 에 VISUAL 한 줄
+  원하면: ~/.bashrc, ~/.zshrc 또는 ~/.config/fish/conf.d/lmp.fish 에 VISUAL 줄
+          (화면이 있으면 lmp-notepad, 없으면 lmp)
 
 업데이트 옵션 (lmp update):
   --check         확인만 한다

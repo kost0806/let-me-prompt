@@ -76,6 +76,17 @@ mode_of() { stat -c %a "$1"; }
 DESK="home/.local/share/applications/lmp.desktop"
 ICON="home/.local/share/icons/hicolor/scalable/apps/lmp.svg"
 LBIN="home/.local/bin/lmp"
+GLINK="home/.local/bin/lmp-notepad"
+# D50: 화면이 있을 때만 VISUAL을 Claude Code가 GUI 에디터로 알아보는 이름의 링크로 바꾸는 줄.
+GUI_BASH='if [ -n "$WAYLAND_DISPLAY$DISPLAY" ]; then VISUAL="$HOME/.local/bin/lmp-notepad"; fi'
+GUI_FISH='if test -n "$WAYLAND_DISPLAY$DISPLAY"; set -gx VISUAL "$HOME/.local/bin/lmp-notepad"; end'
+OLD_BASH='export VISUAL="$HOME/.local/bin/lmp"'
+
+# bash_visual <rc 파일> [환경 K=V...]: 그 rc를 읽은 bash의 VISUAL 값.
+bash_visual() {
+  local rc="$1"; shift
+  env -i HOME="$T/home" "$@" bash -c '. "$0"; echo "$VISUAL"' "$rc"
+}
 
 # --- 설치 -------------------------------------------------------------------------
 
@@ -104,9 +115,22 @@ t_install_yes() {
   grep -qx "set org.gnome.mutter center-new-windows true" "$T/gsettings.log" || fail "gsettings set 안 함" || return 1
   # INS-5
   expect_out "GTK 4." || return 1
-  # 설치한 VISUAL 줄이 실제 셸에서 그 경로가 되는지.
-  [[ "$(env -i HOME="$T/home" bash -c '. "$HOME/.bashrc"; echo "$VISUAL"')" == "$T/home/.local/bin/lmp" ]] \
-    || fail "bash에서 VISUAL 값 다름" || return 1
+  # D50: lmp-notepad → lmp 상대 링크, 화면이 있을 때만 VISUAL이 그 링크.
+  [[ -L "$T/$GLINK" && "$(readlink "$T/$GLINK")" == lmp ]] || fail "링크 없음: $(ls -l "$T/$GLINK" 2>&1)" || return 1
+  grep -qxF "$GUI_BASH" "$T/home/.bashrc" || fail "화면 줄 없음: $(cat "$T/home/.bashrc")" || return 1
+  expect_out "lmp-notepad → lmp" || return 1
+  # 설치한 VISUAL 줄이 실제 셸에서 그 경로가 되는지 (화면 판단은 fallback::has_display와 같게).
+  local spec v want
+  for spec in "lmp|" "lmp|DISPLAY=" "lmp|DISPLAY= WAYLAND_DISPLAY=" \
+    "gui|DISPLAY=:1" "gui|WAYLAND_DISPLAY=wayland-0" "gui|DISPLAY= WAYLAND_DISPLAY=w"; do
+    v="${spec#*|}"; want="$T/$LBIN"; [[ "${spec%%|*}" == gui ]] && want="$T/$GLINK"
+    # shellcheck disable=SC2086
+    [[ "$(bash_visual "$T/home/.bashrc" $v)" == "$want" ]] || fail "bash에서 VISUAL 값 다름 ($v): $(bash_visual "$T/home/.bashrc" $v)" || return 1
+  done
+  # 링크로 실행해도 이 lmp다.
+  [[ "$("$T/$GLINK" --version)" == "$("$BIN" --version)" ]] || fail "링크로 실행되지 않음" || return 1
+  # 첫 셸이 끝나도 상태가 0 (프롬프트에 실패로 보이지 않게).
+  env -i HOME="$T/home" bash -c '. "$HOME/.bashrc"' || fail "bashrc 끝 상태가 0이 아님" || return 1
   # stderr는 비어 있어야 한다.
   [[ ! -s "$T/err" ]] || fail "stderr: $(head -3 "$T/err")"
 }
@@ -189,14 +213,22 @@ t_zsh_fish_xdg() {
   TSHELL=/usr/bin/zsh EXTRA=("ZDOTDIR=$T/zdot" "XDG_DATA_HOME=$T/xdata" "XDG_CONFIG_HOME=$T/xconf"); run_lmp --install --yes </dev/null
   expect_rc 0 || return 1
   grep -qxF 'export VISUAL="$HOME/.local/bin/lmp"' "$T/zdot/.zshrc" || fail "zshrc에 없음" || return 1
+  grep -qxF "$GUI_BASH" "$T/zdot/.zshrc" || fail "zshrc에 화면 줄 없음" || return 1
+  if command -v zsh >/dev/null; then
+    [[ "$(env -i HOME="$T/home" ZDOTDIR="$T/zdot" DISPLAY=:1 zsh -ic 'echo $VISUAL' 2>/dev/null)" == "$T/$GLINK" ]] || fail "zsh VISUAL (화면)" || return 1
+    [[ "$(env -i HOME="$T/home" ZDOTDIR="$T/zdot" zsh -ic 'echo $VISUAL' 2>/dev/null)" == "$T/$LBIN" ]] || fail "zsh VISUAL (화면 없음)" || return 1
+  fi
   [[ -f "$T/xdata/applications/lmp.desktop" ]] || fail "XDG_DATA_HOME 무시" || return 1
   [[ -f "$T/xdata/icons/hicolor/scalable/apps/lmp.svg" ]] || fail "아이콘 XDG_DATA_HOME 무시" || return 1
   [[ ! -e "$T/$DESK" ]] || fail "기본 위치에도 설치함" || return 1
   TSHELL=/usr/bin/fish EXTRA=("XDG_CONFIG_HOME=$T/xconf"); run_lmp --install --yes </dev/null
   expect_rc 0 || return 1
   grep -qxF 'set -gx VISUAL "$HOME/.local/bin/lmp"' "$T/xconf/fish/conf.d/lmp.fish" || fail "fish 파일 없음" || return 1
+  grep -qxF "$GUI_FISH" "$T/xconf/fish/conf.d/lmp.fish" || fail "fish 화면 줄 없음" || return 1
   if command -v fish >/dev/null; then
-    [[ "$(env -i HOME="$T/home" XDG_CONFIG_HOME="$T/xconf" fish -c 'echo $VISUAL')" == "$T/home/.local/bin/lmp" ]] || fail "fish VISUAL"
+    [[ "$(env -i HOME="$T/home" XDG_CONFIG_HOME="$T/xconf" fish -c 'echo $VISUAL')" == "$T/home/.local/bin/lmp" ]] || fail "fish VISUAL" || return 1
+    [[ "$(env -i HOME="$T/home" XDG_CONFIG_HOME="$T/xconf" WAYLAND_DISPLAY=w fish -c 'echo $VISUAL')" == "$T/$GLINK" ]] || fail "fish VISUAL (화면)" || return 1
+    [[ "$(env -i HOME="$T/home" XDG_CONFIG_HOME="$T/xconf" DISPLAY= fish -c 'echo $VISUAL')" == "$T/home/.local/bin/lmp" ]] || fail "fish VISUAL (빈 DISPLAY)" || return 1
   fi
   # 삭제: zshrc 블록, fish 파일 통째로.
   EXTRA=("ZDOTDIR=$T/zdot" "XDG_DATA_HOME=$T/xdata" "XDG_CONFIG_HOME=$T/xconf"); run_lmp --uninstall </dev/null
@@ -255,8 +287,86 @@ t_foreign_binary() {
   expect_out "LAMMPS" || return 1
   cmp -s "$T/lammps" "$T/$LBIN" || fail "LAMMPS를 덮어씀" || return 1
   [[ ! -e "$T/home/.bashrc" ]] || fail "실패했는데 bashrc를 고침" || return 1
+  [[ ! -e "$T/$GLINK" && ! -L "$T/$GLINK" ]] || fail "LAMMPS를 가리키는 링크를 만듦" || return 1
   run_lmp --uninstall </dev/null
   cmp -s "$T/lammps" "$T/$LBIN" || fail "LAMMPS를 지움"
+}
+
+# D50: 예전 버전(v0.1.x)이 넣은 한 줄 블록은 같은 질문으로 그 자리에서 바꾼다. 손으로 고친 블록은 그대로.
+t_shell_upgrade() {
+  new_case shell_upgrade
+  mkdir -p "$T/home/.local/bin"
+  printf 'a=1\n\n# >>> lmp (Let Me Prompt) >>>\n%s\n# <<< lmp (Let Me Prompt) <<<\nexport VISUAL=vim\n' "$OLD_BASH" >"$T/home/.bashrc"
+  chmod 600 "$T/home/.bashrc"
+  cp "$T/home/.bashrc" "$T/bashrc.old"
+  # 터미널이 아니면 묻지 않고 그대로 (링크는 만든다).
+  run_lmp --install </dev/null; expect_rc 0 || return 1
+  cmp -s "$T/bashrc.old" "$T/home/.bashrc" || fail "묻지 않고 바꿈" || return 1
+  expect_out "예전 버전이 넣은 줄" || return 1
+  [[ -L "$T/$GLINK" ]] || fail "링크 없음" || return 1
+  # --yes: 그 자리에서 바꾼다 (블록 뒤 사용자 줄이 여전히 뒤에 있어 VISUAL=vim이 이긴다).
+  run_lmp --install --yes </dev/null; expect_rc 0 || return 1
+  expect_out "바꿨습니다" || return 1
+  local want
+  want="$(printf 'a=1\n\n# >>> lmp (Let Me Prompt) >>>\n%s\n%s\n%s\n# <<< lmp (Let Me Prompt) <<<\nexport VISUAL=vim\n' \
+    "$OLD_BASH" "$(grep -F '# 화면이 있으면' "$T/home/.bashrc")" "$GUI_BASH")"
+  [[ "$(cat "$T/home/.bashrc")" == "$want" ]] || { fail "바꾼 내용 다름:"; cat -A "$T/home/.bashrc" | sed 's/^/    | /'; return 1; }
+  [[ "$(mode_of "$T/home/.bashrc")" == 600 ]] || fail "권한 $(mode_of "$T/home/.bashrc")" || return 1
+  [[ "$(bash_visual "$T/home/.bashrc" DISPLAY=:1)" == vim ]] || fail "블록 뒤 줄이 앞으로 옴" || return 1
+  # 다시 실행하면 건너뛴다.
+  run_lmp --install --yes </dev/null; expect_rc 0 || return 1
+  expect_out "이미 있습니다" || return 1
+  # 손으로 고친 블록: 건드리지 않고 알린다. 삭제는 여전히 표식 사이만.
+  printf '# >>> lmp (Let Me Prompt) >>>\nexport VISUAL="$HOME/bin/lmp"\n# <<< lmp (Let Me Prompt) <<<\n' >"$T/home/.bashrc"
+  cp "$T/home/.bashrc" "$T/bashrc.edited"
+  run_lmp --install --yes </dev/null; expect_rc 0 || return 1
+  cmp -s "$T/bashrc.edited" "$T/home/.bashrc" || fail "고친 블록을 바꿈" || return 1
+  expect_out "직접 고친 것 같아" || return 1
+  run_lmp --uninstall </dev/null; expect_rc 0 || return 1
+  [[ ! -s "$T/home/.bashrc" ]] || fail "블록 남음: $(cat "$T/home/.bashrc")"
+}
+
+# D50: 링크 자리에 다른 파일이 있으면 두고, VISUAL은 예전처럼 lmp 한 줄. 삭제도 그 파일을 두고.
+t_gui_link_other() {
+  new_case gui_link_other
+  mkdir -p "$T/home/.local/bin"
+  printf '#!/bin/sh\necho mine\n' >"$T/$GLINK"; chmod 755 "$T/$GLINK"
+  cp "$T/$GLINK" "$T/mine"
+  run_lmp --install --yes </dev/null; expect_rc 0 || return 1
+  cmp -s "$T/mine" "$T/$GLINK" || fail "다른 파일을 덮어씀" || return 1
+  expect_out "만들지 않은 파일" || return 1
+  grep -qxF "$OLD_BASH" "$T/home/.bashrc" || fail "VISUAL 줄 없음" || return 1
+  ! grep -qF 'lmp-notepad' "$T/home/.bashrc" || fail "쓸 수 없는 링크 이름을 넣음" || return 1
+  [[ "$(bash_visual "$T/home/.bashrc" DISPLAY=:1)" == "$T/$LBIN" ]] || fail "VISUAL 값" || return 1
+  run_lmp --uninstall </dev/null; expect_rc 0 || return 1
+  cmp -s "$T/mine" "$T/$GLINK" || fail "다른 파일을 지움" || return 1
+  expect_out "만든 링크가 아니라서" || return 1
+  # 다른 곳을 가리키는 링크도 그대로.
+  rm "$T/$GLINK"; ln -s /usr/bin/true "$T/$GLINK"
+  run_lmp --install --yes --no-shell </dev/null; expect_rc 0 || return 1
+  run_lmp --uninstall </dev/null; expect_rc 0 || return 1
+  [[ "$(readlink "$T/$GLINK")" == /usr/bin/true ]] || fail "다른 링크를 바꾸거나 지움"
+}
+
+# D50: lmp update가 부르는 갱신 모드는 링크를 만들고, 셸 설정의 예전 줄은 바꾸지 않고 lmp --install을 안내한다.
+t_refresh_gui_link() {
+  new_case refresh_gui_link
+  mkdir -p "$T/home/.local/bin"
+  cp "$BIN" "$T/$LBIN"
+  printf '# >>> lmp (Let Me Prompt) >>>\n%s\n# <<< lmp (Let Me Prompt) <<<\n' "$OLD_BASH" >"$T/home/.bashrc"
+  cp "$T/home/.bashrc" "$T/bashrc.old"
+  lmp_env "$T/$LBIN" --install --refresh </dev/null >"$T/out" 2>"$T/err"; RC=$?
+  expect_rc 0 || return 1
+  [[ -L "$T/$GLINK" && "$(readlink "$T/$GLINK")" == lmp ]] || fail "링크 없음" || return 1
+  cmp -s "$T/bashrc.old" "$T/home/.bashrc" || fail "갱신 모드가 셸 설정을 바꿈" || return 1
+  expect_out "lmp --install" || return 1
+  expect_out "예전 것" || return 1
+  # 새 줄이면 안내하지 않는다.
+  run_lmp --install --yes </dev/null; expect_rc 0 || return 1
+  lmp_env "$T/$LBIN" --install --refresh </dev/null >"$T/out" 2>"$T/err"; RC=$?
+  expect_rc 0 || return 1
+  ! grep -qF "예전 것" "$T/out" || fail "새 줄인데 안내함" || return 1
+  [[ ! -s "$T/err" ]] || fail "stderr: $(head -3 "$T/err")"
 }
 
 # --- 삭제 -------------------------------------------------------------------------
@@ -276,6 +386,8 @@ t_uninstall() {
   run_lmp --uninstall </dev/null
   expect_rc 0 || return 1
   [[ ! -e "$T/$LBIN" && ! -e "$T/$DESK" && ! -e "$T/$ICON" ]] || fail "파일이 남음" || return 1
+  [[ ! -L "$T/$GLINK" ]] || fail "링크가 남음" || return 1
+  expect_out "Claude Code용 링크" || return 1
   cmp -s "$T/home/.bashrc" <(cat "$T/bashrc.orig"; printf '# user line after\n') \
     || { fail "bashrc가 원래대로가 아님:"; cat -A "$T/home/.bashrc" | sed 's/^/    | /'; return 1; }
   [[ -f "$T/home/.local/share/lmp/history/x.entry" ]] || fail "--purge 없이 기록을 지움" || return 1
@@ -1210,7 +1322,8 @@ EOF
 }
 
 ALL=(install_yes install_twice noninteractive interactive no_shell_no_gnome gnome_paths zsh_fish_xdg
-  shell_rc_symlink foreign_binary uninstall purge help_version fallback_exec fallback_vi fallback_loop headless_modes
+  shell_rc_symlink foreign_binary shell_upgrade gui_link_other refresh_gui_link uninstall purge help_version
+  fallback_exec fallback_vi fallback_loop headless_modes
   headless_install
   install_record update_latest update_replace update_sha_mismatch update_version_fail update_no_release update_redirect
   update_rollback update_foreign update_d37 update_cargo update_noninteractive update_wget update_attestation

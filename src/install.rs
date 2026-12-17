@@ -5,7 +5,8 @@
 //! - `~/.local/bin/lmp` (지금 실행 파일을 임시 파일 + rename으로 복사, 0755)
 //! - `$XDG_DATA_HOME/applications/lmp.desktop` (`Exec`는 설치한 절대 경로)
 //! - `$XDG_DATA_HOME/icons/hicolor/scalable/apps/lmp.svg`
-//! - 원하면 셸 설정에 `VISUAL` 한 줄 (표식 주석으로 감싸 `--uninstall`이 그 부분만 지운다)
+//! - `~/.local/bin/lmp-notepad` → `lmp` 상대 심볼릭 링크 (D50: Claude Code가 GUI 에디터로 알아보는 이름)
+//! - 원하면 셸 설정에 `VISUAL` 줄 (표식 주석으로 감싸 `--uninstall`이 그 부분만 지운다)
 //!
 //! 판단은 순수 함수(경로 계산, 표식 블록 추가·삭제, `.desktop` 내용, 버전 비교)로 두고 단위 테스트한다.
 
@@ -30,6 +31,14 @@ pub const MIN_GTK: (u32, u32, u32) = (4, 14, 0);
 
 pub const BLOCK_BEGIN: &str = "# >>> lmp (Let Me Prompt) >>>";
 pub const BLOCK_END: &str = "# <<< lmp (Let Me Prompt) <<<";
+
+/// D50: Claude Code는 `VISUAL` 첫 낱말의 파일 이름에 GUI 에디터 이름(`code`, `subl`, `gedit`, `notepad` 등)이
+/// 들어 있을 때만 GUI 에디터로 보고, 편집하는 동안 대화를 그대로 둔 채 "Save and close the editor to continue…"를
+/// 보인다. 아니면 터미널 에디터로 보고 화면을 비운 대체 화면으로 바꾼 뒤 에디터를 띄운다 (`lmp`는 이쪽).
+/// `notepad`는 파일 경로 하나만 넘겨받는 이름이다 (`code`는 `-g 파일:줄`, `subl`은 `파일:줄`을 받는다).
+pub const GUI_LINK_NAME: &str = "lmp-notepad";
+/// 링크가 가리키는 곳: 같은 폴더의 `lmp` (상대 경로라 `lmp update`가 바꾼 실행 파일을 그대로 따라간다).
+pub const GUI_LINK_TARGET: &str = "lmp";
 
 pub const CENTER_ON: &str = "gsettings set org.gnome.mutter center-new-windows true";
 pub const CENTER_OFF: &str = "gsettings set org.gnome.mutter center-new-windows false";
@@ -72,6 +81,8 @@ pub fn parse_opts(args: &[OsString], uninstall: bool) -> Result<Opts, String> {
 pub struct Layout {
     pub home: PathBuf,
     pub bin: PathBuf,
+    /// `~/.local/bin/lmp-notepad` (D50).
+    pub gui_link: PathBuf,
     pub desktop: PathBuf,
     pub icon: PathBuf,
     pub bashrc: PathBuf,
@@ -91,6 +102,7 @@ impl Layout {
         let zdot = abs_env(env, "ZDOTDIR").unwrap_or_else(|| home.clone());
         Some(Layout {
             bin: home.join(".local/bin/lmp"),
+            gui_link: home.join(".local/bin").join(GUI_LINK_NAME),
             desktop: data.join("applications/lmp.desktop"),
             icon: data.join("icons/hicolor/scalable/apps/lmp.svg"),
             bashrc: home.join(".bashrc"),
@@ -151,35 +163,109 @@ impl Shell {
     }
 
     /// 셸 설정에 넣을 줄 (INS-3). `~/.local/bin/lmp` 절대 경로 (D9: LAMMPS `lmp`와 겹치지 않게).
-    pub fn visual_line(self) -> &'static str {
-        match self {
+    ///
+    /// `gui`(D50, `lmp-notepad` 링크가 있음)면 화면이 있을 때만 `VISUAL`을 그 링크로 바꾼다. 화면 판단은
+    /// `fallback::has_display`와 같다 (`WAYLAND_DISPLAY`·`DISPLAY` 중 하나라도 비어 있지 않음). 화면이 없으면(SSH)
+    /// lmp가 `vi`로 넘기는데(INS-6), Claude Code가 GUI 에디터로 보면 터미널을 넘겨주지 않아(키보드 모드·대체 화면을
+    /// 되돌리지 않음) `vi`가 끝난 뒤 Claude Code 화면이 깨지므로 그때는 `lmp` 이름 그대로 둔다.
+    /// `gui`가 아니면 예전(v0.1.x)과 같은 한 줄.
+    pub fn visual_lines(self, gui: bool) -> Vec<&'static str> {
+        let mut v = vec![match self {
             Shell::Bash | Shell::Zsh => "export VISUAL=\"$HOME/.local/bin/lmp\"",
             Shell::Fish => "set -gx VISUAL \"$HOME/.local/bin/lmp\"",
+        }];
+        if gui {
+            v.push(GUI_COMMENT);
+            v.push(match self {
+                Shell::Bash | Shell::Zsh => {
+                    "if [ -n \"$WAYLAND_DISPLAY$DISPLAY\" ]; then VISUAL=\"$HOME/.local/bin/lmp-notepad\"; fi"
+                }
+                Shell::Fish => {
+                    "if test -n \"$WAYLAND_DISPLAY$DISPLAY\"; set -gx VISUAL \"$HOME/.local/bin/lmp-notepad\"; end"
+                }
+            });
         }
+        v
     }
 
-    /// Claude Code·Codex에서만 쓰는 예시.
-    pub fn alias_lines(self) -> [&'static str; 2] {
-        match self {
-            Shell::Bash | Shell::Zsh => [
+    /// Claude Code·Codex에서만 쓰는 예시. Claude Code는 `visual_lines`와 같은 기준으로 `lmp-notepad`를 쓴다
+    /// (Codex는 에디터 이름을 보지 않는다).
+    pub fn alias_lines(self, gui: bool) -> [&'static str; 2] {
+        match (self, gui) {
+            (Shell::Bash | Shell::Zsh, true) => [
+                "if [ -n \"$WAYLAND_DISPLAY$DISPLAY\" ]; then alias claude='VISUAL=\"$HOME/.local/bin/lmp-notepad\" claude'; \
+                 else alias claude='VISUAL=\"$HOME/.local/bin/lmp\" claude'; fi",
+                "alias codex='VISUAL=\"$HOME/.local/bin/lmp\" codex'",
+            ],
+            (Shell::Bash | Shell::Zsh, false) => [
                 "alias claude='VISUAL=\"$HOME/.local/bin/lmp\" claude'",
                 "alias codex='VISUAL=\"$HOME/.local/bin/lmp\" codex'",
             ],
-            Shell::Fish => [
+            (Shell::Fish, true) => [
+                "function claude; if test -n \"$WAYLAND_DISPLAY$DISPLAY\"; VISUAL=$HOME/.local/bin/lmp-notepad command claude $argv; \
+                 else; VISUAL=$HOME/.local/bin/lmp command claude $argv; end; end",
+                "function codex; VISUAL=$HOME/.local/bin/lmp command codex $argv; end",
+            ],
+            (Shell::Fish, false) => [
                 "function claude; VISUAL=$HOME/.local/bin/lmp command claude $argv; end",
                 "function codex; VISUAL=$HOME/.local/bin/lmp command codex $argv; end",
             ],
         }
     }
 
-    pub fn block(self) -> String {
-        format!("{BLOCK_BEGIN}\n{}\n{BLOCK_END}\n", self.visual_line())
+    pub fn block(self, gui: bool) -> String {
+        let mut s = format!("{BLOCK_BEGIN}\n");
+        for l in self.visual_lines(gui) {
+            s.push_str(l);
+            s.push('\n');
+        }
+        s.push_str(BLOCK_END);
+        s.push('\n');
+        s
+    }
+
+    /// 표식 사이가 이 버전이 넣는 줄(어느 쪽이든)과 같은가. 같으면 `lmp --install`이 바꿔도 되는 블록이다
+    /// (사용자가 손으로 고친 블록은 건드리지 않는다).
+    pub fn is_known_body(self, body: &[String]) -> bool {
+        [false, true]
+            .iter()
+            .any(|&g| body.iter().map(String::as_str).eq(self.visual_lines(g)))
     }
 }
+
+/// 블록 안 설명 줄 (D50). 셸 설정을 연 사용자가 `lmp-notepad`가 무엇인지 알 수 있게.
+const GUI_COMMENT: &str = "# 화면이 있으면 lmp-notepad: Claude Code가 GUI 에디터로 보고 편집하는 동안 대화를 가리지 않는 이름";
 
 /// 표식 블록이 있는가.
 pub fn has_block(text: &str) -> bool {
     text.lines().any(|l| l == BLOCK_BEGIN)
+}
+
+/// 첫 블록의 표식 사이 줄들 (줄 끝 `\r`은 뺀다). 블록이 없거나 끝 표식이 없으면 `None`.
+pub fn block_body(text: &str) -> Option<Vec<String>> {
+    let lines: Vec<&str> = text.lines().map(|l| l.trim_end_matches('\r')).collect();
+    let start = lines.iter().position(|l| *l == BLOCK_BEGIN)?;
+    let len = lines[start + 1..].iter().position(|l| *l == BLOCK_END)?;
+    Some(
+        lines[start + 1..start + 1 + len]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+    )
+}
+
+/// 첫 블록(시작 표식 ~ 끝 표식)을 그 자리에서 `block`으로 바꾼 내용. 뒤에 블록이 더 있으면(손으로 복사)
+/// 그것들은 지운다 (뒤의 예전 줄이 바꾼 줄을 다시 덮지 않게). 블록이 없거나 끝 표식이 없으면 `None`.
+pub fn replace_block(text: &str, block: &str) -> Option<String> {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let bare = |l: &str| l.trim_end_matches('\n').trim_end_matches('\r').to_string();
+    let start = lines.iter().position(|l| bare(l) == BLOCK_BEGIN)?;
+    let end = start + lines[start..].iter().position(|l| bare(l) == BLOCK_END)?;
+    let mut out: String = lines[..start].concat();
+    out.push_str(block);
+    let rest = lines[end + 1..].concat();
+    out.push_str(&remove_block(&rest).unwrap_or(rest));
+    Some(out)
 }
 
 /// 블록 밖에서 `VISUAL`을 정하는 줄이 있는가 (안내용).
@@ -421,6 +507,66 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// D50: `~/.local/bin/lmp-notepad` 자리의 상태.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuiLink {
+    /// 설치가 만든 링크 (`lmp` 또는 `~/.local/bin/lmp`를 가리킴). 가리키는 곳이 없어도 (삭제 뒤 등).
+    Ours,
+    /// 아무것도 없음.
+    Missing,
+    /// 다른 파일·다른 곳을 가리키는 링크. 건드리지 않는다.
+    Other,
+}
+
+pub fn gui_link_state(l: &Layout) -> GuiLink {
+    match fs::symlink_metadata(&l.gui_link) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => GuiLink::Missing,
+        Ok(m) if m.file_type().is_symlink() => match fs::read_link(&l.gui_link) {
+            Ok(t) if t == Path::new(GUI_LINK_TARGET) || t == l.bin => GuiLink::Ours,
+            _ => GuiLink::Other,
+        },
+        _ => GuiLink::Other,
+    }
+}
+
+/// 링크가 없으면 만든다. 쓸 수 있는 링크(설치가 만든 것)가 있으면 `Ok(true)`, 다른 파일이 있어 두었으면 `Ok(false)`.
+pub fn ensure_gui_link(l: &Layout) -> io::Result<bool> {
+    match gui_link_state(l) {
+        GuiLink::Ours => Ok(true),
+        GuiLink::Other => Ok(false),
+        GuiLink::Missing => {
+            std::os::unix::fs::symlink(GUI_LINK_TARGET, &l.gui_link)?;
+            Ok(true)
+        }
+    }
+}
+
+/// 설치 모드에서 링크를 맞추고 한 줄로 알린다. `VISUAL`에 링크를 써도 되면 `true`.
+/// 만들다 실패하면 `failed`를 세운다 (다른 파일이 있어 둔 것은 실패가 아님).
+fn gui_link_step(ui: &mut Ui, env: EnvFn, l: &Layout, failed: &mut bool) -> bool {
+    let link = disp(env, &l.gui_link);
+    match ensure_gui_link(l) {
+        Ok(true) => {
+            ui.say(&format!(
+                "  Claude Code용 링크: {link} → {GUI_LINK_TARGET} (Claude Code가 GUI 에디터로 알아보는 이름)"
+            ));
+            true
+        }
+        Ok(false) => {
+            ui.say(&format!(
+                "  참고: {link}에 Let Me Prompt가 만들지 않은 파일이 있어 두었습니다. VISUAL은 lmp 그대로 씁니다 \
+                 (Claude Code에서 편집하는 동안 대화가 가려집니다)."
+            ));
+            false
+        }
+        Err(e) => {
+            *failed = true;
+            ui.say(&format!("  오류: 링크 {link}를 만들지 못했습니다: {e}"));
+            false
+        }
+    }
+}
+
 // --- 대화 ---------------------------------------------------------------------------
 
 pub(crate) struct Ui<'a> {
@@ -555,6 +701,8 @@ fn run_install(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
         }
     }
 
+    // D50: Claude Code가 GUI 에디터로 알아보는 이름의 링크.
+    let gui = gui_link_step(ui, env, l, &mut failed);
     // 앱 목록 항목과 아이콘 (WIN-8).
     failed |= !write_desktop_icon(ui, env, l);
     // UPD-2: 설치 방식·버전·경로 (lmp update가 읽는다). 못 써도 설치는 된 것이라 알리기만.
@@ -615,15 +763,28 @@ fn run_install(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
     let shell = Shell::from_env(env);
     ui.say("  Claude Code·Codex는 VISUAL → EDITOR 순서로 에디터를 찾습니다. 셸 설정에 넣을 줄:");
     match shell {
-        Some(sh) => ui.say(&format!("    {}", sh.visual_line())),
+        Some(sh) => {
+            for line in sh.visual_lines(gui) {
+                ui.say(&format!("    {line}"));
+            }
+        }
         None => {
             for sh in Shell::ALL {
-                ui.say(&format!("    {:<5} {}", sh.name(), sh.visual_line()));
+                ui.say(&format!("    {}:", sh.name()));
+                for line in sh.visual_lines(gui) {
+                    ui.say(&format!("      {line}"));
+                }
             }
         }
     }
+    if gui {
+        ui.say(&format!(
+            "  화면이 있을 때만 {GUI_LINK_NAME} 링크를 씁니다. lmp 이름 그대로면 Claude Code가 터미널 에디터로 보고"
+        ));
+        ui.say("  창을 닫을 때까지 대화 화면을 비웁니다. 화면이 없으면(SSH) 대체 에디터가 터미널을 써야 하므로 lmp 그대로 둡니다.");
+    }
     ui.say("  VISUAL은 git 커밋 메시지 등 다른 프로그램도 씁니다. Claude Code·Codex에서만 쓰려면 VISUAL 대신 별칭을:");
-    for a in shell.unwrap_or(Shell::Bash).alias_lines() {
+    for a in shell.unwrap_or(Shell::Bash).alias_lines(gui) {
         ui.say(&format!("    {a}"));
     }
     ui.say("  (`lmp` 대신 절대 경로를 씁니다: 분자동역학 프로그램 LAMMPS의 실행 파일도 이름이 lmp입니다.)");
@@ -643,11 +804,43 @@ fn run_install(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
                 return 1;
             }
         };
+        let want = sh.block(gui);
         if has_block(&text) {
-            ui.say(&format!(
-                "  {}에 이미 있습니다. 건너뜁니다.",
-                disp(env, file)
-            ));
+            match block_body(&text) {
+                Some(body) if body.iter().map(String::as_str).eq(sh.visual_lines(gui)) => {
+                    ui.say(&format!(
+                        "  {}에 이미 있습니다. 건너뜁니다.",
+                        disp(env, file)
+                    ));
+                }
+                // 예전 버전이 넣은 줄 (D50 전의 한 줄 등): 같은 질문으로 바꾼다.
+                Some(body) if sh.is_known_body(&body) => {
+                    ui.say(&format!(
+                        "  {}의 lmp 줄이 지금 넣을 줄과 다릅니다 (예전 버전이 넣은 줄).",
+                        disp(env, file)
+                    ));
+                    if ui.ask(&format!("  {}의 VISUAL 줄을 바꿀까요?", disp(env, file))) {
+                        let new = replace_block(&text, &want).unwrap_or(text);
+                        match rewrite_keep_mode(file, &new) {
+                            Ok(()) => ui.say("  바꿨습니다. 새 터미널부터 적용됩니다."),
+                            Err(e) => {
+                                failed = true;
+                                ui.say(&format!("  바꾸지 못했습니다: {e}"));
+                            }
+                        }
+                    } else {
+                        ui.say("  바꾸지 않았습니다. 표식 사이를 위 줄로 직접 바꾸세요.");
+                    }
+                }
+                Some(_) => ui.say(&format!(
+                    "  {}의 lmp 표식 사이를 직접 고친 것 같아 건드리지 않습니다. 위 줄과 비교해 보세요.",
+                    disp(env, file)
+                )),
+                None => ui.say(&format!(
+                    "  {}의 lmp 표식이 짝이 맞지 않아 건드리지 않습니다. 위 줄과 비교해 보세요.",
+                    disp(env, file)
+                )),
+            }
         } else {
             for other in other_visual_lines(&text) {
                 ui.say(&format!(
@@ -656,7 +849,7 @@ fn run_install(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
                 ));
             }
             if ui.ask(&format!("  {}에 VISUAL 줄을 추가할까요?", disp(env, file))) {
-                let new = add_block(&text, &sh.block()).unwrap_or(text);
+                let new = add_block(&text, &want).unwrap_or(text);
                 match rewrite_keep_mode(file, &new) {
                     Ok(()) => ui.say("  추가했습니다. 새 터미널부터 적용됩니다 (lmp --uninstall이 이 부분만 지웁니다)."),
                     Err(e) => {
@@ -735,7 +928,8 @@ fn write_record(ui: &mut Ui, env: EnvFn, l: &Layout, keep_method: bool) {
 }
 
 /// `lmp --install --refresh` (숨은 비대화형 모드, UPD-4): `lmp update`가 교체한 새 실행 파일로 부른다.
-/// `.desktop`·아이콘·설치 기록만 다시 쓴다 (기록의 방식은 그대로). 실행 파일 복사·셸 설정·gsettings는 건드리지 않는다.
+/// `.desktop`·아이콘·설치 기록을 다시 쓰고 (기록의 방식은 그대로), `lmp-notepad` 링크가 없으면 만든다 (D50).
+/// 실행 파일 복사·셸 설정·gsettings는 건드리지 않는다: 셸 설정에 예전 줄이 있으면 `lmp --install`을 안내만 한다.
 fn run_refresh(ui: &mut Ui, env: EnvFn, l: &Layout) -> i32 {
     ui.say(&format!(
         "Let Me Prompt {} 앱 목록 항목·아이콘 갱신",
@@ -743,6 +937,42 @@ fn run_refresh(ui: &mut Ui, env: EnvFn, l: &Layout) -> i32 {
     ));
     let ok = write_desktop_icon(ui, env, l);
     write_record(ui, env, l, true);
+    let gui = match gui_link_state(l) {
+        GuiLink::Ours => true,
+        GuiLink::Other => false,
+        GuiLink::Missing => match ensure_gui_link(l) {
+            Ok(made) => {
+                ui.say(&format!(
+                    "  Claude Code용 링크: {} → {GUI_LINK_TARGET}",
+                    disp(env, &l.gui_link)
+                ));
+                made
+            }
+            Err(e) => {
+                ui.say(&format!(
+                    "  참고: 링크 {}를 만들지 못했습니다: {e}",
+                    disp(env, &l.gui_link)
+                ));
+                false
+            }
+        },
+    };
+    if gui {
+        for sh in Shell::ALL {
+            let file = l.shell_file(sh);
+            let Some(body) = fs::read_to_string(file).ok().and_then(|t| block_body(&t)) else {
+                continue;
+            };
+            if sh.is_known_body(&body) && !body.iter().map(String::as_str).eq(sh.visual_lines(true))
+            {
+                ui.say(&format!(
+                    "  참고: {}의 VISUAL 줄이 예전 것입니다. `lmp --install`을 다시 실행해 바꾸면 \
+                     Claude Code에서 편집하는 동안 대화가 가려지지 않습니다.",
+                    disp(env, file)
+                ));
+            }
+        }
+    }
     if ok { 0 } else { 1 }
 }
 
@@ -774,6 +1004,15 @@ fn run_uninstall(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
         ));
     } else {
         ok &= remove_file_reported(ui, env, &l.bin, "실행 파일");
+    }
+    // D50: 설치가 만든 링크만 (다른 파일은 그대로).
+    match gui_link_state(l) {
+        GuiLink::Ours => ok &= remove_file_reported(ui, env, &l.gui_link, "Claude Code용 링크"),
+        GuiLink::Other => ui.say(&format!(
+            "  {} 파일은 Let Me Prompt가 만든 링크가 아니라서 두었습니다.",
+            disp(env, &l.gui_link)
+        )),
+        GuiLink::Missing => {}
     }
     let desktop_ours = fs::read_to_string(&l.desktop)
         .map(|t| t.contains("StartupWMClass=lmp"))
@@ -906,6 +1145,7 @@ mod tests {
     fn layout_default_and_xdg() {
         let l = Layout::from_env(&env_of(&[("HOME", "/h")])).unwrap();
         assert_eq!(l.bin, PathBuf::from("/h/.local/bin/lmp"));
+        assert_eq!(l.gui_link, PathBuf::from("/h/.local/bin/lmp-notepad"));
         assert_eq!(
             l.desktop,
             PathBuf::from("/h/.local/share/applications/lmp.desktop")
@@ -999,36 +1239,113 @@ mod tests {
     #[test]
     fn shell_lines_use_absolute_path() {
         for sh in Shell::ALL {
-            assert!(sh.visual_line().contains("$HOME/.local/bin/lmp"));
-            for a in sh.alias_lines() {
-                assert!(a.contains("$HOME/.local/bin/lmp"));
+            for gui in [false, true] {
+                assert!(sh.visual_lines(gui)[0].contains("$HOME/.local/bin/lmp\""));
+                for a in sh.alias_lines(gui) {
+                    assert!(a.contains("$HOME/.local/bin/lmp"));
+                }
             }
         }
     }
 
+    /// D50: 링크를 쓰는 줄은 화면 판단(fallback::has_display와 같은 두 변수)이 있을 때만 링크 이름을 쓴다.
+    /// 링크가 없으면 예전(v0.1.x)과 같은 한 줄.
+    #[test]
+    fn gui_lines() {
+        assert_eq!(
+            Shell::Bash.visual_lines(false),
+            ["export VISUAL=\"$HOME/.local/bin/lmp\""]
+        );
+        assert_eq!(
+            Shell::Fish.visual_lines(false),
+            ["set -gx VISUAL \"$HOME/.local/bin/lmp\""]
+        );
+        for sh in Shell::ALL {
+            let v = sh.visual_lines(true);
+            assert_eq!(v.len(), 3);
+            assert!(v[1].starts_with('#'));
+            assert!(v[2].contains("\"$WAYLAND_DISPLAY$DISPLAY\""));
+            assert!(v[2].contains(&format!("$HOME/.local/bin/{GUI_LINK_NAME}\"")));
+            // Claude Code 별칭만 링크를 쓴다.
+            let [claude, codex] = sh.alias_lines(true);
+            assert!(claude.contains(GUI_LINK_NAME) && claude.contains("$WAYLAND_DISPLAY$DISPLAY"));
+            assert!(!codex.contains(GUI_LINK_NAME));
+            assert!(
+                !sh.alias_lines(false)
+                    .iter()
+                    .any(|a| a.contains(GUI_LINK_NAME))
+            );
+        }
+        // Claude Code가 GUI 에디터로 보는 이름(파일 이름에 notepad)이고, 파일 경로 하나만 받는 이름이어야 한다
+        // (code·cursor·windsurf·codium은 -g 파일:줄, subl은 파일:줄을 받는다).
+        assert!(GUI_LINK_NAME.contains("notepad"));
+        for other in ["code", "cursor", "windsurf", "codium", "subl"] {
+            assert!(!GUI_LINK_NAME.contains(other), "{other}");
+        }
+    }
+
+    /// 예전 한 줄 블록을 그 자리에서 바꾼다. 뒤에 블록이 더 있으면 지우고, 손으로 고친 블록은 알아본다.
+    #[test]
+    fn replace_old_block() {
+        for sh in Shell::ALL {
+            let old = sh.block(false);
+            let new = sh.block(true);
+            let text = format!("a\n\n{old}export VISUAL=vim\n");
+            let body = block_body(&text).unwrap();
+            assert!(sh.is_known_body(&body));
+            let replaced = replace_block(&text, &new).unwrap();
+            assert_eq!(replaced, format!("a\n\n{new}export VISUAL=vim\n"));
+            assert_eq!(
+                block_body(&replaced).unwrap(),
+                sh.visual_lines(true)
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect::<Vec<_>>()
+            );
+            // 지우면 원래대로 (블록 앞 빈 줄 하나까지).
+            assert_eq!(remove_block(&replaced).unwrap(), "a\nexport VISUAL=vim\n");
+            // 두 번 들어간 예전 블록: 첫 자리만 남는다.
+            let twice = format!("{old}x\n\n{old}");
+            assert_eq!(replace_block(&twice, &new).unwrap(), format!("{new}x\n"));
+        }
+        // 손으로 고친 블록, 짝이 맞지 않는 표식.
+        let edited = format!("{BLOCK_BEGIN}\nexport VISUAL=\"$HOME/bin/lmp\"\n{BLOCK_END}\n");
+        assert!(!Shell::Bash.is_known_body(&block_body(&edited).unwrap()));
+        assert_eq!(block_body(&format!("{BLOCK_BEGIN}\nx\n")), None);
+        assert_eq!(replace_block(&format!("{BLOCK_BEGIN}\nx\n"), "y"), None);
+        assert_eq!(block_body("a\n"), None);
+        // CRLF 파일의 예전 블록도 알아본다.
+        let crlf =
+            format!("{BLOCK_BEGIN}\r\nexport VISUAL=\"$HOME/.local/bin/lmp\"\r\n{BLOCK_END}\r\n");
+        assert!(Shell::Zsh.is_known_body(&block_body(&crlf).unwrap()));
+        // 빈 블록은 아는 것이 아니다.
+        assert!(!Shell::Bash.is_known_body(&[]));
+    }
+
     #[test]
     fn block_add_remove_roundtrip() {
-        let b = Shell::Bash.block();
-        for orig in ["", "alias ll='ls -l'\n", "x=1\n\n", "no newline"] {
-            let added = add_block(orig, &b).unwrap();
-            assert!(has_block(&added));
-            assert!(added.contains("export VISUAL=\"$HOME/.local/bin/lmp\"\n"));
-            // 중복 방지.
-            assert_eq!(add_block(&added, &b), None);
-            let removed = remove_block(&added).unwrap();
-            let expect = if orig.is_empty() || orig.ends_with('\n') {
-                orig.to_string()
-            } else {
-                format!("{orig}\n")
-            };
-            assert_eq!(removed, expect, "{orig:?}");
+        for b in [Shell::Bash.block(false), Shell::Bash.block(true)] {
+            for orig in ["", "alias ll='ls -l'\n", "x=1\n\n", "no newline"] {
+                let added = add_block(orig, &b).unwrap();
+                assert!(has_block(&added));
+                assert!(added.contains("export VISUAL=\"$HOME/.local/bin/lmp\"\n"));
+                // 중복 방지.
+                assert_eq!(add_block(&added, &b), None);
+                let removed = remove_block(&added).unwrap();
+                let expect = if orig.is_empty() || orig.ends_with('\n') {
+                    orig.to_string()
+                } else {
+                    format!("{orig}\n")
+                };
+                assert_eq!(removed, expect, "{orig:?}");
+            }
         }
     }
 
     /// 블록 뒤에 사용자가 덧붙인 줄과 블록 밖 VISUAL은 그대로.
     #[test]
     fn remove_only_between_markers() {
-        let text = format!("a\nexport VISUAL=vim\n\n{}after\n", Shell::Zsh.block());
+        let text = format!("a\nexport VISUAL=vim\n\n{}after\n", Shell::Zsh.block(true));
         assert_eq!(other_visual_lines(&text), vec!["export VISUAL=vim"]);
         assert_eq!(
             remove_block(&text).unwrap(),
@@ -1044,15 +1361,17 @@ mod tests {
         let crlf = format!("a\r\n\r\n{BLOCK_BEGIN}\r\nx\r\n{BLOCK_END}\r\nb\r\n");
         assert_eq!(remove_block(&crlf).unwrap(), "a\r\nb\r\n");
         // 두 번 들어간 경우 모두.
-        let twice = format!("{}{}", Shell::Bash.block(), Shell::Bash.block());
+        let twice = format!("{}{}", Shell::Bash.block(false), Shell::Bash.block(true));
         assert_eq!(remove_block(&twice).unwrap(), "");
     }
 
     #[test]
     fn fish_block() {
-        let b = Shell::Fish.block();
-        assert!(b.contains("set -gx VISUAL \"$HOME/.local/bin/lmp\""));
-        assert_eq!(remove_block(&add_block("", &b).unwrap()).unwrap(), "");
+        for gui in [false, true] {
+            let b = Shell::Fish.block(gui);
+            assert!(b.contains("set -gx VISUAL \"$HOME/.local/bin/lmp\"\n"));
+            assert_eq!(remove_block(&add_block("", &b).unwrap()).unwrap(), "");
+        }
     }
 
     #[test]
@@ -1105,6 +1424,46 @@ mod tests {
     fn embedded_marker_in_desktop() {
         assert!(DESKTOP_FILE.contains(std::str::from_utf8(BINARY_MARKER).unwrap()));
         assert!(ICON_SVG.starts_with(b"<svg") || ICON_SVG.starts_with(b"<?xml"));
+    }
+
+    #[test]
+    fn gui_link_states() {
+        let dir = std::env::temp_dir().join(format!("lmp-inst-gui-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(".local/bin")).unwrap();
+        let pairs = [("HOME", dir.to_str().unwrap())];
+        let env = env_of(&pairs);
+        let l = Layout::from_env(&env).unwrap();
+        fs::write(&l.bin, "lmp").unwrap();
+        // 없으면 상대 링크를 만든다. 다시 불러도 그대로.
+        assert_eq!(gui_link_state(&l), GuiLink::Missing);
+        assert!(ensure_gui_link(&l).unwrap());
+        assert_eq!(fs::read_link(&l.gui_link).unwrap(), Path::new("lmp"));
+        assert_eq!(fs::read_to_string(&l.gui_link).unwrap(), "lmp");
+        assert_eq!(gui_link_state(&l), GuiLink::Ours);
+        assert!(ensure_gui_link(&l).unwrap());
+        // 가리키는 곳이 지워져도 (삭제 순서) 설치가 만든 링크다.
+        fs::remove_file(&l.bin).unwrap();
+        assert_eq!(gui_link_state(&l), GuiLink::Ours);
+        // 절대 경로로 ~/.local/bin/lmp를 가리켜도.
+        fs::remove_file(&l.gui_link).unwrap();
+        std::os::unix::fs::symlink(&l.bin, &l.gui_link).unwrap();
+        assert_eq!(gui_link_state(&l), GuiLink::Ours);
+        // 다른 곳을 가리키는 링크, 일반 파일: 건드리지 않는다.
+        fs::remove_file(&l.gui_link).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/true", &l.gui_link).unwrap();
+        assert_eq!(gui_link_state(&l), GuiLink::Other);
+        assert!(!ensure_gui_link(&l).unwrap());
+        assert_eq!(
+            fs::read_link(&l.gui_link).unwrap(),
+            Path::new("/usr/bin/true")
+        );
+        fs::remove_file(&l.gui_link).unwrap();
+        fs::write(&l.gui_link, "other").unwrap();
+        assert_eq!(gui_link_state(&l), GuiLink::Other);
+        assert!(!ensure_gui_link(&l).unwrap());
+        assert_eq!(fs::read_to_string(&l.gui_link).unwrap(), "other");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

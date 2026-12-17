@@ -109,9 +109,9 @@ claude --version; codex --version
   - 하기: `sudo useradd -m -s /bin/bash lmptest && sudo passwd lmptest` → 로그아웃 → lmptest로 GNOME(Wayland) 로그인.
     실행 파일(릴리스 파일 또는 소스 빌드 `target/release/lmp`)을 `/tmp`에 복사해 두고 `/tmp/lmp --install`.
     center-new-windows와 셸 설정 질문에 `y`.
-  - 기대: `~/.local/bin/lmp`, `~/.local/share/applications/lmp.desktop`, `~/.local/share/icons/hicolor/scalable/apps/lmp.svg`,
-    `~/.local/share/lmp/install.toml`이 생긴다. `~/.bashrc` 끝에 `# >>> lmp (Let Me Prompt) >>>` 블록.
-    새 터미널에서 `echo $VISUAL`이 `/home/lmptest/.local/bin/lmp`. `gsettings get org.gnome.mutter center-new-windows`가 `true`.
+  - 기대: `~/.local/bin/lmp`, `~/.local/bin/lmp-notepad`(`ls -l`로 `-> lmp`), `~/.local/share/applications/lmp.desktop`,
+    `~/.local/share/icons/hicolor/scalable/apps/lmp.svg`, `~/.local/share/lmp/install.toml`이 생긴다. `~/.bashrc` 끝에 `# >>> lmp (Let Me Prompt) >>>` 블록.
+    새 터미널에서 `echo $VISUAL`이 `/home/lmptest/.local/bin/lmp-notepad` (D50, 그래픽 세션이라서). `gsettings get org.gnome.mutter center-new-windows`가 `true`.
     GTK가 4.14보다 낮다는 경고는 나오지 않는다. (`~/.local/bin`이 PATH에 없으면 `lmp` 명령은 다시 로그인한 뒤에 찾을 수 있다.
     `VISUAL`은 절대 경로라 상관없다.)
   - 실패하면: 설치 출력 전체, `cat ~/.local/share/lmp/install.toml`, `tail -5 ~/.bashrc`.
@@ -121,7 +121,7 @@ claude --version; codex --version
   - 실패하면: 개요 스크린샷, `cat ~/.local/share/applications/lmp.desktop`.
 - [ ] **A3 `lmp --uninstall`, `--purge`** (권장, INS-4)
   - 하기: `lmp --uninstall` → 확인 → `lmp --install -y` → 편집 창을 한 번 쓰고 닫기 → `lmp --uninstall --purge`.
-  - 기대: 첫 번째는 실행 파일·.desktop·아이콘·`.bashrc` 블록·설치 기록만 지우고 기록·설정은 남긴다. `--purge`는 지울 폴더 목록을 보여 주고
+  - 기대: 첫 번째는 실행 파일·`lmp-notepad` 링크·.desktop·아이콘·`.bashrc` 블록·설치 기록만 지우고 기록·설정은 남긴다. `--purge`는 지울 폴더 목록을 보여 주고
     묻는다. `.bashrc`는 설치 전 바이트로 돌아간다. center-new-windows는 그대로 두고 되돌리는 명령만 알려 준다.
   - 실패하면: 출력 전체, `diff`로 본 `.bashrc` 차이. 끝나면 `sudo userdel -r lmptest`.
 
@@ -213,7 +213,9 @@ GNOME Wayland text-input에서는 reset 뒤 확정이 늦게(비동기로) 올 �
 
 ## 5. 에이전트 연동 (Claude Code, Codex CLI)
 
-공통 준비: `: > /tmp/lmp-exit.log; cd ~/lmp-check`. Claude Code는 `VISUAL=~/lmp-check/wrap.sh claude`, Codex는 `VISUAL=~/lmp-check/wrap.sh codex`.
+공통 준비: `: > /tmp/lmp-exit.log; cd ~/lmp-check; ln -sf wrap.sh ~/lmp-check/wrap-notepad.sh`.
+Claude Code는 `VISUAL=~/lmp-check/wrap-notepad.sh claude`, Codex는 `VISUAL=~/lmp-check/wrap.sh codex`.
+(Claude Code는 에디터 파일 이름에 `notepad` 등이 있어야 GUI 에디터로 본다, D50. `wrap.sh` 이름이면 편집하는 동안 화면이 빈다.)
 보낼 것(공통): `/tmp/lmp-exit.log`, `/tmp/lmp.log`, CLI 화면 스크린샷.
 
 - [ ] **E1 Claude Code 왕복** (필수, INT-1~8, EXIT-2·4)
@@ -222,6 +224,9 @@ GNOME Wayland text-input에서는 reset 뒤 확정이 늦게(비동기로) 올 �
   - 기대: 창이 가운데에 포커스를 갖고 뜨고, 처음 글이 열려 있고 커서는 끝. `Ctrl+Enter`·✕ 뒤 입력창에 고친 글 전체(줄바꿈 그대로).
     `Shift+Esc` 뒤 입력창은 고치기 전 글. 편집하는 동안과 뒤에 터미널 화면이 깨지지 않는다. `lmp-exit.log`가 모두 `exit=0`,
     인자는 `claude-prompt-*.md` 같은 임시 파일 하나. 다음 `Ctrl+R`에 버린 글도 기록에 있다.
+    **편집하는 동안 Claude Code 대화가 그대로 보이고 입력창 자리에 `Save and close the editor to continue…`** (D50).
+    설치한 `VISUAL`(`~/.local/bin/lmp-notepad`)로 `claude`를 띄워도 같다. 비교: `VISUAL=~/lmp-check/wrap.sh claude`는 편집하는 동안 빈 화면.
+  - 실패하면(대화가 사라짐): `claude --version`, `echo $VISUAL`, CLI 화면 스크린샷 (Claude Code가 판별을 바꿨을 수 있다).
 - [ ] **E2 Codex 왕복** (필수): E1과 같은 절차와 기대 (임시 파일 이름은 다를 수 있다).
 - [ ] **E3 0이 아닌 종료 코드를 CLI가 어떻게 받는지** (권장, INT-3) (확인 필요)
   - 하기: `wrap.sh`의 마지막 줄을 `exit 1`로 바꾼 사본(`wrap1.sh`)과 `exit 2` 사본을 만들어 `VISUAL`로 쓴다. `Ctrl+G` → 고치고 `Ctrl+Enter`.
@@ -368,7 +373,8 @@ GNOME Wayland text-input에서는 reset 뒤 확정이 늦게(비동기로) 올 �
   - 하기: `ssh localhost`(openssh-server 필요, `VISUAL`이 셸 설정에 있는 계정) → `cd ~/lmp-check/gitcheck && git commit --allow-empty`.
     같은 SSH에서 `lmp --install --no-shell`, `echo hi | lmp; echo $?`.
   - 기대: git이 vi(또는 `LMP_FALLBACK_EDITOR`)로 열린다. 설치는 되고 center-new-windows 확인은 건너뛰었다고 한 줄 알린다.
-    파일 없는 `lmp`는 오류로 1.
+    파일 없는 `lmp`는 오류로 1. `echo $VISUAL`은 `…/.local/bin/lmp` (D50: 화면이 없으면 링크 이름을 쓰지 않음).
+    Claude Code가 있으면 같은 SSH에서 `claude` → `Ctrl+G`: vi가 화면을 차지하고 키·마우스가 정상, `:wq` 뒤 입력창에 글이 들어온다.
 
 ## 11. X11 (2순위)
 
@@ -416,6 +422,8 @@ L1~L3은 릴리스마다 하고, L4~L8은 첫 릴리스가 공개된 뒤에 한�
     `gh auth status`가 성공하는 상태에서.
   - 기대: 0.0.9 → 최신으로 바꾼다는 안내, 증명 확인 통과, `lmp --version`이 최신, `~/.local/share/lmp/lmp.prev`가 0.0.9, 0.
     떠 있던 창은 닫을 때까지 정상. 셸 설정·gsettings는 그대로. (이 방법은 코드로 본 절차다. 다음 정식 릴리스가 나오면 그것으로 한 번 더 한다.)
+    v0.1.1 이하에서 설치한 계정이면 `~/.local/bin/lmp-notepad` 링크가 생기고, `.bashrc`의 예전 VISUAL 줄은 그대로 둔 채
+    `lmp --install`을 다시 실행하라는 안내가 한 줄 나온다 (D50). 그 뒤 `lmp --install`에서 `y`하면 블록이 그 자리에서 바뀐다.
   - 실패하면: 출력 전체, `ls -l ~/.local/bin/lmp ~/.local/share/lmp/`.
 - [ ] **L6 `lmp update --rollback`** (필수, UPD-4)
   - 하기: L5 뒤 `lmp update --rollback` → `y` → `lmp --version` → 한 번 더 `--rollback`.
