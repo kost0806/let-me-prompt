@@ -388,22 +388,26 @@ Claude Code는 `VISUAL=~/lmp-check/wrap-notepad.sh claude`, Codex는 `VISUAL=~/l
 
 ## 12. 릴리스·업데이트 (릴리스 공개 뒤)
 
-GitHub Release가 공개돼 있어야 할 수 있다. 공개는 사람이 [Run workflow]를 눌러 확인한다 (D27·D48).
-릴리스는 Actions의 "릴리스 만들기" 워크플로로 만든다 (D48). 첫 릴리스 v0.1.0부터 `lmp update`가 들어 있다.
+GitHub Release가 공개돼 있어야 할 수 있다. 릴리스 라벨을 붙인 PR을 사람이 합치는 것이 공개 확인이다 (D27·D51).
+PR을 합치면 Actions의 "릴리스 만들기" 워크플로가 그 라벨대로 릴리스한다 (D48·D51). 첫 릴리스 v0.1.0부터 `lmp update`가 들어 있다.
 L1~L3은 릴리스마다 하고, L4~L8은 첫 릴리스가 공개된 뒤에 한다 (L5는 그 상태에서 0.0.9로 빌드해 확인).
 
-- [ ] **L1 "릴리스 만들기" 워크플로** (필수, D29·D35·D48) — 공개 직전
-  - 하기: 기본 브랜치의 CI가 성공한 것을 본 뒤 GitHub → Actions → **릴리스 만들기** → Run workflow → 기본 브랜치, `bump` 고르기
-    (첫 릴리스는 `minor` → `v0.1.0`), `draft`는 꺼 둔다. 처음에는 `dry_run`을 켜고 한 번 돌려 잡 요약의 계획(태그, 버전 커밋 여부)을 본다.
-    그다음 `dry_run`을 끄고 다시 → 이어서 뜨는 **Release** 실행(ref가 그 태그) 확인 → Releases 페이지를 본다.
-  - 기대: 릴리스 만들기가 태그(`v0.1.0`, 주석 태그)를 만들고(버전이 바뀌면 "릴리스 vX.Y.Z" 커밋도) Release를 태그 ref로 실행한다.
-    Release의 빌드·시험·publish 잡이 모두 성공하고, 릴리스가 공개(Latest)돼 있으며 본문이 `docs/releases/<태그>.md`,
-    `lmp-x86_64-linux`와 `lmp-x86_64-linux.sha256`, 출처 증명이 붙어 있다. `gh attestation verify lmp-x86_64-linux --repo kost0806/popup-editor
-    --cert-identity https://github.com/kost0806/popup-editor/.github/workflows/release.yml@refs/tags/<태그>`가 통과한다.
-    곧바로 한 번 더 돌리면 "릴리스할 것이 없습니다"로 멈춘다.
-  - 실패하면: 실패한 잡 로그 링크. Release만 실패했거나, 릴리스 만들기가 "태그는 push됐지만 release.yml을 실행하지 못했습니다"로 끝났으면
-    bump는 다시 돌리지 말고 Actions → Release → Run workflow → Use workflow from: 그 태그, draft 끔으로 돌린다 (DEV.md "릴리스").
-    Release의 "출처 증명을 lmp update와 똑같이 확인" 단계가 실패하면 그 로그(인증서 신원)를 보낸다.
+- [ ] **L1 PR을 합치면 자동 릴리스** (필수, D29·D35·D48·D51) — 라벨 방식의 첫 릴리스 때
+  - 하기: 기본 브랜치로 가는 PR 하나에 라벨을 붙이지 않은 채 본다 → `release:patch`를 붙인다 → `release:minor`도 붙인다 → 하나만 남긴다.
+    사용자에게 보일 변경이면 `docs/releases/next.md`가 PR에 있는지 본다. PR을 합친 뒤 Actions에서 그 커밋의 **CI** → **릴리스 만들기**
+    (plan·release 잡) → **Release**(ref가 새 태그) → **Pages**가 차례로 도는지 보고, Releases 페이지와 홍보 페이지를 본다.
+  - 기대: PR 체크 "릴리스 종류"가 라벨 없음·두 개일 때 실패, 하나일 때 성공. 릴리스 만들기 plan 잡 요약에 마지막 릴리스 뒤 합쳐진 PR과 자리가 있고,
+    release 잡이 "릴리스 vX.Y.Z" 커밋(Cargo.toml·Cargo.lock 버전 줄, `site/index.html`·`docs/REQUIREMENTS.md`의 최신 릴리스 표시,
+    `docs/releases/next.md` → `vX.Y.Z.md`)과 주석 태그를 만든다. Release의 빌드·시험·publish 잡이 모두 성공하고, 릴리스가 공개(Latest)돼 있으며
+    본문이 `docs/releases/<태그>.md`, `lmp-x86_64-linux`와 `lmp-x86_64-linux.sha256`, 출처 증명이 붙어 있다.
+    `gh attestation verify lmp-x86_64-linux --repo kost0806/popup-editor --cert-identity https://github.com/kost0806/popup-editor/.github/workflows/release.yml@refs/tags/<태그>`가 통과한다.
+    Pages 실행이 그 태그의 `site/`를 올려 홍보 페이지의 배지·바닥글·소스 설치 명령이 새 버전이다.
+    릴리스 커밋에는 CI가 돌지 않고, 릴리스 만들기를 수동(bump `auto`)으로 곧바로 한 번 더 돌리면 "릴리스할 것이 없습니다"로 멈춘다.
+  - 실패하면: 실패한 잡 로그 링크와 잡 요약. 라벨이 맞지 않는 PR 때문에 멈췄으면 그 PR에 라벨을 고친 뒤 Actions → 릴리스 만들기 → Run workflow
+    (기본 브랜치, bump `auto`). Release만 실패했거나 "태그는 push됐지만 release.yml을 실행하지 못했습니다"로 끝났으면 릴리스 만들기는 다시 돌리지 말고
+    Actions → Release → Run workflow → Use workflow from: 그 태그, draft 끔 (DEV.md "릴리스"). Pages가 실패했으면(github-pages 환경의 배포 규칙이
+    기본 브랜치를 막는 등) 그 로그를 보내고, Settings → Environments → github-pages에서 기본 브랜치를 허용한 뒤 Actions → Pages → Run workflow
+    (기본 브랜치, tag 그 태그). Release의 "출처 증명을 lmp update와 똑같이 확인" 단계가 실패하면 그 로그(인증서 신원)를 보낸다.
 - [ ] **L2 받은 파일 확인과 설치** (필수)
   - 하기: 빈 폴더에서 두 파일을 받아 README "미리 빌드한 실행 파일" 절차대로:
     `gh attestation verify lmp-x86_64-linux --repo kost0806/popup-editor`, `sha256sum -c lmp-x86_64-linux.sha256`,

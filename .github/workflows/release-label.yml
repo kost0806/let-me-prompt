@@ -1,0 +1,43 @@
+# PR의 릴리스 종류 (D51): 기본 브랜치로 가는 PR에는 release:major·release:minor·release:patch 라벨이 정확히 하나 있어야 한다.
+# PR을 합치면 "릴리스 만들기"(bump.yml)가 이 라벨대로 버전을 올려 릴리스한다 (라벨이 맞지 않으면 그때도 멈춘다).
+# 라벨 이름은 tools/release_version.py의 RELEASE_LABELS와 같아야 한다 (tests/release_version_test.py가 확인).
+# 이벤트의 라벨 이름만 본다: 저장소 코드를 받지도 실행하지도 않고, 토큰 권한도 없다.
+name: 릴리스 종류
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: release-label-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  label:
+    name: 릴리스 라벨 하나 (major·minor·patch)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 라벨 확인
+        env:
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          set -euo pipefail
+          found="$(jq -r '.[]' <<<"$LABELS" | grep -xE '^release:(major|minor|patch)$' || true)"
+          count="$(jq -r '.[]' <<<"$LABELS" | grep -cxE '^release:(major|minor|patch)$' || true)"
+          case "$count" in
+            1)
+              echo "릴리스 종류: $found (합치면 이 자리만큼 버전을 올려 릴리스합니다)"
+              echo "### 릴리스 종류: \`$found\`" >>"$GITHUB_STEP_SUMMARY"
+              ;;
+            0)
+              echo "::error::릴리스 종류 라벨이 없습니다. release:major·release:minor·release:patch 가운데 하나를 붙이세요 (합치면 그 자리만큼 버전을 올려 릴리스합니다)."
+              exit 1
+              ;;
+            *)
+              echo "::error::릴리스 종류 라벨이 여러 개입니다 (${found//$'\n'/, }). 하나만 남기세요."
+              exit 1
+              ;;
+          esac

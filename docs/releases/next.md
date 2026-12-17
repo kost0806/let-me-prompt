@@ -1,4 +1,4 @@
-Let Me Prompt(`lmp`) v0.1.2: Claude Code에서 편집하는 동안 대화 화면이 사라지던 문제를 고친 버전입니다.
+Let Me Prompt(`lmp`) {{tag}}: Claude Code에서 편집하는 동안 대화 화면이 사라지던 문제를 고친 버전입니다.
 
 v0.1.0·v0.1.1에서는 `lmp update`로 올린 뒤 **`lmp --install`을 한 번 더 실행**하세요 (셸 설정의 `VISUAL` 줄을 바꿉니다).
 
@@ -23,7 +23,7 @@ v0.1.0·v0.1.1에서는 `lmp update`로 올린 뒤 **`lmp --install`을 한 번 
 gh attestation verify lmp-x86_64-linux --repo kost0806/popup-editor
 chmod +x lmp-x86_64-linux && ./lmp-x86_64-linux --install
 ```
-소스 설치: `cargo install --git https://github.com/kost0806/popup-editor --tag v0.1.2 --locked && lmp --install`
+소스 설치: `cargo install --git https://github.com/kost0806/popup-editor --tag {{tag}} --locked && lmp --install`
 
 요구 사항: x86_64 리눅스, 시스템 GTK 4.14 이상, glibc 2.34 이상. `lmp update`에는 `curl` 또는 `wget`이 필요합니다.
 
@@ -35,7 +35,7 @@ chmod +x lmp-x86_64-linux && ./lmp-x86_64-linux --install
 
 ---
 
-Let Me Prompt (`lmp`) v0.1.2 keeps the Claude Code conversation on screen while you edit. Upgrade with `lmp update`, then run `lmp --install` once more to update the `VISUAL` line in your shell config.
+Let Me Prompt (`lmp`) {{tag}} keeps the Claude Code conversation on screen while you edit. Upgrade with `lmp update`, then run `lmp --install` once more to update the `VISUAL` line in your shell config.
 
 - Claude Code decides from the editor's file name whether it is a GUI editor; `lmp` looked like a terminal editor, so Claude Code cleared its screen until the window closed. `lmp --install` now creates `~/.local/bin/lmp-notepad` (a link to `lmp`) and the shell line points `VISUAL` at it when a display is available, so the conversation stays visible with "Save and close the editor to continue…". Without a display (SSH) `VISUAL` stays `lmp`, so the fallback editor still gets the terminal. Codex and git behave as before.
 - `lmp update` creates the link and tells you to rerun `lmp --install` if your shell config has the old line; `lmp --install` replaces the old line in place and leaves hand-edited blocks alone.

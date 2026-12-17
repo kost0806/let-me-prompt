@@ -1,29 +1,43 @@
-# 릴리스 만들기 (D48): Actions에서 [Run workflow] → bump(major·minor·patch)를 고르면
-# 버전 커밋("릴리스 vX.Y.Z") → 주석 태그 vX.Y.Z → 한 번에 push → release.yml을 그 태그 ref로 실행시킨다.
-# 사람이 [Run workflow]를 누르는 것이 외부 공개 확인이다 (D27). draft를 켜면 릴리스를 초안으로 둔다.
+# 릴리스 만들기 (D48·D51).
+# 자동: 기본 브랜치에 push된 커밋(PR 합치기)의 CI가 성공하면 돈다 (workflow_run). 마지막 vX.Y.Z 태그 뒤로 기본 브랜치에
+#   합쳐진 PR들의 릴리스 라벨(release:major·release:minor·release:patch, PR마다 정확히 하나) 가운데 가장 큰 자리만큼 올린다.
+#   라벨을 붙인 PR을 사람이 합치는 것이 외부 공개 확인이다 (D27·D51). 라벨이 없거나 여러 개인 PR이 있으면 멈춘다.
+#   PR 없이 push한 커밋만 있으면 릴리스하지 않는다.
+# 수동: Actions → 릴리스 만들기 → Run workflow (기본 브랜치). bump=auto는 자동과 같은 계산, patch·minor·major는 그 값.
+#   draft(초안으로 두기)·dry_run(계산과 확인만)은 수동에서만.
+# 그다음은 같다: 버전 커밋("릴리스 vX.Y.Z": Cargo.toml·Cargo.lock 버전 줄, 홍보 페이지·요구사항 머리말의 최신 릴리스 표시,
+#   docs/releases/next.md → vX.Y.Z.md) → 주석 태그 vX.Y.Z → 한 번에 push → release.yml을 그 태그 ref로 실행.
 #
 # 새 버전 = 정확히 vX.Y.Z 모양인 태그 가운데 가장 높은 것(숫자로 비교, 없으면 0.0.0)을 bump만큼 올린 값.
 # 새 태그가 이미 있거나, Cargo.toml 버전보다 낮거나, 실행한 커밋의 CI가 성공이 아니거나,
-# 실행한 커밋이 이미 릴리스 커밋(또는 이미 vX.Y.Z 태그가 붙은 커밋)이면 멈춘다. 계산은 tools/release_version.py.
+# 실행한 커밋이 이미 릴리스 커밋(또는 이미 vX.Y.Z 태그가 붙은 커밋)이면 멈춘다 (자동이면 알리고 건너뜀). 계산은 tools/release_version.py.
+# 합친 뒤 CI가 끝나기 전에 또 합치면 앞 커밋은 건너뛰고(브랜치 끝이 아님), 뒤 커밋이 두 PR을 함께 릴리스한다.
 #
 # 보안 (D35):
 # - 기본 브랜치에서 실행할 때만. cargo 빌드·빌드 스크립트·의존성 코드는 돌리지 않는다
-#   (기본 브랜치의 tools/release_version.py만, 표준 라이브러리만 씀).
+#   (기본 브랜치의 tools/release_version.py만, 표준 라이브러리만 씀). PR 제목·라벨은 데이터로만 쓴다.
+# - workflow_run은 기본 브랜치의 이 파일로 돈다. 기본 브랜치에 push된 커밋의 CI만 받는다 (PR의 CI, 포크의 같은 이름 브랜치는 빼기).
 # - checkout은 토큰을 남기지 않는다. 토큰(GH_TOKEN)은 gh·git push를 쓰는 단계의 env에만 둔다
-#   (tools/release_version.py를 돌리는 단계에는 없음). git에는 push 단계에서만 환경 변수 설정(GIT_CONFIG_*)으로 넘긴다.
+#   (tools/release_version.py는 env -u GH_TOKEN 또는 토큰 없는 단계에서). git에는 환경 변수 설정(GIT_CONFIG_*)으로 넘긴다.
+# - 계획 잡(plan)은 읽기 권한만. 쓰기 권한(contents·actions)은 릴리스 잡에만.
 # - 태그를 GITHUB_TOKEN으로 push하면 다른 워크플로가 깨지 않으므로 release.yml은 workflow_dispatch로 직접 부른다.
 #   --ref를 태그로 줘야 출처 증명 신원이 release.yml@refs/tags/vX.Y.Z가 된다 (lmp update가 확인, D44 ①).
+#   같은 까닭으로 릴리스 커밋에는 CI가 돌지 않아 이 워크플로가 다시 깨지 않는다.
 # - 액션은 커밋 SHA로 고정한다 (옆 주석이 태그).
 name: 릴리스 만들기
 
 on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]   # 기본 브랜치 (잡 조건에서 이름을 다시 확인)
   workflow_dispatch:
     inputs:
       bump:
-        description: "올릴 자리 (major·minor·patch)"
+        description: "올릴 자리 (auto: 마지막 릴리스 뒤에 합쳐진 PR들의 라벨로)"
         type: choice
-        options: [patch, minor, major]
-        default: patch
+        options: [auto, patch, minor, major]
+        default: auto
         required: true
       draft:
         description: "릴리스를 초안으로 두기 (공개는 GitHub에서 직접)"
@@ -37,24 +51,36 @@ on:
 # 기본은 아무 권한도 없음. 잡에 필요한 것만 준다.
 permissions: {}
 
-# 두 번 겹쳐 돌지 않게 (취소하지 않고 기다림).
+# 두 번 겹쳐 돌지 않게 (취소하지 않고 기다림. 기다리는 실행이 또 생기면 GitHub이 앞의 대기를 취소하는데,
+# 뒤 실행이 마지막 릴리스 뒤의 PR을 모두 보므로 빠지는 PR은 없다).
 concurrency:
   group: bump-release
   cancel-in-progress: false
 
 jobs:
-  bump:
-    name: 버전·태그·릴리스 실행
+  plan:
+    name: 릴리스할지·올릴 자리 정하기
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.head_branch == github.event.repository.default_branch)
     runs-on: ubuntu-24.04
     permissions:
-      contents: write   # 버전 커밋과 태그 push
-      actions: write    # release.yml 실행, CI 실행 결과 읽기
+      contents: read        # checkout, 태그, 브랜치 끝
+      actions: read         # CI 실행 결과
+      pull-requests: read   # 커밋에 연결된 PR과 라벨
+    outputs:
+      sha: ${{ steps.decide.outputs.sha }}
+      bump: ${{ steps.decide.outputs.bump }}
     env:
       GH_REPO: ${{ github.repository }}
-      BUMP: ${{ inputs.bump }}
-      DRAFT: ${{ inputs.draft }}
-      DRY_RUN: ${{ inputs.dry_run }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      AUTO: ${{ github.event_name == 'workflow_run' }}
+      # 자동: CI가 돈 커밋. 수동: 실행할 때의 기본 브랜치 끝.
+      SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+      BUMP_INPUT: ${{ inputs.bump || 'auto' }}
     steps:
       - name: 기본 브랜치에서 실행했는지
         run: |
@@ -65,48 +91,163 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ env.SHA }}
           fetch-depth: 0       # 모든 커밋과 태그
           fetch-tags: true
           persist-credentials: false
 
-      - name: 이미 릴리스한 커밋인지
+      - name: 새로 릴리스할 것이 있는지
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # 자동이면 알리고 건너뛰고(잡은 성공), 수동이면 오류로 멈춘다.
+          stop() {
+            if [ "$AUTO" = true ]; then
+              echo "::notice::$1"
+              echo "go=false" >>"$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::$1"
+            exit 1
+          }
+          tip="$(gh api "repos/$GH_REPO/git/ref/heads/$DEFAULT_BRANCH" --jq .object.sha)"
+          if [ "$tip" != "$SHA" ]; then
+            stop "커밋 ${SHA:0:7} 뒤로 $DEFAULT_BRANCH에 새 커밋 ${tip:0:7}이 있습니다. 새 커밋의 CI가 성공하면 그 실행이 함께 릴리스합니다 (수동이면 다시 실행)."
+          fi
           subject="$(git log -1 --format=%s HEAD)"
           email="$(git log -1 --format=%ae HEAD)"
           if python3 -I tools/release_version.py is-release-commit --subject "$subject" --author-email "$email"; then
-            echo "::error::실행한 커밋 ${GITHUB_SHA:0:7}(\"$subject\")은 이 워크플로가 만든 릴리스 커밋입니다. 그 뒤로 새 커밋이 없어 릴리스할 것이 없습니다."
-            exit 1
+            stop "실행한 커밋 ${SHA:0:7}(\"$subject\")은 이 워크플로가 만든 릴리스 커밋입니다. 그 뒤로 새 커밋이 없어 릴리스할 것이 없습니다."
           fi
           tagged="$(git tag --points-at HEAD | grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' || true)"
           if [ -n "$tagged" ]; then
-            echo "::error::실행한 커밋 ${GITHUB_SHA:0:7}에 이미 릴리스 태그(${tagged//$'\n'/ })가 있습니다. 새 커밋이 없어 릴리스할 것이 없습니다."
-            exit 1
+            stop "실행한 커밋 ${SHA:0:7}에 이미 릴리스 태그(${tagged//$'\n'/ })가 있습니다. 새 커밋이 없어 릴리스할 것이 없습니다."
           fi
+          echo "go=true" >>"$GITHUB_OUTPUT"
 
       - name: 이 커밋의 CI가 성공했는지
+        if: ${{ steps.gate.outputs.go == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # push 이벤트로 돈 CI 실행 가운데 가장 최근 것 (재실행하면 같은 실행의 결과가 바뀐다).
-          run="$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=$GITHUB_REF_NAME&event=push&per_page=20" \
+          run="$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$SHA&branch=$DEFAULT_BRANCH&event=push&per_page=20" \
             --jq '.workflow_runs | sort_by(.created_at) | last | if . == null then "" else "\(.status) \(.conclusion // "-") \(.html_url)" end')"
           if [ -z "$run" ]; then
-            echo "::error::커밋 ${GITHUB_SHA:0:7}의 CI 실행(push)이 없습니다. CI가 끝나 성공한 뒤 다시 실행하세요."
+            echo "::error::커밋 ${SHA:0:7}의 CI 실행(push)이 없습니다. CI가 끝나 성공한 뒤 다시 실행하세요."
             exit 1
           fi
           read -r status conclusion url <<<"$run"
           echo "CI: $status $conclusion $url"
           if [ "$status" != completed ]; then
-            echo "::error::커밋 ${GITHUB_SHA:0:7}의 CI가 아직 실행 중입니다($status). 끝나 성공한 뒤 다시 실행하세요: $url"
+            echo "::error::커밋 ${SHA:0:7}의 CI가 아직 실행 중입니다($status). 끝나 성공한 뒤 다시 실행하세요: $url"
             exit 1
           fi
           if [ "$conclusion" != success ]; then
-            echo "::error::커밋 ${GITHUB_SHA:0:7}의 CI가 성공하지 않았습니다($conclusion): $url"
+            echo "::error::커밋 ${SHA:0:7}의 CI가 성공하지 않았습니다($conclusion): $url"
             exit 1
           fi
+
+      - name: 올릴 자리 정하기
+        id: decide
+        if: ${{ steps.gate.outputs.go == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "sha=$SHA" >>"$GITHUB_OUTPUT"
+          if [ "$BUMP_INPUT" != auto ]; then
+            echo "수동으로 고른 자리: $BUMP_INPUT (PR 라벨은 보지 않음)"
+            echo "bump=$BUMP_INPUT" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # 마지막 릴리스 태그 뒤 기본 브랜치의 커밋 (첫 부모만: 합치기 커밋·squash 커밋·rebase한 커밋).
+          # 정규식은 tools/release_version.py의 TAG_RE와 같아야 한다 (tests/release_version_test.py가 확인).
+          prev="$(git tag -l | grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' | sort -V | tail -n1 || true)"
+          if [ -n "$prev" ]; then
+            git rev-list --first-parent "$prev..$SHA" >"$RUNNER_TEMP/commits"
+          else
+            git rev-list --first-parent "$SHA" >"$RUNNER_TEMP/commits"
+          fi
+          n="$(wc -l <"$RUNNER_TEMP/commits")"
+          echo "마지막 릴리스 태그 ${prev:-없음} 뒤 $DEFAULT_BRANCH의 커밋 ${n}개"
+          if [ "$n" -gt 300 ]; then
+            echo "::error::마지막 릴리스 뒤 커밋이 ${n}개라 PR을 하나씩 찾지 않습니다. 수동 실행에서 bump를 직접 고르세요."
+            exit 1
+          fi
+          # 커밋마다 그 커밋을 들여온 PR (GitHub "커밋에 연결된 PR"). 합쳐졌는지·어느 브랜치인지는 스크립트가 거른다.
+          : >"$RUNNER_TEMP/prs.json"
+          while read -r c; do
+            gh api "repos/$GH_REPO/commits/$c/pulls" \
+              --jq '[.[] | {number, title, url: .html_url, merged_at, base: .base.ref, labels: [.labels[].name]}]' >>"$RUNNER_TEMP/prs.json"
+          done <"$RUNNER_TEMP/commits"
+          # 스크립트에는 토큰을 넘기지 않는다.
+          bump="$(env -u GH_TOKEN python3 -I tools/release_version.py bump-from-prs --prs-file "$RUNNER_TEMP/prs.json" \
+            --base "$DEFAULT_BRANCH" --summary-out "$RUNNER_TEMP/prs.md")" || {
+            cat "$RUNNER_TEMP/prs.md" 2>/dev/null || true
+            echo "::error::올릴 자리를 정하지 못했습니다 (위 문구 참고)."
+            exit 1
+          }
+          cat "$RUNNER_TEMP/prs.md"
+          if [ "$bump" = none ]; then
+            msg="마지막 릴리스 ${prev:-없음} 뒤로 $DEFAULT_BRANCH에 합쳐진 PR이 없어 릴리스하지 않습니다 (PR 없이 push한 커밋뿐). 릴리스하려면 수동 실행에서 bump를 고르세요."
+            if [ "$AUTO" = true ]; then echo "::notice::$msg"; exit 0; fi
+            echo "::error::$msg"
+            exit 1
+          fi
+          echo "합쳐진 PR들의 가장 큰 자리: $bump"
+          echo "bump=$bump" >>"$GITHUB_OUTPUT"
+
+      - name: 요약
+        if: ${{ always() }}
+        env:
+          GO: ${{ steps.gate.outputs.go }}
+          BUMP: ${{ steps.decide.outputs.bump }}
+          CI_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          {
+            echo "## 릴리스 계획"
+            if [ "$AUTO" = true ]; then echo "- 실행: 자동 (CI 성공: $CI_URL)"; else echo "- 실행: 수동 (bump: \`$BUMP_INPUT\`)"; fi
+            echo "- 커밋: \`${SHA:0:7}\` ($DEFAULT_BRANCH)"
+            if [ -s "$RUNNER_TEMP/prs.md" ]; then
+              echo "- 마지막 릴리스 뒤 합쳐진 PR:"
+              sed 's/^/  /' "$RUNNER_TEMP/prs.md"
+            fi
+            if [ -n "$BUMP" ]; then
+              echo "- 올릴 자리: **$BUMP** (다음 잡: 버전 계산·커밋·태그·Release 실행)"
+            elif [ "$GO" = false ]; then
+              echo "- 릴리스하지 않음 (잡 로그의 알림 참고)"
+            else
+              echo "- 릴리스하지 않음 (실패했거나 합쳐진 PR 없음: 잡 로그 참고)"
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: 버전·태그·릴리스 실행
+    needs: plan
+    if: ${{ needs.plan.outputs.bump != '' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # 버전 커밋과 태그 push
+      actions: write    # release.yml 실행
+    env:
+      GH_REPO: ${{ github.repository }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      SHA: ${{ needs.plan.outputs.sha }}
+      BUMP: ${{ needs.plan.outputs.bump }}
+      # 자동 실행에는 입력이 없다: 초안 아님, dry_run 아님.
+      DRAFT: ${{ inputs.draft == true }}
+      DRY_RUN: ${{ inputs.dry_run == true }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SHA }}
+          fetch-depth: 0       # 모든 커밋과 태그
+          fetch-tags: true
+          persist-credentials: false
 
       - name: 새 버전 계산
         id: version
@@ -146,7 +287,7 @@ jobs:
             echo "prev=${prev:-없음}"
           } >>"$GITHUB_OUTPUT"
 
-      - name: Cargo.toml·Cargo.lock 버전 바꾸고 커밋·태그 (로컬)
+      - name: 버전 줄·최신 릴리스 표시·릴리스 노트 바꾸고 커밋·태그 (로컬)
         id: commit
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -155,27 +296,55 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          result="$(python3 -I tools/release_version.py set "$VERSION" --cargo-toml Cargo.toml --cargo-lock Cargo.lock)"
-          git diff
+          # 두 명령 모두 바꾼 파일에서 버전 줄·표시 말고는 바뀌지 않았는지 스스로 확인한다.
+          result="$(python3 -I tools/release_version.py set "$VERSION" --cargo-toml Cargo.toml --cargo-lock Cargo.lock)" || {
+            echo "::error::Cargo.toml·Cargo.lock 버전을 바꾸지 못했습니다 (위 문구 참고)."
+            exit 1
+          }
           case "$result" in changed|unchanged) ;; *) echo "::error::release_version.py set의 출력이 뜻밖입니다: $result"; exit 1 ;; esac
-          if [ "$result" = changed ]; then
-            # 두 파일의 버전 줄만 바뀌었어야 한다.
-            git diff --numstat
-            if [ "$(git diff --name-only | sort | tr '\n' ' ')" != "Cargo.lock Cargo.toml " ]; then
-              echo "::error::Cargo.toml·Cargo.lock 말고 다른 파일이 바뀌었습니다."
-              exit 1
-            fi
-            git add Cargo.toml Cargo.lock
-            git commit -m "릴리스 $TAG"
-            echo "commit=made" >>"$GITHUB_OUTPUT"
-          else
-            if ! git diff --quiet; then
-              echo "::error::버전을 바꾸지 않았다는데 작업 트리가 바뀌었습니다."
-              exit 1
-            fi
-            echo "Cargo.toml·Cargo.lock이 이미 $VERSION 이라 버전 커밋은 만들지 않습니다."
-            echo "commit=skipped" >>"$GITHUB_OUTPUT"
+          marks="$(python3 -I tools/release_version.py mark-latest "$TAG" --site site/index.html --requirements docs/REQUIREMENTS.md)" || {
+            echo "::error::최신 릴리스 표시를 바꾸지 못했습니다 (위 문구 참고)."
+            exit 1
+          }
+          case "$marks" in changed|unchanged) ;; *) echo "::error::release_version.py mark-latest의 출력이 뜻밖입니다: $marks"; exit 1 ;; esac
+          # 릴리스 노트: PR들이 쓴 docs/releases/next.md를 이 버전 이름으로 ({{tag}}는 태그로 채움.
+          # release.yml은 docs/releases/<태그>.md를 읽는다). 둘 다 있으면 멈춘다.
+          notes="$(python3 -I tools/release_version.py release-notes "$TAG" --dir docs/releases)" || {
+            echo "::error::릴리스 노트를 옮기지 못했습니다 (위 문구 참고)."
+            exit 1
+          }
+          case "$notes" in
+            renamed) git add -A -- docs/releases/next.md "docs/releases/$TAG.md" ;;
+            existing|none) ;;
+            *) echo "::error::release_version.py release-notes의 출력이 뜻밖입니다: $notes"; exit 1 ;;
+          esac
+          git add Cargo.toml Cargo.lock site/index.html docs/REQUIREMENTS.md
+          git diff --cached --stat
+          git diff --cached
+          # 바뀐 파일은 이것들뿐이어야 한다.
+          if ! git diff --quiet || [ -n "$(git ls-files --others --exclude-standard)" ]; then
+            git status --short
+            echo "::error::릴리스 커밋에 넣지 않은 변경이 작업 트리에 있습니다."
+            exit 1
           fi
+          allowed=" Cargo.lock Cargo.toml docs/REQUIREMENTS.md docs/releases/next.md docs/releases/$TAG.md site/index.html "
+          while read -r f; do
+            case "$allowed" in
+              *" $f "*) ;;
+              *) echo "::error::릴리스 커밋이 바꾸지 않아야 할 파일이 바뀌었습니다: $f"; exit 1 ;;
+            esac
+          done < <(git diff --cached --name-only --no-renames)
+          if git diff --cached --quiet; then
+            echo "바꿀 것이 없어(이미 $VERSION) 버전 커밋은 만들지 않습니다. 태그는 실행한 커밋에."
+            commit=skipped
+          else
+            git commit -m "릴리스 $TAG"
+            commit=made
+          fi
+          {
+            echo "commit=$commit"
+            echo "notes=$notes"
+          } >>"$GITHUB_OUTPUT"
           git tag -a "$TAG" -m "Let Me Prompt $TAG"
           git show --no-patch --format='%H %s' "$TAG"
 
@@ -192,10 +361,10 @@ jobs:
           export GIT_CONFIG_COUNT=1
           export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
           export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
-          # --atomic: 둘 다 되거나 둘 다 안 된다. 브랜치는 실행한 커밋($GITHUB_SHA)에 그대로 있을 때만 옮긴다
-          # (그 사이 누가 push했으면 브랜치도 태그도 만들지 않고 실패).
-          args=(--atomic --force-with-lease="refs/heads/$GITHUB_REF_NAME:$GITHUB_SHA" origin
-                "HEAD:refs/heads/$GITHUB_REF_NAME" "refs/tags/$TAG:refs/tags/$TAG")
+          # --atomic: 둘 다 되거나 둘 다 안 된다. 브랜치는 실행한 커밋($SHA)에 그대로 있을 때만 옮긴다
+          # (그 사이 누가 push했으면 브랜치도 태그도 만들지 않고 실패. 자동이면 새 커밋의 CI 뒤 실행이 함께 릴리스한다).
+          args=(--atomic --force-with-lease="refs/heads/$DEFAULT_BRANCH:$SHA" origin
+                "HEAD:refs/heads/$DEFAULT_BRANCH" "refs/tags/$TAG:refs/tags/$TAG")
           if [ "$DRY_RUN" = true ]; then
             git push --dry-run "${args[@]}"
             echo "dry_run: push하지 않음"
@@ -205,7 +374,7 @@ jobs:
 
       - name: release.yml을 태그 ref로 실행
         id: dispatch
-        if: ${{ !inputs.dry_run }}
+        if: ${{ env.DRY_RUN != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
@@ -219,7 +388,7 @@ jobs:
             fi
             echo "실행 요청 실패 (다시 시도)"
           done
-          echo "::error::태그 $TAG 는 push됐지만 release.yml을 실행하지 못했습니다. bump를 다시 돌리지 말고 직접 실행하세요: Actions → Release → Run workflow → Use workflow from: 태그 $TAG, draft $( [ "$DRAFT" = true ] && echo 켬 || echo 끔 ) → Run workflow."
+          echo "::error::태그 $TAG 는 push됐지만 release.yml을 실행하지 못했습니다. 릴리스 만들기를 다시 돌리지 말고 직접 실행하세요: Actions → Release → Run workflow → Use workflow from: 태그 $TAG, draft $( [ "$DRAFT" = true ] && echo 켬 || echo 끔 ) → Run workflow."
           exit 1
 
       - name: 요약
@@ -228,6 +397,7 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
           PREV: ${{ steps.version.outputs.prev }}
           COMMIT: ${{ steps.commit.outputs.commit }}
+          NOTES: ${{ steps.commit.outputs.notes }}
           PUSH: ${{ steps.push.outcome }}
           DISPATCH: ${{ steps.dispatch.outcome }}
           SERVER: ${{ github.server_url }}
@@ -240,19 +410,24 @@ jobs:
             elif [ "$PUSH" = success ]; then
               echo "## 릴리스 $TAG: 태그는 push됐지만 Release 실행 요청 실패"
               echo
-              echo "**Actions → Release → Run workflow → Use workflow from: 태그 \`$TAG\`** 로 직접 실행하세요 (bump는 다시 돌리지 않음)."
+              echo "**Actions → Release → Run workflow → Use workflow from: 태그 \`$TAG\`** 로 직접 실행하세요 (릴리스 만들기는 다시 돌리지 않음)."
             else
               echo "## 릴리스 $TAG: 실패 (push 단계: ${PUSH:-skipped}). 원격에는 아무것도 쓰지 않았습니다"
             fi
             echo
             echo "- 이전 태그: $PREV, bump: \`$BUMP\` → **$TAG**"
-            echo "- 실행한 커밋: \`${GITHUB_SHA:0:7}\` ($GITHUB_REF_NAME)"
+            echo "- 실행한 커밋: \`${SHA:0:7}\` ($DEFAULT_BRANCH)"
             case "$COMMIT" in
-              made) echo "- 버전 커밋: \`$(git rev-parse --short HEAD)\` 릴리스 $TAG (Cargo.toml·Cargo.lock 버전 줄)" ;;
-              skipped) echo "- 버전 커밋: 없음 (Cargo.toml이 이미 그 버전, 태그는 실행한 커밋에)" ;;
+              made) echo "- 버전 커밋: \`$(git rev-parse --short HEAD)\` 릴리스 $TAG (Cargo.toml·Cargo.lock 버전 줄, 최신 릴리스 표시)" ;;
+              skipped) echo "- 버전 커밋: 없음 (이미 그 버전, 태그는 실행한 커밋에)" ;;
+            esac
+            case "$NOTES" in
+              renamed) echo "- 릴리스 노트: docs/releases/next.md → docs/releases/$TAG.md" ;;
+              existing) echo "- 릴리스 노트: docs/releases/$TAG.md (이미 있음)" ;;
+              none) echo "- 릴리스 노트: 파일 없음 → GitHub 자동 노트" ;;
             esac
             echo "- 단계 결과: push \`${PUSH:-skipped}\`, Release 실행 \`${DISPATCH:-skipped}\`"
-            if [ "$DRAFT" = true ]; then echo "- 릴리스: 초안으로 둠 (공개는 GitHub에서 직접)"; else echo "- 릴리스: Release의 빌드·시험·확인이 모두 성공하면 공개 (Release 실행 결과를 볼 것)"; fi
+            if [ "$DRAFT" = true ]; then echo "- 릴리스: 초안으로 둠 (공개는 GitHub에서 직접)"; else echo "- 릴리스: Release의 빌드·시험·확인이 모두 성공하면 공개하고 홍보 페이지를 배포 (Release 실행 결과를 볼 것)"; fi
             echo "- 릴리스 빌드 실행: $SERVER/$GH_REPO/actions/workflows/release.yml"
             echo "- 릴리스: $SERVER/$GH_REPO/releases/tag/$TAG"
           } >>"$GITHUB_STEP_SUMMARY"
