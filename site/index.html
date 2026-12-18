@@ -7,9 +7,9 @@
 <meta name="referrer" content="no-referrer">
 <title data-ko="Let Me Prompt (lmp) · 터미널 에이전트를 위한 팝업 마크다운 에디터" data-en="Let Me Prompt (lmp) · A pop-up Markdown editor for terminal agents">Let Me Prompt (lmp) · 터미널 에이전트를 위한 팝업 마크다운 에디터</title>
 <meta name="description" data-i18n="content"
-  data-ko-content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 GTK4 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 넣기, 한글 입력, 프롬프트 기록. 리눅스 전용."
-  data-en-content="A lightweight GTK4 Markdown editor that pops up when you press Ctrl+G in Claude Code or Codex CLI. Live preview, syntax highlighting, file insert, Korean input, prompt history. Linux only."
-  content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 GTK4 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 넣기, 한글 입력, 프롬프트 기록. 리눅스 전용.">
+  data-ko-content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 GTK4 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 넣기, 찾기·바꾸기, 한글 입력, 프롬프트 기록. 리눅스 전용."
+  data-en-content="A lightweight GTK4 Markdown editor that pops up when you press Ctrl+G in Claude Code or Codex CLI. Live preview, syntax highlighting, file insert, find and replace, Korean input, prompt history. Linux only."
+  content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 GTK4 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 넣기, 찾기·바꾸기, 한글 입력, 프롬프트 기록. 리눅스 전용.">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1e1e22" media="(prefers-color-scheme: dark)">
@@ -19,7 +19,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Let Me Prompt">
 <meta property="og:title" content="Let Me Prompt (lmp)">
-<meta property="og:description" content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 넣기, 한글 입력, 프롬프트 기록. 리눅스 전용.">
+<meta property="og:description" content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 넣기, 찾기·바꾸기, 한글 입력, 프롬프트 기록. 리눅스 전용.">
 <meta property="og:url" content="https://kost0806.github.io/let-me-prompt/">
 <meta property="og:image" content="https://kost0806.github.io/let-me-prompt/img/og.png">
 <meta property="og:image:width" content="1200">
@@ -319,6 +319,34 @@
 
     <div class="feature flip">
       <div>
+        <h3><span class="ko">찾기·바꾸기 <kbd>Ctrl+F</kbd> <kbd>Ctrl+H</kbd></span><span class="en">Find and replace <kbd>Ctrl+F</kbd> <kbd>Ctrl+H</kbd></span></h3>
+        <p><span class="ko">긴 프롬프트에서 고칠 낱말을 눈으로 찾을 필요가 없습니다. 편집 영역 오른쪽 위에 상자가 뜨고, 글을 밀어 내지 않은 채 결과를 칠해 보여 줍니다. 렌더링된 모양이 아니라 파일에 저장되는 마크다운 원문에서 찾으므로 바꾼 결과가 그대로 저장됩니다.</span>
+          <span class="en">No more scanning a long prompt for the word you want to change. A box opens at the top right of the editor and highlights every match without pushing the text around. It searches the Markdown source that is saved to the file, not the rendered text, so what you replace is exactly what gets saved.</span></p>
+        <ul>
+          <li><span class="ko">굵은 글, 목록, 격자로 보이는 표 칸 안의 결과도 노란 배경으로. 지금 결과는 선택 상태로 보이고 상자에 가리면 아래로 내려 줌</span><span class="en">Matches in bold text, lists and table grids all get a yellow background; the current one is selected and moved out from under the box</span></li>
+          <li><span class="ko"><kbd>Enter</kbd> 다음 · <kbd>Shift+Enter</kbd> 이전, 기본은 대소문자 무시(<code>Aa</code>로 가림), 한 줄을 선택한 채 열면 그 글로 찾기</span><span class="en"><kbd>Enter</kbd> next, <kbd>Shift+Enter</kbd> previous; case-insensitive by default (<code>Aa</code> to match case); open it with a one-line selection to search for that text</span></li>
+          <li><span class="ko"><kbd>Tab</kbd>으로 바꿀 글 칸, <kbd>Enter</kbd>는 바꾸고 다음. [모두 바꾸기]는 <kbd>Ctrl+Z</kbd> 한 번에 되돌림</span><span class="en"><kbd>Tab</kbd> to the replacement field, where <kbd>Enter</kbd> replaces and moves on; one <kbd>Ctrl+Z</kbd> undoes [Replace all]</span></li>
+          <li><span class="ko">한글을 조합하는 중의 <kbd>Enter</kbd>는 확정만, <kbd>Esc</kbd>로는 닫히지 않음 (같은 단축키를 한 번 더)</span><span class="en">While composing Hangul, <kbd>Enter</kbd> only commits the syllable; <kbd>Esc</kbd> never closes it (press the shortcut again)</span></li>
+        </ul>
+      </div>
+      <figure class="shot">
+        <div class="stage">
+          <div class="window">
+            <img class="for-light" src="img/find-light.webp" srcset="img/find-light.webp 1x, img/find-light@2x.webp 2x" width="630" height="510" loading="lazy" decoding="async"
+              data-i18n="alt" data-ko-alt="밝은 테마의 lmp 창. 오른쪽 위 찾기·바꾸기 상자에 찾을 글 만료, 바꿀 글 기한, 결과 1/4가 보인다. 굵은 글, 문장, 목록, 표 칸 안의 만료가 노란 배경으로 칠해져 있고 첫 결과는 선택 상태다"
+              data-en-alt="lmp in the light theme: the find and replace box at the top right shows the search 만료, the replacement 기한 and 1/4 matches. Matches in bold text, a sentence, a list item and a table cell have a yellow background; the first one is selected"
+              alt="밝은 테마의 lmp 창. 오른쪽 위 찾기·바꾸기 상자에 찾을 글 만료, 바꿀 글 기한, 결과 1/4가 보인다. 굵은 글, 문장, 목록, 표 칸 안의 만료가 노란 배경으로 칠해져 있고 첫 결과는 선택 상태다">
+            <img class="for-dark" src="img/find-dark.webp" srcset="img/find-dark.webp 1x, img/find-dark@2x.webp 2x" width="630" height="510" loading="lazy" decoding="async"
+              data-i18n="alt" data-ko-alt="어두운 테마의 lmp 창. 찾기·바꾸기 상자와, 문장·목록·표 칸 안에 칠해진 찾은 결과"
+              data-en-alt="lmp in the dark theme: the find and replace box and highlighted matches in a sentence, a list item and a table cell"
+              alt="어두운 테마의 lmp 창. 찾기·바꾸기 상자와, 문장·목록·표 칸 안에 칠해진 찾은 결과">
+          </div>
+        </div>
+      </figure>
+    </div>
+
+    <div class="feature">
+      <div>
         <h3><span class="ko"><code>lmp update</code>로 최신 버전 유지</span><span class="en">Stay current with <code>lmp update</code></span></h3>
         <p><span class="ko">설치한 방식(미리 빌드한 실행 파일 또는 cargo)에 맞춰 새 버전을 받아 바꿉니다. 이미 떠 있는 창은 닫을 때까지 이전 버전으로 그대로 동작합니다.</span>
           <span class="en">It fetches the new version the same way you installed it (prebuilt binary or cargo) and swaps it in. Windows that are already open keep running the old version until they close.</span></p>
@@ -408,6 +436,7 @@
           <tr><td><kbd>Esc</kbd></td><td><span class="ko">아무 동작 없음</span><span class="en">Nothing</span></td></tr>
           <tr><td><kbd>Ctrl+R</kbd></td><td><span class="ko">기록 열기·닫기: 예전에 쓴 프롬프트를 검색해 다시 넣기</span><span class="en">Open/close history: search past prompts and insert them again</span></td></tr>
           <tr><td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>Enter</kbd></td><td><span class="ko">기록 패널에서 고르기·커서 위치에 넣기</span><span class="en">Pick an entry in the history panel / insert it at the cursor</span></td></tr>
+          <tr><td><kbd>Ctrl+F</kbd> <kbd>Ctrl+H</kbd></td><td><span class="ko">찾기·찾아 바꾸기: 마크다운 원문에서 찾고, <kbd>Enter</kbd> 다음 · <kbd>Shift+Enter</kbd> 이전, [모두 바꾸기]는 <kbd>Ctrl+Z</kbd> 한 번에 되돌림</span><span class="en">Find / find and replace in the markdown source; <kbd>Enter</kbd> next, <kbd>Shift+Enter</kbd> previous, and one <kbd>Ctrl+Z</kbd> undoes [Replace all]</span></td></tr>
           <tr><td><kbd>Ctrl+V</kbd></td><td><span class="ko">붙여넣기 (클립보드 이미지는 PNG로 저장해 링크로, 복사한 텍스트 파일은 경로와 내용으로)</span><span class="en">Paste (clipboard images are saved as PNG and linked; copied text files go in as path and contents)</span></td></tr>
           <tr><td><kbd>Ctrl+O</kbd></td><td><span class="ko">파일 넣기: 고른 파일의 경로 한 줄과 내용 코드 블록을 커서 자리에</span><span class="en">Insert a file: its path and a code block with its contents, at the cursor</span></td></tr>
           <tr><td><kbd>Ctrl+Shift+O</kbd> <kbd>Ctrl+Shift+V</kbd></td><td><span class="ko">파일을 반대 방식으로 넣기 (기본 설정이면 <code>@/경로</code> 참조만)</span><span class="en">Insert files the other way (with default settings, just the <code>@/path</code> reference)</span></td></tr>
