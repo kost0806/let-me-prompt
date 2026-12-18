@@ -26,6 +26,9 @@ const WIDTH: i32 = 380;
 /// 커서 줄과 목록 사이 px.
 const GAP: i32 = 4;
 
+/// 목록을 놓은 기준: (겹침 너비, 높이, `@` x, y, 줄 높이).
+type Placed = (i32, i32, i32, i32, i32);
+
 enum Data {
     NotStarted,
     Loading,
@@ -56,11 +59,23 @@ pub struct PathComplete {
     base: RefCell<Option<Option<PathBuf>>>,
     data: RefCell<Data>,
     shown: RefCell<Option<Shown>>,
-    /// `Esc`로 닫은 `@` 낱말 (자리, 질의): 글자를 더 치거나 지울 때까지 다시 띄우지 않는다.
-    dismissed: RefCell<Option<(i32, String)>>,
-    /// 코드 안인지 본 `@` 자리와 그 값 (같은 `@` 낱말을 치는 동안 문서 앞부분을 다시 읽지 않게).
-    code_cache: Cell<Option<(i32, bool)>>,
+    /// 사용자가 마지막으로 글자를 치거나 지운 자리 (넣은 글 끝·지운 자리의 버퍼 글자 오프셋). 목록은 커서 앞 `@` 낱말 안에서
+    /// 이것이 있을 때만 연다: 커서 이동·프로그램이 넣은 글만으로는 열지 않는다. 닫으면 지운다 (`Esc` 뒤에는 다시 칠 때까지 안 뜸).
+    armed: Cell<Option<i32>>,
+    /// 마지막 키 (수식키 없이 또는 Shift만). Ctrl·Alt·Super 키(붙여넣기·실행 취소 등)는 지운다.
+    last_key: Cell<Option<Instant>>,
+    /// 마지막 조합 변화 (Wayland text-input은 확정 글자를 키 없이 보낸다).
+    last_preedit: Cell<Option<Instant>>,
+    /// 펜스 코드 블록 안인지 본 줄 처음 오프셋과 그 값 (같은 줄에서 치는 동안 문서 앞부분을 다시 읽지 않게).
+    /// 그 앞이 바뀌거나 목록을 닫으면 지운다.
+    fence_cache: Cell<Option<(i32, bool)>>,
     scheduled: Cell<bool>,
+    /// 목록은 있지만 `@` 줄이 보이는 영역 밖이라 숨김 (키를 먹지 않는다).
+    hidden: Cell<bool>,
+    /// 목록이 떠 있는 동안 프레임마다 자리를 확인한다 (스크롤·창 크기·줄바꿈이 바뀌면 다시 놓음).
+    tick: RefCell<Option<gtk::TickCallbackId>>,
+    /// 마지막으로 놓은 기준: (겹침 너비, 높이, `@` 위젯 x, y, 줄 높이).
+    placed: Cell<Option<Placed>>,
     /// 한 번에 보이는 줄 수 (편집 영역이 낮으면 [`ROWS`]보다 적게).
     limit: Cell<usize>,
     /// 폴더 부분 글자 색 (테마 `muted`).
@@ -100,6 +115,8 @@ impl PathComplete {
             rows.push(l);
         }
         overlay.add_overlay(&root);
+        // 편집 영역 밖(안내 줄·창 밖)에 그리지 않는다.
+        overlay.set_clip_overlay(&root, true);
 
         let this = Rc::new_cyclic(|me| Self {
             view: view.clone(),
@@ -111,9 +128,14 @@ impl PathComplete {
             base: RefCell::new(None),
             data: RefCell::new(Data::NotStarted),
             shown: RefCell::new(None),
-            dismissed: RefCell::new(None),
-            code_cache: Cell::new(None),
+            armed: Cell::new(None),
+            last_key: Cell::new(None),
+            last_preedit: Cell::new(None),
+            fence_cache: Cell::new(None),
             scheduled: Cell::new(false),
+            hidden: Cell::new(false),
+            tick: RefCell::new(None),
+            placed: Cell::new(None),
             limit: Cell::new(ROWS),
             muted: RefCell::new(palette.muted),
             me: me.clone(),
@@ -138,13 +160,42 @@ impl PathComplete {
                 s.schedule();
             }
         });
+        // 사용자가 친 글자·지운 자리 (목록을 여는 조건, `armed`). 기본 처리 전이라 위치는 바뀌기 전 값이다.
+        let w = self.me.clone();
+        buffer.connect_local("insert-text", false, move |args| {
+            let s = w.upgrade()?;
+            let iter = args.get(1)?.get::<gtk::TextIter>().ok()?;
+            let text = args.get(2)?.get::<String>().ok()?;
+            s.edited(iter.offset(), text.chars().count() as i32);
+            None
+        });
+        let w = self.me.clone();
+        buffer.connect_local("delete-range", false, move |args| {
+            let s = w.upgrade()?;
+            let a = args.get(1)?.get::<gtk::TextIter>().ok()?;
+            let b = args.get(2)?.get::<gtk::TextIter>().ok()?;
+            s.edited(a.offset().min(b.offset()), 0);
+            None
+        });
+        let key = gtk::EventControllerKey::new();
+        key.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let w = self.me.clone();
+        key.connect_key_pressed(move |_, _, _, mods| {
+            if let Some(s) = w.upgrade() {
+                let m = keys::effective_mods(mods) - gdk::ModifierType::SHIFT_MASK;
+                s.last_key.set(m.is_empty().then(Instant::now));
+            }
+            glib::Propagation::Proceed
+        });
+        self.view.add_controller(key);
         // 조합이 끝나면(확정·취소) 확정된 글자로 다시 본다.
         let w = self.me.clone();
         self.view.connect_preedit_changed(move |_, p| {
-            if let Some(s) = w.upgrade()
-                && p.is_empty()
-            {
-                s.schedule();
+            if let Some(s) = w.upgrade() {
+                s.last_preedit.set(Some(Instant::now()));
+                if p.is_empty() {
+                    s.schedule();
+                }
             }
         });
         let focus = gtk::EventControllerFocus::new();
@@ -155,16 +206,6 @@ impl PathComplete {
             }
         });
         self.view.add_controller(focus);
-        if let Some(adj) = self.view.vadjustment() {
-            let w = self.me.clone();
-            adj.connect_value_changed(move |_| {
-                if let Some(s) = w.upgrade()
-                    && s.shown.borrow().is_some()
-                {
-                    s.place();
-                }
-            });
-        }
         // 목록 줄을 누르면 넣는다. 줄은 포커스를 받지 않으므로 편집 영역 포커스가 그대로다.
         // 단추를 뗀 뒤 유휴 시간에 넣는다: 누르는 동안 목록을 숨기면 GTK의 눌림 상태 계산이 어긋난다 (Gtk-WARNING).
         for (i, row) in self.rows.iter().enumerate() {
@@ -178,10 +219,24 @@ impl PathComplete {
                 let w = w.clone();
                 glib::idle_add_local_once(move || {
                     let Some(s) = w.upgrade() else { return };
-                    let idx = s.shown.borrow().as_ref().map(|sh| sh.top + i);
-                    if let Some(idx) = idx {
-                        s.insert(idx);
-                    }
+                    let Some((at, e)) = s.pick(None, i) else {
+                        return;
+                    };
+                    // 조합 중이면 먼저 확정한다 (D43 ③): 넣기의 커서 옮기기가 입력기를 reset해 조합 글자가 사라지거나
+                    // 넣은 경로 뒤에 붙지 않게. 확정한 글자까지 그 `@` 낱말로 보고 바꾼다.
+                    let w = s.me.clone();
+                    super::behavior::settle_preedit(
+                        &s.view,
+                        &s.state,
+                        "경로 넣기",
+                        || true,
+                        move || {
+                            if let Some(s) = w.upgrade() {
+                                s.update();
+                                s.insert(at, &e);
+                            }
+                        },
+                    );
                 });
             });
             row.add_controller(click);
@@ -197,9 +252,34 @@ impl PathComplete {
 
     /// 목록을 닫는다 (기록 패널·찾기 상자를 열 때, 포커스가 나갈 때).
     pub fn close(&self) {
+        self.armed.set(None);
+        self.fence_cache.set(None);
         if self.shown.borrow_mut().take().is_some() {
             self.root.set_visible(false);
+            self.hidden.set(false);
+            self.placed.set(None);
+            if let Some(t) = self.tick.borrow_mut().take() {
+                t.remove();
+            }
             crate::logging::log("경로 완성: 닫기");
+        }
+    }
+
+    /// 버퍼가 `at`에서 바뀐다 (`len`: 넣는 글자 수, 지우면 0). 사용자가 친 것이면 `armed`에 둔다.
+    fn edited(&self, at: i32, len: i32) {
+        if self.fence_cache.get().is_some_and(|(ls, _)| at < ls) {
+            self.fence_cache.set(None);
+        }
+        let recent = |t: Option<Instant>| {
+            t.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500))
+        };
+        let user = !self.state.suppress.get()
+            && !self.state.programmatic.get()
+            && (recent(self.last_key.get())
+                || recent(self.last_preedit.get())
+                || self.state.composing());
+        if user {
+            self.armed.set(Some(at + len));
         }
     }
 
@@ -210,8 +290,9 @@ impl PathComplete {
         }
         let w = self.me.clone();
         glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
-            if let Some(s) = w.upgrade() {
-                s.scheduled.set(false);
+            if let Some(s) = w.upgrade()
+                && s.scheduled.replace(false)
+            {
                 s.update();
             }
             glib::ControlFlow::Break
@@ -289,28 +370,27 @@ impl PathComplete {
         };
         let at = line_start.offset() + before[..tok.at].chars().count() as i32;
         let query = tok.query.to_owned();
-        {
-            let mut d = self.dismissed.borrow_mut();
-            match d.as_ref() {
-                Some((da, dq)) if *da == at && *dq == query => {
-                    drop(d);
-                    self.close();
-                    return;
-                }
-                Some(_) => *d = None,
-                None => {}
-            }
+        // 이미 이 `@`의 목록이 떠 있거나, 사용자가 방금 이 낱말 안에서 치거나 지웠을 때만 (커서 이동·불러온 글로는 열지 않음).
+        let open_here = self.shown.borrow().as_ref().is_some_and(|s| s.at == at)
+            || self
+                .armed
+                .get()
+                .is_some_and(|p| p > at && p <= cursor.offset());
+        if !open_here {
+            self.close();
+            return;
         }
-        let in_code = match self.code_cache.get() {
-            Some((a, v)) if a == at => v,
+        let ls = line_start.offset();
+        let fenced = match self.fence_cache.get() {
+            Some((l, v)) if l == ls => v,
             _ => {
                 let doc = buffer.text(&buffer.start_iter(), &line_start, true);
-                let v = mention::in_code(&doc, &before[..tok.at]);
-                self.code_cache.set(Some((at, v)));
+                let v = crate::markdown::in_fenced_code(&doc);
+                self.fence_cache.set(Some((ls, v)));
                 v
             }
         };
-        if in_code {
+        if fenced || mention::in_inline_code(&before[..tok.at]) {
             self.close();
             return;
         }
@@ -338,7 +418,7 @@ impl PathComplete {
                 self.close();
                 return;
             }
-            let was = shown.is_some();
+            let was = shown.as_ref().is_some_and(|s| s.at == at);
             let n = results.len();
             *shown = Some(Shown {
                 at,
@@ -356,10 +436,28 @@ impl PathComplete {
                 crate::logging::log(&format!("경로 완성: {what} {query:?} {n}개"));
             }
             self.render();
+            self.ensure_tick();
+            self.place(true);
         } else {
             drop(shown);
+            self.place(false);
         }
-        self.place();
+    }
+
+    /// 목록이 떠 있는 동안 프레임마다 자리를 본다.
+    fn ensure_tick(&self) {
+        if self.tick.borrow().is_some() {
+            return;
+        }
+        let w = self.me.clone();
+        let id = self.view.add_tick_callback(move |_, _| match w.upgrade() {
+            Some(s) => {
+                s.place(false);
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
+        *self.tick.borrow_mut() = Some(id);
     }
 
     /// 줄 글자와 고른 줄을 다시 쓴다.
@@ -399,8 +497,9 @@ impl PathComplete {
         }
     }
 
-    /// `@` 글자 아래(공간이 없으면 위)에 둔다.
-    fn place(&self) {
+    /// `@` 글자 아래(공간이 없으면 위)에 둔다. `force`가 아니면 기준(크기·`@` 자리)이 그대로일 때 아무것도 하지 않는다.
+    /// `@` 줄이 보이는 영역 밖이면(조금도 안 보이면) 숨기고 키를 먹지 않는다 (다시 보이면 그 자리에).
+    fn place(&self, force: bool) {
         let Some(at) = self.shown.borrow().as_ref().map(|s| s.at) else {
             return;
         };
@@ -417,6 +516,18 @@ impl PathComplete {
         };
         let (ox, oy) = (p.x() as i32, p.y() as i32);
         let (ow, oh) = (self.overlay.width(), self.overlay.height());
+        let sig = (ow, oh, ox, oy, rect.height());
+        if !force && self.placed.get() == Some(sig) {
+            return;
+        }
+        self.placed.set(Some(sig));
+        let vis = self.view.visible_rect();
+        if rect.y() + rect.height() <= vis.y() || rect.y() >= vis.y() + vis.height() {
+            self.root.set_visible(false);
+            self.hidden.set(true);
+            return;
+        }
+        self.hidden.set(false);
         let width = WIDTH.min(ow - 2 * GAP).max(120);
         self.root.set_size_request(width, -1);
         // 숨긴 위젯은 높이를 0으로 재므로 먼저 보인다 (같은 프레임 안이라 깜빡이지 않음). 잰 높이에는 여백이 들어가므로 0으로.
@@ -469,7 +580,12 @@ impl PathComplete {
 
     /// 목록이 떠 있을 때의 키 (창의 캡처 단계에서 사용자 단축키 다음에 부른다). 목록이 없거나 조합 중이면 그대로 보낸다.
     pub fn key(&self, keyval: gdk::Key, mods: gdk::ModifierType) -> glib::Propagation {
+        // 몰려 온 키 사이에 예약된 확인이 아직 돌지 않았으면 먼저 돌린다 (낡은 목록으로 넣지 않게).
+        if self.scheduled.replace(false) {
+            self.update();
+        }
         if self.shown.borrow().is_none()
+            || self.hidden.get()
             || self.state.composing()
             || !keys::effective_mods(mods).is_empty()
         {
@@ -479,28 +595,14 @@ impl PathComplete {
             gdk::Key::Up | gdk::Key::KP_Up => self.step(-1),
             gdk::Key::Down | gdk::Key::KP_Down => self.step(1),
             gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter | gdk::Key::Tab => {
-                let sel = self
-                    .shown
-                    .borrow()
-                    .as_ref()
-                    .filter(|s| !s.results.is_empty())
-                    .map(|s| s.sel);
-                match sel {
-                    Some(i) => {
-                        self.insert(i);
-                        glib::Propagation::Stop
-                    }
-                    None => glib::Propagation::Proceed,
+                let sel = self.shown.borrow().as_ref().map(|s| s.sel);
+                match sel.and_then(|i| self.pick(Some(i), 0)) {
+                    Some((at, e)) if self.insert(at, &e) => glib::Propagation::Stop,
+                    _ => glib::Propagation::Proceed,
                 }
             }
             gdk::Key::Escape => {
-                // EXIT-3: Esc는 창을 닫지 않는다. 목록만 닫고 같은 `@` 낱말에서는 글자를 더 칠 때까지 띄우지 않는다.
-                let d = self
-                    .shown
-                    .borrow()
-                    .as_ref()
-                    .map(|s| (s.at, s.query.clone()));
-                *self.dismissed.borrow_mut() = d;
+                // EXIT-3: Esc는 창을 닫지 않는다. 목록만 닫고(`armed`도 지움) 그 낱말에서 글자를 다시 칠 때까지 띄우지 않는다.
                 self.close();
                 glib::Propagation::Stop
             }
@@ -529,38 +631,57 @@ impl PathComplete {
         glib::Propagation::Stop
     }
 
-    /// 결과 `idx`번째를 넣는다: `@질의` → `@경로`. 실행 취소 한 번으로 되돌아간다.
-    fn insert(&self, idx: usize) {
-        let picked = {
-            let shown = self.shown.borrow();
-            let data = self.data.borrow();
-            match (shown.as_ref(), &*data) {
-                (Some(sh), Data::Ready(es)) => sh.results.get(idx).map(|&n| (sh.at, es[n].clone())),
-                _ => None,
-            }
-        };
-        let Some((at, e)) = picked else { return };
-        if !self.view.is_editable() {
-            return;
+    /// 고른 결과: `sel`이 있으면 그 번호, 없으면 보이는 `row`째 줄. (`@` 자리, 항목).
+    fn pick(&self, sel: Option<usize>, row: usize) -> Option<(i32, Entry)> {
+        let shown = self.shown.borrow();
+        let sh = shown.as_ref()?;
+        let data = self.data.borrow();
+        let Data::Ready(es) = &*data else { return None };
+        let idx = sel.unwrap_or(sh.top + row);
+        sh.results.get(idx).map(|&n| (sh.at, es[n].clone()))
+    }
+
+    /// `at`의 `@` 낱말을 `@경로`로 바꾼다 (커서 뒤에 이어진 조각까지, `mention::word_rest`). 실행 취소 한 번으로 되돌아간다.
+    /// 커서 앞이 이제 그 `@` 낱말이 아니면 넣지 않고 거짓 (키는 그대로 보낸다).
+    fn insert(&self, at: i32, e: &Entry) -> bool {
+        if !self.view.is_editable() || self.state.composing() {
+            return false;
         }
         let buffer = self.view.buffer();
-        let mut end = buffer.iter_at_mark(&buffer.get_insert());
-        let mut start = buffer.iter_at_offset(at + 1);
-        if start.offset() > end.offset() {
-            return;
+        let cursor = buffer.iter_at_mark(&buffer.get_insert());
+        let mut line_start = cursor;
+        line_start.set_line_offset(0);
+        let before = buffer.text(&line_start, &cursor, true);
+        let still = mention::token_before(&before)
+            .is_some_and(|t| line_start.offset() + before[..t.at].chars().count() as i32 == at);
+        if !still {
+            return false;
         }
-        let text = e.insertion();
+        let mut line_end = cursor;
+        if !line_end.ends_line() {
+            line_end.forward_to_line_end();
+        }
+        let after = buffer.text(&cursor, &line_end, true);
+        let mut end = cursor;
+        end.forward_chars(mention::word_rest(&after) as i32);
+        let next = after.chars().nth(mention::word_rest(&after));
+        let mut start = buffer.iter_at_offset(at + 1);
+        let text = e.insertion(next);
         self.state.suppress.set(true);
         buffer.begin_user_action();
         buffer.delete(&mut start, &mut end);
         buffer.insert(&mut start, &text);
         buffer.end_user_action();
         self.state.suppress.set(false);
+        if !e.dir && next.is_some_and(char::is_whitespace) {
+            start.forward_char(); // 이미 있던 공백 뒤로
+        }
         buffer.place_cursor(&start);
         self.view.scroll_mark_onscreen(&buffer.get_insert());
         crate::logging::log(&format!("경로 완성: 넣기 {}", e.path));
         if !e.dir {
             self.close();
         }
+        true
     }
 }

@@ -4556,12 +4556,12 @@ pc_proj() { local d="$1" f; shift; for f in "$@"; do mkdir -p "$d/$(dirname "$f"
 pc_start() { local d="$1"; shift; pushd "$d" >/dev/null || return 1; start "$@"; local r=$?; popd >/dev/null; return $r; }
 log_count() { grep -ac -- "$1" "$T/log" 2>/dev/null; }
 
-t_path_complete_git() {   # EDIT-10: git 저장소에서 @ma → Enter = @src/main.rs + 공백, 실행 취소 한 번, 기록 패널이 닫음, Esc 뒤 Enter는 줄바꿈
+t_path_complete_git() {   # EDIT-10: git 저장소에서 @ma → Enter = @src/main.rs + 공백, 실행 취소 뒤에는 안 뜸, 기록 패널이 닫음, Esc 뒤 커서 이동·↑·Enter는 그대로
   new_case path_complete_git
   pc_proj "$T/proj" src/main.rs src/lib.rs docs/guide.md README.md build/out.o
   printf 'build/\n' >"$T/proj/.gitignore"
   git -C "$T/proj" init -q && git -C "$T/proj" add src/lib.rs || { echo "  git init 실패"; return 1; }
-  : >"$T/p.md"
+  printf 'line1\n' >"$T/p.md"
   pc_start "$T/proj" "$T/p.md" || return 1
   typ 'see @ma'
   wait_log '경로 완성: 모음 git 7개' || return 1   # src/ main.rs lib.rs docs/ guide.md README.md .gitignore (build/는 무시됨)
@@ -4569,22 +4569,100 @@ t_path_complete_git() {   # EDIT-10: git 저장소에서 @ma → Enter = @src/ma
   key Return
   wait_log '경로 완성: 넣기 src/main.rs' || return 1
   typ 'x'
-  key ctrl+z; key ctrl+z                 # x, 넣기를 차례로 되돌림 → "see @ma"에서 목록이 다시 뜬다
-  for _ in $(seq 40); do [[ "$(log_count '경로 완성: 열기 "ma" 1개')" -ge 1 ]] && break; sleep 0.05; done
-  [[ "$(log_count '경로 완성: 열기 "ma" 1개')" -ge 1 ]] || { echo "  되돌린 뒤 목록이 다시 뜨지 않음"; return 1; }
+  key ctrl+z; key ctrl+z                 # x, 넣기를 차례로 되돌림 → "see @ma". 실행 취소는 친 글자가 아니라 목록을 열지 않는다
+  sleep 0.3
+  [[ "$(log_count '경로 완성: 열기')" = 1 ]] || { echo "  실행 취소 뒤 목록이 뜸"; return 1; }
+  typ 'i'                                # 그 낱말에서 다시 치면 뜬다
+  wait_log '경로 완성: 열기 "mai" 1개' || return 1
   local closed; closed=$(log_count '경로 완성: 닫기')
   key ctrl+r                             # 기록 패널이 목록을 닫는다
   wait_log '기록 패널 만듦' || return 1
   [[ "$(log_count '경로 완성: 닫기')" -gt "$closed" ]] || { echo "  기록 패널이 목록을 닫지 않음"; return 1; }
   key ctrl+r
-  typ 'i'                                # 다시 뜬다
-  wait_log '경로 완성: 열기 "mai" 1개' || return 1
-  key Escape                             # 목록만 닫고(EXIT-3) 같은 낱말에서는 다시 뜨지 않음
+  typ 'n'
+  wait_log '경로 완성: 열기 "main" 1개' || return 1
+  key Escape                             # 목록만 닫고(EXIT-3) 같은 낱말에서 커서만 옮기면 다시 뜨지 않음
   sleep 0.2
   alive || { echo "  Esc로 창이 닫힘"; return 1; }
-  key Return; typ 'y'
+  key Left; sleep 0.3
+  [[ "$(log_count '경로 완성: 열기')" = 3 ]] || { echo "  Esc 뒤 커서 이동으로 목록이 다시 뜸"; return 1; }
+  key Up; typ 'Z'                        # ↑는 줄 이동
+  key ctrl+End; key Return; typ 'y'      # Enter는 줄바꿈
   key ctrl+Return; wait_exit
-  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'see @mai\ny'
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'line1Z\nsee @main\ny'
+}
+
+t_path_complete_noopen() {   # EDIT-10: 친 글자가 아닌 `@낱말`(시작 문서, Alt+↑ 기록)에서는 뜨지 않음. 낱말 가운데서 넣기, 정확한 파일 경로
+  new_case path_complete_noopen
+  pc_proj "$T/proj" src/main.rs examples/src/main.rs notes.md
+  printf 'fix @src/main.rs' >"$T/p.md"   # Claude Code 프롬프트에 이미 있던 @경로 끝에 커서
+  pc_start "$T/proj" "$T/p.md" || return 1
+  key Return; typ 'see @notes.md'
+  key Escape
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'fix @src/main.rs\nsee @notes.md' || return 1
+  local opened; opened=$(log_count '경로 완성: 열기')
+  printf 'see @notes.md' >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  key ctrl+End; key Return
+  key alt+Up                             # 기록 "fix @src/main.rs\nsee @notes.md" 불러오기: 커서가 @notes.md 끝
+  sleep 0.3; key Return; typ 'a'
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'fix @src/main.rs\nsee @notes.md\na' || return 1
+  [[ "$(log_count '경로 완성: 열기')" = "$opened" ]] || { echo "  친 글자가 아닌 @낱말에서 목록이 뜸"; return 1; }
+  : >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  typ '@src/main.rs'                     # 정확한 경로: 더 긴 examples/src/main.rs로 바뀌지 않는다
+  wait_log '"src/main.rs" 2개' || return 1
+  key Return
+  wait_log '경로 완성: 넣기 src/main.rs' || return 1
+  typ '@main.rs'; wait_log '"main.rs" 2개' || return 1
+  key Left Left Left                     # 낱말 가운데 "@mai|n.rs"에서 넣어도 뒤 조각까지 바꾼다
+  wait_log '"main" 2개' || return 1
+  key Return
+  typ '@ex'; wait_log '"ex" 3개' || return 1
+  xdotool key --delay 0 BackSpace BackSpace BackSpace Return; sleep 0.3   # 몰려 온 키: @ex를 다 지운 뒤 Enter는 줄바꿈 (낡은 목록으로 넣지 않음)
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '@src/main.rs @src/main.rs \n'
+}
+
+t_path_complete_click_preedit() {   # EDIT-10, D43 ③: 조합 중 목록을 누르면 조합을 먼저 끝낸 뒤 넣는다 (Ctrl+Shift+U 유니코드 입력으로 흉내)
+  new_case path_complete_click_preedit
+  pc_proj "$T/proj" src/main.rs
+  : >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  typ '@ma'
+  wait_log '"ma" 1개' || return 1
+  key ctrl+shift+u; typ '4'              # 조합 중 "u4"
+  xdotool mousemove --window "$WID" 100 96 click 1; sleep 0.5   # 첫 줄 (src/main.rs)
+  wait_log '조합 중 경로 넣기' || return 1
+  wait_log '경로 완성: 넣기 src/main.rs' || return 1
+  typ 'z'
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '@src/main.rs z'
+}
+
+t_path_complete_git_hang() {   # EDIT-10, INT-2: git이 멈추면 2초 뒤 직접 훑기로 가고, 모으는 중에 닫아도 바로 끝나며 git이 남지 않는다
+  new_case path_complete_git_hang
+  pc_proj "$T/proj" src/main.rs
+  mkdir -p "$T/bin"; printf '#!/bin/sh\nexec sleep 37\n' >"$T/bin/git"; chmod +x "$T/bin/git"
+  : >"$T/p.md"
+  EXTRA_ENV="PATH=$T/bin:$PATH" pc_start "$T/proj" "$T/p.md" || return 1
+  typ '@sr'
+  wait_log '경로 완성: 모음 walk 2개' 80 || return 1
+  wait_log '"sr" 2개' || return 1
+  key Escape; key ctrl+Return; wait_exit
+  expect_rc 0 || return 1
+  EXTRA_ENV="PATH=$T/bin:$PATH" pc_start "$T/proj" "$T/p.md" || return 1
+  key ctrl+End; typ ' @'
+  wait_log '경로 완성: 열기 "" (찾는 중)' || return 1
+  local t0; t0=$(date +%s%N)
+  key ctrl+Return; wait_exit
+  expect_rc 0 || return 1
+  local ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+  [[ "$ms" -lt 1500 ]] || { echo "  닫기가 늦음 (${ms}ms)"; return 1; }
+  sleep 0.3
+  ! pgrep -f 'sleep 37' >/dev/null || { echo "  git이 남음"; pkill -f 'sleep 37'; return 1; }
 }
 
 t_path_complete_dir() {   # EDIT-10: git이 아닌 폴더(직접 훑기)에서 Tab으로 폴더를 넣으면 목록이 열린 채 그 안을 거르고, ↓(돎)·마우스로 고른다
@@ -4623,6 +4701,11 @@ t_path_complete_code() {   # EDIT-10: 코드 블록(펜스)·인라인 코드 �
   typ 'mail a@sr b `@sr`'; key Return
   key ctrl+Return; wait_exit
   expect_rc 0 && expect_bytes "$T/p.md" 'x\nmail a@sr b `@sr`\n' || return 1
+  printf 'ab @ma\n' >"$T/p.md"           # 같은 줄 앞에 백틱을 넣어 인라인 코드가 된 `@` (리뷰 8: 낡은 판단 쓰지 않기)
+  pc_start "$T/proj" "$T/p.md" || return 1
+  key ctrl+Home; typ '`'; key End; typ 'x'; key Return
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '`ab @max\n\n' || return 1
   ! grep -aq '경로 완성: 열기' "$T/log" || { echo "  코드 안에서 목록이 뜸"; return 1; }
   ! grep -aq '경로 완성: 모음' "$T/log" || { echo "  쓰지 않는데 목록을 모음"; return 1; }
 }
@@ -4648,6 +4731,28 @@ t_path_complete_preedit() {   # EDIT-10: 조합 중에는 목록이 키를 받�
   wait_log '경로 완성: 넣기 src/main.rs' || return 1
   key ctrl+Return; wait_exit
   expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '@src/main.rs '
+}
+
+t_path_complete_scrolled() {   # EDIT-10: `@` 줄이 스크롤로 보이는 영역 밖이면 목록을 숨기고 키를 먹지 않는다, 창 크기가 바뀌면 다시 놓는다
+  new_case path_complete_scrolled
+  pc_proj "$T/proj" src/main.rs
+  local i; : >"$T/p.md"; for i in $(seq 40); do printf 'line %s\n' "$i" >>"$T/p.md"; done
+  pc_start "$T/proj" "$T/p.md" || return 1
+  typ '@sr'
+  wait_log '"sr" 2개' || return 1
+  xdotool mousemove --window "$WID" 300 150 click 4 click 4 click 4 click 4 click 4; sleep 0.4
+  shot path_complete_scrolled
+  key Return                             # 목록이 숨었으니 줄바꿈
+  ! grep -aq '경로 완성: 넣기' "$T/log" || { echo "  숨은 목록이 Enter를 먹음"; return 1; }
+  key BackSpace; typ 'c'                 # 다시 보이는 자리에서 치면 뜬다
+  wait_log '"src" 2개' || return 1
+  xdotool windowsize "$WID" 420 300; sleep 0.5
+  shot path_complete_resized
+  key Return
+  wait_log '경로 완성: 넣기 src/' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  [[ "$(tail -c 5 "$T/p.md")" = '@src/' ]] || { echo "  끝: $(tail -c 20 "$T/p.md" | od -c | head -2)"; return 1; }
 }
 
 t_path_complete_off() {   # EDIT-10: 설정으로 끔, git 커밋 메시지(INT-11), 작업 폴더가 홈이면 뜨지 않는다
@@ -4713,7 +4818,8 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   char_count char_count_crlf char_count_narrow char_count_states char_count_indent char_count_edits
   char_count_first_frame char_count_narrow_big char_count_tooltip char_count_tooltip_widen
   find_basic find_replace find_covered find_panel find_preedit_enter find_preedit_open find_preedit_close
-  path_complete_git path_complete_dir path_complete_code path_complete_preedit path_complete_off)
+  path_complete_git path_complete_noopen path_complete_dir path_complete_code path_complete_preedit path_complete_click_preedit
+  path_complete_git_hang path_complete_scrolled path_complete_off)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")

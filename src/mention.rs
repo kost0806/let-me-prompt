@@ -62,6 +62,15 @@ pub fn token_before(before: &str) -> Option<Token<'_>> {
     })
 }
 
+/// 커서 뒤에 이어진 낱말 조각의 글자 수 (넣을 때 함께 바꾼다): 공백이나 `)` 앞까지.
+/// `@ma|in.rs`에서 넣으면 `in.rs`도 바꿔 `@src/main.rs `가 되게 한다.
+pub fn word_rest(after: &str) -> usize {
+    after
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != ')')
+        .count()
+}
+
 /// 줄 안 `before_at`(줄 처음부터 `@` 앞까지)의 끝이 인라인 코드 안인가: 닫히지 않은 백틱 묶음이 있다.
 /// 같은 길이의 백틱 묶음이 닫는다 (CommonMark). 코드 밖의 `\``는 글자다.
 pub fn in_inline_code(before_at: &str) -> bool {
@@ -139,8 +148,9 @@ impl Entry {
     }
 
     /// `@` 뒤에 넣을 글: 파일은 경로 + 공백, 폴더는 `폴더/` (이어서 그 안을 고른다).
-    pub fn insertion(&self) -> String {
-        if self.dir {
+    /// `next`: 바꾼 낱말 바로 뒤 글자. 이미 공백이면 공백을 더 붙이지 않는다.
+    pub fn insertion(&self, next: Option<char>) -> String {
+        if self.dir || next.is_some_and(char::is_whitespace) {
             self.path.clone()
         } else {
             format!("{} ", self.path)
@@ -162,6 +172,7 @@ fn scattered(hay: &str, needle: &str) -> bool {
 /// 질의에 맞는 항목 번호 (좋은 것 먼저, 최대 `max`개). 대소문자 무시.
 /// 순위: 이름이 질의로 시작 > 이름에 들어 있음 > 경로에 들어 있음 > 글자 순서대로 흩어져 있음. 같으면 짧은 경로, 그다음 가나다.
 /// 질의에 `/`가 있으면 경로 전체로 맞춘다 (경로가 시작 > 들어 있음 > 흩어져 있음). 질의와 똑같은 폴더(방금 넣은 `src/`)는 뺀다.
+/// 질의와 똑같은 파일은 남긴다 (경로가 가장 짧아 맨 앞: `@src/main.rs`를 다 쳐도 그 파일).
 pub fn filter(entries: &[Entry], query: &str, max: usize) -> Vec<usize> {
     let q = lowercase(query);
     let by_path = q.contains('/');
@@ -170,7 +181,7 @@ pub fn filter(entries: &[Entry], query: &str, max: usize) -> Vec<usize> {
         let rank = if q.is_empty() {
             0
         } else if by_path {
-            if e.lower == q {
+            if e.dir && e.lower == q {
                 continue;
             } else if e.lower.starts_with(&q) {
                 0
@@ -321,7 +332,7 @@ pub fn git_list(base: &Path, timeout: Duration) -> Option<(Vec<u8>, bool)> {
 }
 
 /// 직접 훑기: 얕은 것부터(너비 우선). 숨은 폴더·`.git`·`node_modules`·`target`에는 들어가지 않고(목록에도 넣지 않음),
-/// 링크는 따라가지 않는다(링크 자체는 파일로 넣음). 숨은 파일도 뺀다. 상한(개수·깊이·시각)을 넘으면 거기서 멈춘다.
+/// 링크는 따라가지 않는다(링크 자체는 파일로 넣음). 숨은 파일(`.env.example` 등)은 넣는다 (git 목록과 같게). 상한(개수·깊이·시각)을 넘으면 거기서 멈춘다.
 pub fn walk(base: &Path, limit: usize, max_depth: usize, deadline: Instant) -> (Vec<Entry>, bool) {
     let mut entries = Vec::new();
     let mut queue = std::collections::VecDeque::new();
@@ -336,11 +347,11 @@ pub fn walk(base: &Path, limit: usize, max_depth: usize, deadline: Instant) -> (
             }
             let name = de.file_name();
             let Some(name) = name.to_str() else { continue };
-            if name.starts_with('.') || SKIP_DIRS.contains(&name) {
-                continue;
-            }
             let Ok(ft) = de.file_type() else { continue };
             if ft.is_dir() {
+                if name.starts_with('.') || SKIP_DIRS.contains(&name) {
+                    continue;
+                }
                 let p = format!("{rel}{name}/");
                 entries.push(Entry::new(p.clone(), true));
                 if depth < max_depth {
@@ -476,6 +487,13 @@ mod tests {
             vec!["src/ui/", "src/main.rs", "src/ui/mod.rs"]
         );
         assert_eq!(names(&es, "src/m"), vec!["src/main.rs", "src/ui/mod.rs"]);
+        // 질의와 똑같은 파일은 남고 맨 앞 (리뷰 1: 더 긴 examples/src/main.rs로 바뀌지 않게).
+        let mut es2 = es.clone();
+        es2.push(Entry::new("examples/src/main.rs".into(), false));
+        assert_eq!(
+            names(&es2, "src/main.rs"),
+            vec!["src/main.rs", "examples/src/main.rs"]
+        );
         // 빈 질의 = 모두, 짧은 경로 먼저.
         let all = names(&es, "");
         assert_eq!(all.len(), es.len());
@@ -495,8 +513,15 @@ mod tests {
         assert_eq!(names(&es, "äb"), vec!["ÄBC.md"]);
         assert_eq!(es[1].parts(), ("문서/", "회의록.md"));
         assert_eq!(es[0].parts(), ("", "문서/"));
-        assert_eq!(es[1].insertion(), "문서/회의록.md ");
-        assert_eq!(es[0].insertion(), "문서/");
+        assert_eq!(es[1].insertion(None), "문서/회의록.md ");
+        assert_eq!(es[1].insertion(Some('x')), "문서/회의록.md ");
+        assert_eq!(es[1].insertion(Some(' ')), "문서/회의록.md");
+        assert_eq!(es[0].insertion(None), "문서/");
+        // 커서 뒤 조각.
+        assert_eq!(word_rest("in.rs"), 5);
+        assert_eq!(word_rest("in.rs tail"), 5);
+        assert_eq!(word_rest("한글) x"), 2);
+        assert_eq!(word_rest(""), 0);
     }
 
     #[test]
@@ -554,6 +579,7 @@ mod tests {
         assert_eq!(
             ps,
             vec![
+                ".env",
                 "README.md",
                 "link",
                 "src/",
