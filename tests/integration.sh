@@ -4642,6 +4642,64 @@ t_path_complete_click_preedit() {   # EDIT-10, D43 ③: 조합 중 목록을 누
   expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '@src/main.rs z'
 }
 
+t_path_complete_paste() {   # EDIT-10: 붙여넣기(Shift+Insert, Ctrl+Shift+V를 Shift 먼저, 친 뒤 바로 가운데 클릭)로 들어온 @낱말에서는 뜨지 않는다
+  new_case path_complete_paste
+  pc_proj "$T/proj" src/main.rs
+  : >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  printf 'see @src/ma' >"$T/clip.txt"; clip_xclip -i "$T/clip.txt"
+  typ 'a '; key shift+Insert; sleep 0.4
+  key Return
+  typ 'b '; xdotool keydown shift keydown ctrl key v keyup ctrl keyup shift; sleep 0.4
+  key Return
+  clip_stop
+  printf ' @src/ma' | xclip -quiet -selection primary >/dev/null 2>&1 & local P=$!; sleep 0.3
+  typ 'c'; xdotool mousemove --window "$WID" 300 120 click 2; sleep 0.5
+  kill "$P" 2>/dev/null; wait "$P" 2>/dev/null
+  key ctrl+End; key Return; typ 'z'
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  ! grep -aq '경로 완성: 열기' "$T/log" || { echo "  붙여넣기로 목록이 뜸"; grep -a '경로 완성' "$T/log"; return 1; }
+  grep -qF 'a see @src/ma' "$T/p.md" && grep -qF 'b see @src/ma' "$T/p.md" && grep -qF 'c @src/ma' "$T/p.md" \
+    || { echo "  붙여 넣지 않음:"; cat "$T/p.md"; return 1; }
+}
+
+t_path_complete_join() {   # EDIT-10: 줄 합치기(BackSpace·Delete)는 낱말 안을 고친 것이 아니라 열지 않고, 넣기는 줄을 넘지 않으며 문장 부호를 남긴다
+  new_case path_complete_join
+  pc_proj "$T/proj" src/main.rs Makefile
+  printf 'fix @src/main.rs\nabc def\nfix @ma\nxyz\n' >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  key ctrl+Home Down; key BackSpace; sleep 0.3; key Return     # 둘째 줄 처음에서 BackSpace → 합침, Enter는 줄바꿈
+  key Down End; key Delete; sleep 0.3; key Return               # 셋째 줄 끝에서 Delete → 합침
+  ! grep -aq '경로 완성: 열기' "$T/log" || { echo "  줄 합치기로 목록이 뜸"; return 1; }
+  key ctrl+End; typ 'Look at .'; key Left; typ ' @ma'           # "Look at  @ma|." → 마침표는 남는다
+  wait_log '"ma" 2개' || return 1
+  key Return
+  wait_log '경로 완성: 넣기 Makefile' || return 1
+  key End; typ ' A , B'; key Left Left Left; typ '@ma'          # 쉼표 앞
+  sleep 0.4; key Return
+  for _ in $(seq 20); do [[ "$(log_count '경로 완성: 넣기 Makefile')" = 2 ]] && break; sleep 0.05; done
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'fix @src/main.rs\nabc def\nfix @ma\nxyz\nLook at  @Makefile . A @Makefile , B'
+}
+
+t_path_complete_click_dir() {   # EDIT-10: 조합 중 폴더 줄을 누르면 확정 뒤 폴더를 넣고 목록이 그 안을 이어 거른다
+  new_case path_complete_click_dir
+  pc_proj "$T/proj" src/main.rs
+  : >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  typ '@sr'
+  wait_log '"sr" 2개' || return 1
+  key dead_acute; sleep 0.2
+  xdotool mousemove --window "$WID" 100 96 click 1; sleep 0.5   # 첫 줄 (src/)
+  wait_log '경로 완성: 넣기 src/' || return 1
+  wait_log '"src/" 1개' || return 1
+  key Return
+  wait_log '경로 완성: 넣기 src/main.rs' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '@src/main.rs '
+}
+
 t_path_complete_git_hang() {   # EDIT-10, INT-2: git이 멈추면 2초 뒤 직접 훑기로 가고, 모으는 중에 닫아도 바로 끝나며 git이 남지 않는다
   new_case path_complete_git_hang
   pc_proj "$T/proj" src/main.rs
@@ -4819,7 +4877,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   char_count_first_frame char_count_narrow_big char_count_tooltip char_count_tooltip_widen
   find_basic find_replace find_covered find_panel find_preedit_enter find_preedit_open find_preedit_close
   path_complete_git path_complete_noopen path_complete_dir path_complete_code path_complete_preedit path_complete_click_preedit
-  path_complete_git_hang path_complete_scrolled path_complete_off)
+  path_complete_paste path_complete_join path_complete_click_dir path_complete_git_hang path_complete_scrolled path_complete_off)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")

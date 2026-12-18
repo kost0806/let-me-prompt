@@ -25,6 +25,21 @@ const ROWS: usize = 8;
 const WIDTH: i32 = 380;
 /// 커서 줄과 목록 사이 px.
 const GAP: i32 = 4;
+/// 키·조합 뒤 이만큼 안의 버퍼 변경만 사용자가 친 것으로 본다.
+const ARM_WINDOW: std::time::Duration = std::time::Duration::from_millis(500);
+/// 낱말 안을 고친 것으로 보는 지우기 길이 상한 (글자).
+const MAX_ARM_DELETE: i32 = 8;
+
+/// 사용자가 글자를 치는 키인가: 수식키 없이(Shift만 허용) 글자를 내는 키, BackSpace, Delete.
+/// 수식키 자체(누르는 순간 상태에는 아직 그 수식키가 없음)·Insert·화살표 등은 아니다 (Shift+Insert 붙여넣기 등이 열지 않게).
+fn typing_key(keyval: gdk::Key, mods: gdk::ModifierType) -> bool {
+    let m = keys::effective_mods(mods) - gdk::ModifierType::SHIFT_MASK;
+    m.is_empty()
+        && (matches!(
+            keyval,
+            gdk::Key::BackSpace | gdk::Key::Delete | gdk::Key::KP_Delete
+        ) || keyval.to_unicode().is_some_and(|c| !c.is_control()))
+}
 
 /// 목록을 놓은 기준: (겹침 너비, 높이, `@` x, y, 줄 높이).
 type Placed = (i32, i32, i32, i32, i32);
@@ -165,8 +180,13 @@ impl PathComplete {
         buffer.connect_local("insert-text", false, move |args| {
             let s = w.upgrade()?;
             let iter = args.get(1)?.get::<gtk::TextIter>().ok()?;
-            let text = args.get(2)?.get::<String>().ok()?;
-            s.edited(iter.offset(), text.chars().count() as i32);
+            s.forget_fence_before(iter.offset());
+            // 사용자 입력인지 먼저 보고(큰 붙여넣기에서 글을 복사하지 않게), 그때만 넣는 글을 본다.
+            if s.user_edit() {
+                let text = args.get(2)?.get::<String>().ok()?;
+                s.armed
+                    .set(Some(iter.offset() + text.chars().count() as i32));
+            }
             None
         });
         let w = self.me.clone();
@@ -174,16 +194,35 @@ impl PathComplete {
             let s = w.upgrade()?;
             let a = args.get(1)?.get::<gtk::TextIter>().ok()?;
             let b = args.get(2)?.get::<gtk::TextIter>().ok()?;
-            s.edited(a.offset().min(b.offset()), 0);
+            let (a, b) = if a.offset() <= b.offset() {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            s.forget_fence_before(a.offset());
+            // 낱말 안을 고친 것만: 짧고 공백·줄바꿈이 없는 범위. 낱말 뒤 구분자(줄 합치기 BackSpace·Delete)는 아니다.
+            if s.user_edit()
+                && b.offset() - a.offset() <= MAX_ARM_DELETE
+                && !a.slice(&b).chars().any(char::is_whitespace)
+            {
+                s.armed.set(Some(a.offset()));
+            }
             None
+        });
+        // 붙여넣기(Ctrl+V·Shift+Insert·Ctrl+Shift+V·가운데 클릭·파일 넣기의 글자 붙여넣기)는 모두
+        // `gtk_text_buffer_paste_clipboard` → 넣은 뒤 같은 처리 안에서 `paste-done`으로 끝난다: 넣은 글로는 열지 않는다.
+        let w = self.me.clone();
+        buffer.connect_paste_done(move |_, _| {
+            if let Some(s) = w.upgrade() {
+                s.armed.set(None);
+            }
         });
         let key = gtk::EventControllerKey::new();
         key.set_propagation_phase(gtk::PropagationPhase::Capture);
         let w = self.me.clone();
-        key.connect_key_pressed(move |_, _, _, mods| {
+        key.connect_key_pressed(move |_, keyval, _, mods| {
             if let Some(s) = w.upgrade() {
-                let m = keys::effective_mods(mods) - gdk::ModifierType::SHIFT_MASK;
-                s.last_key.set(m.is_empty().then(Instant::now));
+                s.last_key.set(typing_key(keyval, mods).then(Instant::now));
             }
             glib::Propagation::Proceed
         });
@@ -232,7 +271,6 @@ impl PathComplete {
                         || true,
                         move || {
                             if let Some(s) = w.upgrade() {
-                                s.update();
                                 s.insert(at, &e);
                             }
                         },
@@ -266,21 +304,22 @@ impl PathComplete {
     }
 
     /// 버퍼가 `at`에서 바뀐다 (`len`: 넣는 글자 수, 지우면 0). 사용자가 친 것이면 `armed`에 둔다.
-    fn edited(&self, at: i32, len: i32) {
+    /// `at` 앞이 바뀌면 펜스 판단을 다시 한다.
+    fn forget_fence_before(&self, at: i32) {
         if self.fence_cache.get().is_some_and(|(ls, _)| at < ls) {
             self.fence_cache.set(None);
         }
-        let recent = |t: Option<Instant>| {
-            t.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500))
-        };
-        let user = !self.state.suppress.get()
+    }
+
+    /// 지금 버퍼 변경이 사용자가 친 것인가: 프로그램이 넣은 것이 아니고, 방금(500ms 안) 글자를 내는 키·BackSpace·Delete가
+    /// 왔거나 조합이 바뀌었다 (Wayland text-input은 확정 글자를 키 없이 보낸다).
+    fn user_edit(&self) -> bool {
+        let recent = |t: Option<Instant>| t.is_some_and(|t| t.elapsed() < ARM_WINDOW);
+        !self.state.suppress.get()
             && !self.state.programmatic.get()
             && (recent(self.last_key.get())
                 || recent(self.last_preedit.get())
-                || self.state.composing());
-        if user {
-            self.armed.set(Some(at + len));
-        }
+                || self.state.composing())
     }
 
     /// 버퍼·커서가 바뀌면 그 프레임을 그리기 전에 한 번 본다 (같은 프레임의 여러 변경을 묶음).
@@ -353,6 +392,10 @@ impl PathComplete {
     fn update(&self) {
         // 조합 중(preedit)에는 확정된 글자로만 거르므로 그대로 둔다 (버퍼에는 조합 글자가 없다).
         if self.state.composing() {
+            return;
+        }
+        // 목록도 없고 방금 친 글자도 없으면 열 일이 없다 (줄을 읽지 않음).
+        if self.armed.get().is_none() && self.shown.borrow().is_none() {
             return;
         }
         let buffer = self.view.buffer();
@@ -679,7 +722,10 @@ impl PathComplete {
         buffer.place_cursor(&start);
         self.view.scroll_mark_onscreen(&buffer.get_insert());
         crate::logging::log(&format!("경로 완성: 넣기 {}", e.path));
-        if !e.dir {
+        if e.dir {
+            // 그 안을 이어 고른다: 그사이 확정 글자로 거른 결과가 없어 닫혔어도(조합 중 클릭) 다시 열리게.
+            self.armed.set(Some(start.offset()));
+        } else {
             self.close();
         }
         true

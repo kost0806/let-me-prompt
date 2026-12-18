@@ -62,13 +62,21 @@ pub fn token_before(before: &str) -> Option<Token<'_>> {
     })
 }
 
-/// 커서 뒤에 이어진 낱말 조각의 글자 수 (넣을 때 함께 바꾼다): 공백이나 `)` 앞까지.
-/// `@ma|in.rs`에서 넣으면 `in.rs`도 바꿔 `@src/main.rs `가 되게 한다.
+/// 커서 뒤에 이어진 낱말 조각의 글자 수 (넣을 때 함께 바꾼다). `@ma|in.rs`에서 넣으면 `in.rs`도 바꿔 `@src/main.rs `가 되게 한다.
+/// 공백·줄바꿈(줄을 넘지 않음)이나 문장 부호 `)]}>,;:!?'"` 앞에서 멈추고, 공백·줄 끝 바로 앞의 끝 `.`들은 남긴다 (`@ma|.` → 마침표 그대로).
 pub fn word_rest(after: &str) -> usize {
-    after
+    let run: Vec<char> = after
         .chars()
-        .take_while(|c| !c.is_whitespace() && *c != ')')
-        .count()
+        .take_while(|c| !c.is_whitespace() && !")]}>,;:!?'\"".contains(*c))
+        .collect();
+    let next_is_end = after.chars().nth(run.len()).is_none_or(char::is_whitespace);
+    let mut n = run.len();
+    if next_is_end {
+        while n > 0 && run[n - 1] == '.' {
+            n -= 1;
+        }
+    }
+    n
 }
 
 /// 줄 안 `before_at`(줄 처음부터 `@` 앞까지)의 끝이 인라인 코드 안인가: 닫히지 않은 백틱 묶음이 있다.
@@ -522,6 +530,20 @@ mod tests {
         assert_eq!(word_rest("in.rs tail"), 5);
         assert_eq!(word_rest("한글) x"), 2);
         assert_eq!(word_rest(""), 0);
+        // 줄을 넘지 않음, 문장 부호 앞에서 멈춤, 끝 마침표는 남김 (리뷰 2).
+        assert_eq!(word_rest("\nabc def"), 0);
+        assert_eq!(word_rest("in.rs\nabc"), 5);
+        assert_eq!(word_rest("."), 0);
+        assert_eq!(word_rest("in.rs."), 5);
+        assert_eq!(word_rest("in.rs. next"), 5);
+        assert_eq!(word_rest(", B"), 0);
+        assert_eq!(word_rest("in.rs, B"), 5);
+        assert_eq!(word_rest("in.rs\"ok"), 5);
+        assert_eq!(word_rest("in.rs:12"), 5);
+        assert_eq!(word_rest("a.b.c"), 5);
+        for p in [")", "]", "}", ">", ";", "!", "?", "'"] {
+            assert_eq!(word_rest(p), 0, "{p}");
+        }
     }
 
     #[test]
