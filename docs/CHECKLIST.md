@@ -403,7 +403,7 @@ L1~L3은 릴리스마다 하고, L4~L8은 첫 릴리스가 공개된 뒤에 한�
     release 잡이 "chore(release): vX.Y.Z" 커밋(Cargo.toml·Cargo.lock 버전 줄, `site/index.html`·`docs/REQUIREMENTS.md`의 최신 릴리스 표시,
     `docs/releases/next.md` → `vX.Y.Z.md`)과 주석 태그를 만든다. Release의 빌드·시험·publish 잡이 모두 성공하고, 릴리스가 공개(Latest)돼 있으며
     본문이 `docs/releases/<태그>.md`, `lmp-x86_64-linux`와 `lmp-x86_64-linux.sha256`, 출처 증명이 붙어 있다.
-    `gh attestation verify lmp-x86_64-linux --repo kost0806/popup-editor --cert-identity https://github.com/kost0806/popup-editor/.github/workflows/release.yml@refs/tags/<태그>`가 통과한다.
+    `gh attestation verify lmp-x86_64-linux --repo kost0806/let-me-prompt --cert-identity https://github.com/kost0806/let-me-prompt/.github/workflows/release.yml@refs/tags/<태그>`가 통과한다.
     Pages 실행이 그 태그의 `site/`를 올려 홍보 페이지의 배지·바닥글·소스 설치 명령이 새 버전이다.
     릴리스 커밋에는 CI가 돌지 않고, 릴리스 만들기를 수동(bump `auto`)으로 곧바로 한 번 더 돌리면 "릴리스할 것이 없습니다"로 멈춘다.
   - 하기 (릴리스 없는 PR, D53): 위 릴리스 뒤 홍보 페이지 문구 한 줄만 고친 PR을 `docs(site): …` 커밋으로 열어 합친다.
@@ -417,12 +417,12 @@ L1~L3은 릴리스마다 하고, L4~L8은 첫 릴리스가 공개된 뒤에 한�
     (기본 브랜치, tag 그 태그). Release의 "출처 증명을 lmp update와 똑같이 확인" 단계가 실패하면 그 로그(인증서 신원)를 보낸다.
 - [ ] **L2 받은 파일 확인과 설치** (필수)
   - 하기: 빈 폴더에서 두 파일을 받아 README "미리 빌드한 실행 파일" 절차대로:
-    `gh attestation verify lmp-x86_64-linux --repo kost0806/popup-editor`, `sha256sum -c lmp-x86_64-linux.sha256`,
+    `gh attestation verify lmp-x86_64-linux --repo kost0806/let-me-prompt`, `sha256sum -c lmp-x86_64-linux.sha256`,
     `./lmp-x86_64-linux --version`, `./lmp-x86_64-linux --install` → `cat ~/.local/share/lmp/install.toml`.
   - 기대: 증명 확인 통과, sha256 OK, `lmp <그 버전>`, 설치 기록에 `method = "release"`. Ubuntu 24.04에서 그대로 실행된다(glibc 2.34 이상).
   - 실패하면: 명령 출력 전체.
 - [ ] **L3 받는 주소의 리다이렉트 호스트** (필수, UPD-3)
-  - 하기: `curl -sI https://github.com/kost0806/popup-editor/releases/download/v0.1.0/lmp-x86_64-linux | grep -i '^location'`.
+  - 하기: `curl -sI https://github.com/kost0806/let-me-prompt/releases/download/v0.1.0/lmp-x86_64-linux | grep -i '^location'`.
   - 기대: `release-assets.githubusercontent.com` 또는 `objects.githubusercontent.com`. 다른 호스트면 `update::ALLOWED_HOSTS`에 더해야 한다.
 - [ ] **L4 `lmp update --check`** (필수, UPD-1·3)
   - 하기: 최신 버전을 설치한 채 `lmp update --check; echo $?`.
