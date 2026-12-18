@@ -793,13 +793,14 @@ echo "\$*" >>"$T/cargo.log"
 root="\$HOME/.cargo"; prev=""
 for a in "\$@"; do [ "\$prev" = --root ] && root="\$a"; prev="\$a"; done
 /bin/mkdir -p "\$root/bin" && /bin/cp "$1" "\$root/bin/.lmp.new" && /bin/mv "\$root/bin/.lmp.new" "\$root/bin/lmp" || exit 1
-printf '[v1]\\n"lmp 9.9.9 (git+https://github.com/kost0806/popup-editor?tag=v9.9.9#0)" = ["lmp"]\\n' >"\$root/.crates.toml"
+printf '[v1]\\n"lmp 9.9.9 (git+https://github.com/kost0806/let-me-prompt?tag=v9.9.9#0)" = ["lmp"]\\n' >"\$root/.crates.toml"
 EOS
   chmod +x "$T/fake/cargo"
   : >"$T/cargo.log"
 }
 
-# crates_toml <설치 폴더>: cargo가 그 폴더에 lmp를 설치했다고 적은 .crates.toml.
+# crates_toml <설치 폴더>: cargo가 그 폴더에 lmp를 설치했다고 적은 .crates.toml. 저장소 이름이 바뀌기 전(popup-editor)에
+# 설치한 기록으로 둔다: 그래도 cargo 설치 폴더로 보고, 새 이름 주소로 설치한다 (D54).
 crates_toml() {
   printf '[v1]\n"lmp %s (git+https://github.com/kost0806/popup-editor#0)" = ["lmp"]\n' "$CUR_VER" >"$1/.crates.toml"
 }
@@ -816,7 +817,7 @@ t_update_cargo() {
   run_lmp update --yes </dev/null
   expect_rc 0 || return 1
   # ~/.local/bin/lmp는 lmp --install이 복사한 파일이라 cargo 설치 폴더가 아니다: 기본 폴더를 --root로 준다.
-  grep -qx "install --git https://github.com/kost0806/popup-editor --tag v9.9.9 --locked --force --root $T/home/.cargo" "$T/cargo.log" \
+  grep -qx "install --git https://github.com/kost0806/let-me-prompt --tag v9.9.9 --locked --force --root $T/home/.cargo" "$T/cargo.log" \
     || fail "cargo 인자: $(cat "$T/cargo.log")" || return 1
   cmp -s "$T/new" "$T/home/.cargo/bin/lmp" || fail "cargo가 설치한 곳에서 읽지 않음" || return 1
   cmp -s "$T/new" "$T/$LBIN" || fail "설치한 lmp를 바꾸지 않음" || return 1
@@ -827,7 +828,7 @@ t_update_cargo() {
   cp "$BIN" "$T/$LBIN"; : >"$T/cargo.log"
   EXTRA+=("CARGO_INSTALL_ROOT=$T/croot"); run_lmp update --yes </dev/null
   expect_rc 0 || return 1
-  grep -qx "install --git https://github.com/kost0806/popup-editor --tag v9.9.9 --locked --force --root $T/croot" "$T/cargo.log" \
+  grep -qx "install --git https://github.com/kost0806/let-me-prompt --tag v9.9.9 --locked --force --root $T/croot" "$T/cargo.log" \
     || fail "CARGO_INSTALL_ROOT: $(cat "$T/cargo.log")" || return 1
   cmp -s "$T/new" "$T/croot/bin/lmp" && cmp -s "$T/new" "$T/$LBIN" || fail "CARGO_INSTALL_ROOT에서 읽지 않음"
 }
@@ -842,7 +843,7 @@ t_update_cargo_inplace() {
   fake_cargo "$T/new"
   run_lmp update --yes </dev/null
   expect_rc 0 || return 1
-  grep -qx "install --git https://github.com/kost0806/popup-editor --tag v9.9.9 --locked --force --root $T/home/.local" "$T/cargo.log" \
+  grep -qx "install --git https://github.com/kost0806/let-me-prompt --tag v9.9.9 --locked --force --root $T/home/.local" "$T/cargo.log" \
     || fail "cargo 인자: $(cat "$T/cargo.log")" || return 1
   expect_out "설치한 lmp가 있는 곳" || return 1
   cmp -s "$T/new" "$T/$LBIN" || fail "바뀌지 않음" || return 1
@@ -976,9 +977,9 @@ t_update_attestation() {
   upd_case update_attestation || return 1
   mkdir -p "$T/tmp"; EXTRA+=("TMPDIR=$T/tmp")
   fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
-  local id="https://github.com/kost0806/popup-editor/.github/workflows/release.yml@refs/tags/v9.9.9"
+  local id="https://github.com/kost0806/let-me-prompt/.github/workflows/release.yml@refs/tags/v9.9.9"
   # 만료된 토큰 (API 401, 종료 코드 1): 멈춘다.
-  fake_gh 2.89.0 1 "Error: failed to fetch attestations from kost0806/popup-editor: HTTP 401: Bad credentials"
+  fake_gh 2.89.0 1 "Error: failed to fetch attestations from kost0806/let-me-prompt: HTTP 401: Bad credentials"
   run_lmp update --yes </dev/null
   expect_rc 1 || return 1
   expect_out "빌드 출처 증명을 확인하지 못했습니다" || return 1
@@ -991,7 +992,7 @@ t_update_attestation() {
   [[ -z "$(ls -A "$T/tmp")" ]] || fail "TMPDIR에 남음: $(ls -A "$T/tmp")" || return 1
   grep -qxF "GH_HOST= --version" "$T/gh.log" || fail "gh --version: $(cat "$T/gh.log")" || return 1
   sed -E "s#^(GH_HOST=[^ ]* attestation verify )$T/tmp/lmp-update\.[0-9]+\.[0-9]+\.[0-9]+/#\1TMP/#" "$T/gh.log" \
-    | grep -qxF "GH_HOST=github.com attestation verify TMP/lmp-x86_64-linux --repo kost0806/popup-editor --cert-identity $id" \
+    | grep -qxF "GH_HOST=github.com attestation verify TMP/lmp-x86_64-linux --repo kost0806/let-me-prompt --cert-identity $id" \
     || fail "gh verify 인자: $(cat "$T/gh.log")" || return 1
   ! grep -qE " auth |--hostname|--signer-workflow|--source-ref" "$T/gh.log" || fail "2.49에 없는 인자·auth status: $(cat "$T/gh.log")" || return 1
   [[ "$(wc -l <"$T/gh.log")" == 2 ]] || fail "gh 호출: $(cat "$T/gh.log")" || return 1
@@ -1054,8 +1055,8 @@ t_update_asset_url() {
   fr_asset "$T/new" 9.9.9
   local bad
   for bad in "/attacker/x/releases/download/v9.9.9/lmp-x86_64-linux" \
-             "/kost0806/popup-editor/releases/download/v9.9.8/lmp-x86_64-linux" \
-             "/kost0806/popup-editor/releases/download/v9.9.9/lmp-x86_64-linux.exe"; do
+             "/kost0806/let-me-prompt/releases/download/v9.9.8/lmp-x86_64-linux" \
+             "/kost0806/let-me-prompt/releases/download/v9.9.9/lmp-x86_64-linux.exe"; do
     fr_release 9.9.9 "$T/new" "" "$FR_URL$bad"
     fr_route "$bad" '{"file": "asset"}'
     run_lmp update --yes </dev/null
@@ -1065,7 +1066,7 @@ t_update_asset_url() {
     cmp -s "$BIN" "$T/$LBIN" || fail "바뀜 ($bad)" || return 1
   done
   # 다른 호스트(허용 목록 안이어도)를 가리키는 실행 파일 주소.
-  fr_release 9.9.9 "$T/new" "" "https://github.com/kost0806/popup-editor/releases/download/v9.9.9/lmp-x86_64-linux"
+  fr_release 9.9.9 "$T/new" "" "https://github.com/kost0806/let-me-prompt/releases/download/v9.9.9/lmp-x86_64-linux"
   run_lmp update --yes </dev/null
   expect_rc 1 || return 1
   expect_out "주소가 이 저장소·태그의 것이 아닙니다" || return 1

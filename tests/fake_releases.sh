@@ -5,7 +5,7 @@
 #   fr_start <폴더>                 서버를 띄운다. FR_DIR·FR_URL·FR_PID
 #   fr_asset <파일> <버전> [--version 종료 코드]   가짜 lmp 실행 파일 (셸 스크립트 + lmp 표식)
 #   fr_release <버전> <자산 파일>   /latest(JSON)와 자산 두 개. 자산 주소는 진짜와 같은 모양(D42 ④):
-#                                   $FR_URL/kost0806/popup-editor/releases/download/v<버전>/lmp-x86_64-linux(.sha256).
+#                                   $FR_URL/kost0806/let-me-prompt/releases/download/v<버전>/lmp-x86_64-linux(.sha256).
 #                                   그 경로를 FR_ASSET·FR_SHA에 둔다 (fr_route·fr_requests에 씀)
 #   fr_route <경로> <JSON>          경로 하나를 바꾼다 (예: 302 리다이렉트, 404)
 #   fr_requests <경로>              그 경로로 온 요청 수
@@ -54,7 +54,7 @@ EOF
 # (경로 제공은 그대로). 크기·주소가 다른 릴리스 시험용.
 fr_release() {
   local ver="$1" asset="$2" size
-  FR_ASSET="/kost0806/popup-editor/releases/download/v$ver/lmp-x86_64-linux"
+  FR_ASSET="/kost0806/let-me-prompt/releases/download/v$ver/lmp-x86_64-linux"
   FR_SHA="$FR_ASSET.sha256"
   cp "$asset" "$FR_DIR/asset"
   (cd "$FR_DIR" && sha256sum asset | sed 's/  asset$/  lmp-x86_64-linux/' >asset.sha256)

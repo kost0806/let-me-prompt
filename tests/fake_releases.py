@@ -6,7 +6,7 @@
 - 127.0.0.1의 빈 포트에 뜨고 그 번호를 <폴더>/port에 쓴다.
 - 경로마다 할 일은 <폴더>/routes.json (요청마다 다시 읽으므로 시험 도중 바꿔도 된다):
     {"/latest": {"status": 200, "file": "latest.json"},
-     "/kost0806/popup-editor/releases/download/v9.9.9/lmp-x86_64-linux": {"status": 302, "location": "https://evil.example/x"}}
+     "/kost0806/let-me-prompt/releases/download/v9.9.9/lmp-x86_64-linux": {"status": 302, "location": "https://evil.example/x"}}
   "file"은 <폴더> 안 파일 이름, "delay"는 응답 전에 기다릴 초 (시간 초과 시험). 없는 경로는 404.
   "stream_mb": N  → Content-Length 없이 N MiB를 보내고 연결을 닫는다 (크기 한도 시험). 보낸 바이트 수를
                     <폴더>/sent.log에 계속 덮어쓴다 (받는 쪽이 끊으면 거기서 멈춤).

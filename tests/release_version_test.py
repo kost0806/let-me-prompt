@@ -330,7 +330,7 @@ class MarkLatest(unittest.TestCase):
                 self.assertIn("v9.8.7", y)
                 self.assertNotIn("v9.8.7", x)
         self.assertEqual(read(site).count("v9.8.7"), 5)  # 배지·바닥글은 주소와 글자에 하나씩
-        self.assertIn('href="https://github.com/kost0806/popup-editor/releases/tag/v9.8.7">v9.8.7</a>', read(site))
+        self.assertIn('href="https://github.com/kost0806/let-me-prompt/releases/tag/v9.8.7">v9.8.7</a>', read(site))
         self.assertIn("--tag v9.8.7 --locked", read(site))
         self.assertTrue(read(req).splitlines()[0].endswith("최신 v9.8.7)"))
         # 두 번째는 바꿀 것이 없다.
