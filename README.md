@@ -53,14 +53,18 @@ GitHub Actions가 빌드한 파일인지. sha256 파일은 같은 곳에서 함�
 
 1. 실행 파일을 `~/.local/bin/lmp`에 복사합니다 (이미 그 자리에서 실행했으면 건너뜀).
    그 자리에 Let Me Prompt가 아닌 다른 프로그램(예: LAMMPS의 `lmp`)이 있으면 덮어쓰지 않고 멈춥니다.
-2. 앱 목록 항목과 아이콘을 설치합니다:
+2. 같은 폴더에 `lmp`를 가리키는 링크 `~/.local/bin/lmp-notepad`를 만듭니다. Claude Code가 GUI 에디터로 알아보는
+   이름이라, 이 이름으로 띄우면 편집하는 동안 Claude Code 대화가 그대로 보입니다 (아래 "에디터로 등록").
+   그 자리에 다른 파일이 있으면 두고, `VISUAL`은 `lmp` 그대로 씁니다.
+3. 앱 목록 항목과 아이콘을 설치합니다:
    `~/.local/share/applications/lmp.desktop`, `~/.local/share/icons/hicolor/scalable/apps/lmp.svg`
    (`XDG_DATA_HOME`을 따름). 앱 목록의 Let Me Prompt 아이콘은 설정 창을 엽니다.
-3. GTK 버전이 최소 요구보다 낮으면 알려 줍니다.
-4. GNOME이면 `center-new-windows` 상태를 보여 주고, 꺼져 있으면 켤지 묻습니다 (기본 아니요).
-5. 셸 설정에 넣을 `VISUAL` 줄을 보여 주고, 원하면 쓰는 셸(`$SHELL`) 설정에 추가합니다 (기본 아니요).
+4. GTK 버전이 최소 요구보다 낮으면 알려 줍니다.
+5. GNOME이면 `center-new-windows` 상태를 보여 주고, 꺼져 있으면 켤지 묻습니다 (기본 아니요).
+6. 셸 설정에 넣을 `VISUAL` 줄을 보여 주고, 원하면 쓰는 셸(`$SHELL`) 설정에 추가합니다 (기본 아니요).
    bash는 `~/.bashrc`, zsh는 `~/.zshrc`(`ZDOTDIR`), fish는 `~/.config/fish/conf.d/lmp.fish`.
    추가한 줄은 `# >>> lmp (Let Me Prompt) >>>` 표식으로 감싸서 `lmp --uninstall`이 그 부분만 지웁니다.
+   예전 버전이 넣은 줄(`lmp` 한 줄)이 있으면 같은 질문으로 그 자리에서 바꿉니다. 표식 사이를 직접 고쳤으면 건드리지 않습니다.
 
 옵션:
 
@@ -78,27 +82,48 @@ GitHub Actions가 빌드한 파일인지. sha256 파일은 같은 곳에서 함�
 
 ### 에디터로 등록 (`VISUAL`)
 
-Claude Code와 Codex는 `VISUAL` → `EDITOR` 순서로 에디터를 찾습니다.
+Claude Code와 Codex는 `VISUAL` → `EDITOR` 순서로 에디터를 찾습니다. `lmp --install`이 넣는 줄은 이렇습니다.
 
 ```sh
-export VISUAL="$HOME/.local/bin/lmp"          # bash·zsh
-set -gx VISUAL "$HOME/.local/bin/lmp"         # fish
+# bash·zsh
+export VISUAL="$HOME/.local/bin/lmp"
+if [ -n "$WAYLAND_DISPLAY$DISPLAY" ]; then VISUAL="$HOME/.local/bin/lmp-notepad"; fi
 ```
 
+```fish
+# fish
+set -gx VISUAL "$HOME/.local/bin/lmp"
+if test -n "$WAYLAND_DISPLAY$DISPLAY"; set -gx VISUAL "$HOME/.local/bin/lmp-notepad"; end
+```
+
+- **화면이 있으면 `lmp-notepad`**: `lmp --install`이 만든, `lmp`를 가리키는 링크입니다. Claude Code는 에디터 이름을 보고
+  GUI 에디터(`code`, `gedit`, `notepad` 등)인지 정합니다. `lmp` 이름 그대로면 터미널 에디터로 보고 창을 닫을 때까지
+  대화 화면을 비웁니다. `lmp-notepad`로 띄우면 VS Code처럼 대화가 그대로 보이고 입력창 자리에
+  `Save and close the editor to continue…`가 뜹니다. Codex와 git은 이름과 상관없이 똑같이 동작합니다.
+- **화면이 없으면(SSH) `lmp`**: lmp가 `vi` 같은 대체 에디터로 넘기는데(아래 "화면이 없을 때"), Claude Code가 GUI 에디터로
+  보면 터미널을 넘겨주지 않아 대체 에디터가 제대로 동작하지 않습니다. 화면 판단은 lmp와 같습니다
+  (`WAYLAND_DISPLAY`·`DISPLAY` 중 하나라도 비어 있지 않음).
 - 분자동역학 프로그램 LAMMPS의 실행 파일도 이름이 `lmp`라서, `lmp` 대신 절대 경로를 씁니다.
 - `VISUAL`은 git 커밋 메시지 등 다른 프로그램도 씁니다. Claude Code·Codex에서만 쓰려면 `VISUAL` 대신 별칭을 넣으세요:
 
   ```sh
-  alias claude='VISUAL="$HOME/.local/bin/lmp" claude'
+  if [ -n "$WAYLAND_DISPLAY$DISPLAY" ]; then alias claude='VISUAL="$HOME/.local/bin/lmp-notepad" claude'; else alias claude='VISUAL="$HOME/.local/bin/lmp" claude'; fi
   alias codex='VISUAL="$HOME/.local/bin/lmp" codex'
   ```
 
   fish:
 
   ```fish
-  function claude; VISUAL=$HOME/.local/bin/lmp command claude $argv; end
+  function claude; if test -n "$WAYLAND_DISPLAY$DISPLAY"; VISUAL=$HOME/.local/bin/lmp-notepad command claude $argv; else; VISUAL=$HOME/.local/bin/lmp command claude $argv; end; end
   function codex; VISUAL=$HOME/.local/bin/lmp command codex $argv; end
   ```
+
+- 예전 버전에서 설치했으면 `lmp --install`을 한 번 더 실행하면 링크를 만들고 셸 설정의 줄을 바꿉니다
+  (`lmp update`는 링크만 만들고 셸 설정은 안내만 합니다). 셸 설정을 직접 관리하면 위 줄로 바꾸세요.
+  v0.1.1까지의 `lmp --install`은 링크를 만들지 않으므로, 그 버전에서 위 줄을 쓰려면 링크를 직접 만드세요:
+  `ln -s lmp ~/.local/bin/lmp-notepad`
+- 이 이름 판별은 Claude Code가 정한 것이라 바뀔 수 있습니다. 바뀌어도 `lmp-notepad`는 `lmp`와 똑같이 편집하고 저장합니다
+  (그때는 다시 편집하는 동안 대화 화면이 가려질 수 있습니다).
 
 ### GNOME에서 창을 모니터 가운데에 (`center-new-windows`)
 
@@ -209,7 +234,7 @@ lmp update --skip-attestation  # 빌드 출처 증명이 실패해도 바꾼다 
 ## 삭제
 
 ```sh
-lmp --uninstall              # 실행 파일, 앱 목록 항목, 아이콘, 셸 설정에 넣은 줄, 설치 기록·업데이트 전 실행 파일
+lmp --uninstall              # 실행 파일, lmp-notepad 링크, 앱 목록 항목, 아이콘, 셸 설정에 넣은 줄, 설치 기록·업데이트 전 실행 파일
 lmp --uninstall --purge      # 위 + 기록·이미지·설정·상태 폴더 (목록을 보여 주고 확인)
 ```
 

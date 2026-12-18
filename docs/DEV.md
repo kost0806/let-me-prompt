@@ -91,7 +91,7 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 cargo test                          # 단위 테스트 (278개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
-python3 -I tests/release_version_test.py   # 릴리스 버전 계산(tools/release_version.py, D48). cargo 빌드·시험 뒤에 (오프라인 cargo metadata, 리눅스 crate만: --filter-platform)
+python3 -I tests/release_version_test.py   # 릴리스 버전 계산(tools/release_version.py, D48·D51). cargo 빌드·시험 뒤에 (오프라인 cargo metadata, 리눅스 crate만: --filter-platform)
 
 cargo build --release
 tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (154개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
@@ -1553,12 +1553,21 @@ src/fallback.rs  화면 없을 때 대체 에디터 exec (INS-6)
 tests/install.sh        설치·삭제·대체 에디터 통합 테스트 (화면 필요 없음, 임시 HOME, 가짜 gsettings·vi)
 tests/gtk_min_version.py 실행 파일이 부르는 GTK·GLib·Pango 함수의 도입 버전 (INS-5)
 .github/workflows/ci.yml       push·PR: fmt, clippy -D warnings, test, 릴리스 버전 시험, 최소 GTK 확인, install.sh, integration.sh(Xvfb)
-.github/workflows/bump.yml     "릴리스 만들기"(수동): 새 버전 계산 → 버전 커밋·주석 태그 → 한 번에 push → release.yml을 태그 ref로 실행 (D48)
+.github/workflows/labeler.yml  PR(pull_request_target): 커밋 메시지(Conventional Commits, AGENTS.md)로 릴리스 라벨 하나 붙이기 (D52·D53)
+.github/workflows/bump.yml     "릴리스 만들기"(PR을 합친 커밋의 CI 성공 뒤 자동, 또는 수동): plan 잡(읽기 권한) 합쳐진 PR의 라벨로 자리 정하기 →
+                               release 잡 새 버전 계산 → 버전 커밋·주석 태그 → 한 번에 push → release.yml을 태그 ref로 실행 (D48·D51).
+                               릴리스하지 않을 때(모두 release:none) site/가 바뀌었으면 site 잡이 pages.yml 실행 (D53)
 .github/workflows/release.yml  v* 태그(push 또는 bump.yml의 실행): build 잡(읽기 권한) 버전 확인 → 시험 → release 빌드 → 아티팩트(+ 릴리스 노트),
-                               publish 잡(쓰기 권한, gh만) 출처 증명 → 초안에 lmp-x86_64-linux + .sha256 → (draft가 아니면) 공개
-tools/release_version.py       bump.yml이 쓰는 버전 계산·Cargo.toml/Cargo.lock 버전 줄 바꾸기 (표준 라이브러리만)
+                               publish 잡(쓰기 권한, gh만) 출처 증명 → 초안에 lmp-x86_64-linux + .sha256 → (draft가 아니면) 공개,
+                               site 잡 (Latest로 공개했으면) pages.yml 실행
+.github/workflows/pages.yml    홍보 페이지 배포: release.yml이 부름(태그의 site/), 또는 수동
+.github/pull_request_template.md  PR 본문 양식 (커밋 규칙·릴리스 노트 안내)
+AGENTS.md                      사람·에이전트가 따르는 커밋 메시지·PR·릴리스 규칙
+tools/release_version.py       버전 계산, 커밋 메시지 → 자리(labeler.yml), PR 라벨 → 자리, Cargo.toml/Cargo.lock 버전 줄, 최신 릴리스 표시, 노트 옮기기 (표준 라이브러리만)
 tests/release_version_test.py  위 스크립트 시험 (unittest, 진짜 Cargo.toml·Cargo.lock 사본으로 cargo metadata --locked --offline --filter-platform x86_64-unknown-linux-gnu,
-                               set의 출력 문자열, 워크플로의 태그 정규식이 TAG_RE와 같은지)
+                               진짜 홍보 페이지·요구사항 사본의 최신 릴리스 표시, set·mark-latest의 출력 문자열,
+                               커밋 메시지 분류, 워크플로의 태그 정규식이 TAG_RE와 같은지, labeler.yml의 라벨이 RELEASE_LABELS와 같은지,
+                               AGENTS.md의 type 표가 COMMIT_TYPES와 같은지)
 ```
 
 `main.rs`의 순서: ① `fallback::exec_if_headless()` (GTK·환경 변수 설정보다 먼저) ② `cli::run_terminal_mode()`
@@ -1571,12 +1580,21 @@ tests/release_version_test.py  위 스크립트 시험 (unittest, 진짜 Cargo.t
   `canonicalize`가 같으면(이미 그 자리에서 실행) 건너뛴다. 그 자리의 파일에 `StartupWMClass=lmp`
   바이트(내장 `.desktop` 내용이라 lmp 실행 파일에는 늘 있음)가 없으면 다른 프로그램(LAMMPS `lmp`, D9)으로 보고
   덮어쓰지 않고 1로 끝난다. `--uninstall`도 그런 파일은 지우지 않는다.
+- **Claude Code용 링크 (D50)**: `~/.local/bin/lmp-notepad` → `lmp` 상대 심볼릭 링크 (`install::ensure_gui_link`). 상대 경로라 `lmp update`가
+  rename으로 바꾼 실행 파일, cargo 설치를 가리키는 `lmp` 링크를 그대로 따라간다. 상태는 `install::gui_link_state`:
+  `lmp` 또는 `~/.local/bin/lmp`(절대)를 가리키는 링크면 설치가 만든 것(가리키는 곳이 없어도), 그 밖의 파일·링크는 건드리지 않고
+  알리며 셸 줄은 `lmp` 한 줄로 쓴다. 다른 프로그램이 `~/.local/bin/lmp`에 있으면(D9) 그 전에 멈추므로 링크도 없다.
+  lmp는 `argv[0]`을 보지 않으므로(`args_os().skip(1)`, `current_exe()`는 링크를 푼 경로) 이 이름으로 실행해도 똑같다.
 - `.desktop`·아이콘은 `include_str!`/`include_bytes!`로 내장(`data/`). `Exec=`의 첫 낱말만 설치한 절대 경로로 바꾼다
   (Desktop Entry 인용 규칙: 공백 등이 있으면 큰따옴표, `%`는 `%%`). `XDG_DATA_HOME`(절대 경로일 때) 아래에 둔다.
   `~/.local/bin`은 XDG 변수가 없어 언제나 `$HOME/.local/bin`.
 - 셸 설정: `$SHELL`의 이름으로 bash(`~/.bashrc`)·zsh(`$ZDOTDIR/.zshrc`)·fish(`$XDG_CONFIG_HOME/fish/conf.d/lmp.fish`) 중 하나.
-  넣는 내용은 `# >>> lmp (Let Me Prompt) >>>` … `# <<< lmp (Let Me Prompt) <<<` 사이 한 줄이고, 파일이 비어 있지 않으면
-  앞에 빈 줄 하나를 둔다. 삭제는 표식 사이와 그 앞 빈 줄 하나만 지워 원래 바이트로 돌아간다 (원래 파일이 줄바꿈으로
+  넣는 내용은 `# >>> lmp (Let Me Prompt) >>>` … `# <<< lmp (Let Me Prompt) <<<` 사이 세 줄(`VISUAL=…/lmp`, 설명 주석,
+  화면이 있으면 `…/lmp-notepad`로 바꾸는 `if` 한 줄, D50. 링크를 쓸 수 없으면 예전처럼 첫 줄만)이고, 파일이 비어 있지 않으면
+  앞에 빈 줄 하나를 둔다. bash·zsh의 `if`는 조건이 거짓이어도 상태 0으로 끝난다(셸 설정 끝에 있어도 첫 프롬프트가 실패로 보이지 않게).
+  표식 사이가 이 버전이 넣는 줄의 다른 쪽(예전 한 줄 등, `Shell::is_known_body`)이면 같은 질문으로 그 자리에서 바꾸고
+  (`install::replace_block`, 뒤에 블록이 더 있으면 지움), 손으로 고친 블록·짝이 맞지 않는 표식은 건드리지 않고 알린다.
+  `--install --refresh`(업데이트)는 링크가 없으면 만들고, 셸 설정에 예전 줄이 있으면 `lmp --install`을 안내만 한다. 삭제는 표식 사이와 그 앞 빈 줄 하나만 지워 원래 바이트로 돌아간다 (원래 파일이 줄바꿈으로
   끝났을 때. 아니면 줄바꿈 하나가 남는다). 끝 표식이 없으면 건드리지 않는다. 원래 권한을 유지한다.
   **심볼릭 링크(stow 등 dotfile 관리 도구, D36)면 링크는 그대로 두고 가리키는 실제 파일을 고친다** (`install::rewrite_keep_mode`).
   끊긴 링크면 고치지 않는다 (링크를 일반 파일로 바꾸지 않게). **하드 링크가 있는 파일(nlink > 1)은 inode를 바꾸지 않게
@@ -1586,6 +1604,40 @@ tests/release_version_test.py  위 스크립트 시험 (unittest, 진짜 Cargo.t
   (설치 모드는 GTK를 초기화하지 않는다). `gsettings`가 없거나 스키마가 없으면 안내만.
 - 질문은 `isatty(0)`일 때만 읽는다. `--yes`는 모두 예, 터미널이 아니면 모두 아니요(안내만). 답은 `y`/`yes`/`예`/`네`/`ㅛ`.
 - 설치·삭제 모드에서는 모르는 옵션을 오류(코드 2)로 본다 (사람이 직접 치는 명령이라서. 편집 모드의 INT-9와 다름).
+
+### Claude Code의 에디터 판별 (D50)
+
+사용자 보고: Claude Code에서 `Ctrl+G`로 lmp를 띄우면 창을 닫을 때까지 Claude Code 화면이 통째로 사라진다. VS Code는 대화가 보이고
+입력창 자리에 "Save and close the editor to continue…"가 뜬다. Codex는 괜찮다.
+
+- **판별**: Claude Code 2.1.112(cli.js가 들어 있던 마지막 npm 배포)의 소스에서 확인. `VISUAL`(없으면 `EDITOR`) 첫 낱말의
+  `basename`에 `["code","cursor","windsurf","codium","subl","atom","gedit","notepad++","notepad"]` 중 하나가 **들어 있으면**(부분 문자열)
+  GUI 에디터다. 정확히 `code`·`subl`이면 `code -w`·`subl --wait`로 바꿔 실행한다. 바꾸는 설정·환경 변수는 없다.
+  - 터미널 에디터: Ink의 `enterAlternateScreen()`(그리기 멈춤, 원시 모드 끄기, kitty 키보드·modifyOtherKeys 되돌림, 마우스 추적 끔,
+    `ESC[?1049h`(전체 화면 모드면 이미 대체 화면), `ESC[2J`)로 화면을 비운 뒤 `spawnSync(…, {stdio: "inherit"})`, 끝나면 되돌리고 다시 그린다.
+  - GUI 에디터: `pause()`(그리기만 멈춤)와 `suspendStdin()`(원시 모드 끄기)만 하고 같은 `spawnSync`. 화면·마우스 추적·키보드 모드는 그대로다.
+    입력창 자리에 "Save and close the editor to continue…". (2.1.352는 이때 마우스 추적·포커스 알림(`ESC[?1000l`~`?1006l`, `?1004l`)은 끄지만
+    kitty 키보드(`ESC[<u`)·modifyOtherKeys(`ESC[>4m`)·bracketed paste(`?2004l`)·대체 화면은 되돌리지 않는다. 터미널 에디터 쪽은 모두 되돌린다.
+    아래 의사 터미널 기록에서 `Ctrl+G` 뒤 에디터가 시작하기 전까지 보낸 문자열로 확인.)
+  - 파일을 줄 번호와 함께 여는 경로(대화 기록 화면의 `v` 등)는 GUI 에디터를 `detached`·`stdio: "ignore"`로 띄우고 기다리지 않는다.
+    인자는 `code` 계열이 `-g 파일:줄`, `subl`이 `파일:줄`, 나머지는 파일 하나. 터미널 에디터는 대체 화면에서 기다린다(vi 계열은 `+줄`).
+- **2.1.352에서 확인** (네이티브 바이너리라 소스는 못 봄): 격리한 HOME·가짜 API 키·닿지 않는 `ANTHROPIC_BASE_URL`로 의사 터미널에서 띄우고
+  `Ctrl+G`를 보낸 뒤, 에디터가 떠 있는 동안의 화면을 pyte로 재현했다. 가짜 에디터 이름별 결과:
+  `lmp`·`zed`·`kate`는 빈 화면, `code`·`lmp-code`·`gedit`·`subl`·`lmp-notepad`·`lmp-atom`은 대화와 "Save and close…".
+  받은 인자: `code`·`lmp-code`는 `-g 파일:1`, `subl`은 `파일:1`, 나머지는 `파일`. 실제 lmp(Xvfb)도 `lmp-notepad` 링크로 띄우면 대화가 보이고,
+  창을 닫으면(SIGTERM 저장 종료) 고친 글이 입력창에 들어온다.
+- **이름**: `lmp-notepad`. `notepad`는 파일 하나만 받는 이름이라 lmp의 인자 해석(INT-1)을 바꾸지 않아도 된다. `notepad` 그대로는 wine 등의
+  명령과 겹치고, `gedit`·`atom`은 다른 실제 에디터 이름이라 헷갈린다. 대화 기록 화면의 "v to open in …" 안내는 이름이 8자를 넘어 "editor"로 나온다.
+- **화면이 없을 때는 `lmp`**: GUI로 보면 Claude Code가 터미널을 넘겨주지 않으므로(위), INS-6의 `vi`가 제대로 동작하지 않는다.
+  전체 화면 모드(이 시험의 2.1.352는 시작할 때 `ESC[?1049h`)면 `vi`가 끝내며 보낸 `ESC[?1049l`로 터미널은 일반 화면으로 돌아가는데
+  Claude Code는 대체 화면인 줄 알고 바뀐 줄만 그린다. vi처럼 대체 화면을 오가는 가짜 에디터로 확인: 터미널 에디터 이름이면 Claude Code가
+  대체 화면으로 돌아가 다시 다 그리지만, `lmp-notepad`면 일반 화면에 입력창 네 줄만 남고 대화가 사라진다. kitty 키보드·modifyOtherKeys를
+  쓰는 터미널(kitty, WezTerm, foot 등)에서는 `vi`가 키를 CSI u 꼴로 받을 수 있다 (2.1.112는 마우스 추적까지 켜 둔 채).
+  lmp가 대신 터미널을 정리하고 되돌릴 수도 없다 (Claude Code가 켜 둔 모드를 알 수 없고, 끈 모드를 Claude Code가 다시 켜지 않는다).
+  그래서 셸 설정 줄이 lmp와 같은 기준(`fallback::has_display`의 두 변수)으로 셸을 시작할 때 고른다. 셸을 시작한 뒤 `DISPLAY`를 바꾸는
+  경우만 어긋난다.
+- **Codex**: 에디터 이름을 보지 않는다 (사용자 확인: 원래 대화가 보임). git도 이름을 보지 않는다.
+- Claude Code가 판별을 바꾸면 `lmp-notepad`는 `lmp`와 똑같이 편집·저장하고 화면만 예전처럼 가려진다 (실기기 확인 E1).
 
 ### 최소 GTK 버전 (INS-5): `install::MIN_GTK` = 4.14
 
@@ -1627,7 +1679,7 @@ tests/release_version_test.py  위 스크립트 시험 (unittest, 진짜 Cargo.t
 
 ```sh
 cargo build --release
-tests/install.sh                  # 40개 (업데이트 23개 포함, 끝에 "통과 N, 실패 N, 건너뜀 N"). 대화형 질문은 util-linux `script`로 의사 터미널을 만들어 확인
+tests/install.sh                  # 43개 (업데이트 23개 포함, 끝에 "통과 N, 실패 N, 건너뜀 N"). 대화형 질문은 util-linux `script`로 의사 터미널을 만들어 확인
 tests/install.sh fallback_exec    # 일부만, KEEP=1이면 임시 폴더를 남김
 tests/gtk_min_version.py -v       # 버전별 함수 목록
 actionlint .github/workflows/*.yml
@@ -1642,25 +1694,61 @@ actionlint .github/workflows/*.yml
 
 ### 릴리스
 
-릴리스는 Actions에서 만든다 (D48). **Actions → 릴리스 만들기 → Run workflow**에서 기본 브랜치를 고르고 `bump`를 고른다.
-사람이 이 버튼을 누르는 것이 외부 공개 확인이다 (D27). aarch64는 아직 없다.
+PR을 합치면 릴리스한다 (D51). PR마다 릴리스 종류 라벨 `release:major`·`release:minor`·`release:patch`·`release:none` 가운데
+**정확히 하나**가 붙는다. 라벨은 라벨러(`labeler.yml`)가 PR의 커밋 메시지로 정한다 (D52, 규칙은 [`AGENTS.md`](../AGENTS.md)).
+라벨이 붙은 PR을 사람이 합치는 것이 외부 공개 확인이다 (D27). `release:none` PR(문서·CI·시험 등, 내려받는 프로그램이 그대로)만으로는,
+그리고 기본 브랜치에 PR 없이 push한 커밋만으로는 릴리스하지 않는다 (D53). 1.0 전에는 major도 minor만큼 올린다 (D53). aarch64는 아직 없다.
 
-- `bump` = `patch`·`minor`·`major`. 새 버전 = 정확히 `vX.Y.Z` 모양인 태그 가운데 가장 높은 것(숫자로 비교: `v0.10.0` > `v0.9.3`,
-  `v1.0.0-rc.1` 같은 다른 모양은 무시, 없으면 0.0.0)을 그만큼 올린 값. 첫 릴리스는 `minor` → `v0.1.0` (Cargo.toml이 이미 0.1.0이라 버전 커밋 없이 태그만).
-- 멈추는 경우 (잡 로그에 이유): 기본 브랜치가 아닌 곳에서 실행, 실행한 커밋이 이 워크플로가 만든 릴리스 커밋이거나 이미 `vX.Y.Z` 태그가 붙음
-  (새로 릴리스할 것이 없음), 그 커밋의 CI(push) 실행이 없거나 아직 실행 중이거나 성공이 아님, 새 태그가 이미 있음, 새 버전이 Cargo.toml 버전보다 낮음.
-- 하는 일: `tools/release_version.py`로 Cargo.toml `[package]` version 줄과 Cargo.lock의 `name = "lmp"` version 줄만 바꾸고
-  `github-actions[bot]` 이름으로 "릴리스 vX.Y.Z" 커밋(바뀐 것이 없으면 건너뜀) → 주석 태그 `vX.Y.Z`("Let Me Prompt vX.Y.Z") →
-  `git push --atomic --force-with-lease=<브랜치>:<실행한 커밋>`으로 브랜치와 태그를 한 번에 (그 사이 브랜치가 움직였으면 둘 다 안 됨) →
-  `gh workflow run release.yml --ref vX.Y.Z -f draft=<입력>`(실패하면 몇 번 다시). 잡 요약에 단계별 실제 결과와 링크를 남긴다.
+- 라벨러: PR을 열거나 push하거나 누가 라벨을 바꿀 때 돈다 (`pull_request_target`). PR의 커밋(`pulls/<번호>/commits`, 250개까지,
+  합치기 커밋은 뺌)마다 제목을 Conventional Commits로 읽어 주요 변경(type 뒤 `!` 또는 꼬리말 `BREAKING CHANGE:`) major,
+  `feat` minor, `fix`·`perf`·`refactor`·`build`·`revert` patch, `docs`·`style`·`test`·`ci`·`chore` none (`revert`는 되돌린 커밋의 type이 none이면 none),
+  그 가운데 가장 큰 자리 (major > minor > patch > none, `tools/release_version.py classify-commits`의 `COMMIT_TYPES`).
+  `release:<자리>`를 붙이고 다른 릴리스 라벨은 뗀다. 형식이 틀린 커밋이 하나라도 있으면
+  릴리스 라벨을 모두 떼고 실패한다 (잡 요약에 커밋마다 판정). 라벨러가 GITHUB_TOKEN으로 바꾼 라벨은 이벤트를 만들지 않으므로 다시 돌지 않고,
+  사람이 바꾸면 다시 계산해 되돌린다. 기본 브랜치의 워크플로 파일로 돌므로, 이 파일을 더한 PR 자체에는 돌지 않는다.
+- 흐름: PR 합치기 → 기본 브랜치에 push된 그 커밋의 CI(`ci.yml`) 성공 → `bump.yml`(workflow_run) → plan 잡이 올릴 자리를 정하고 →
+  release 잡이 버전 커밋·태그 → `release.yml`이 빌드·시험·공개 → Latest면 `pages.yml`이 그 태그의 홍보 페이지를 올린다.
+- 올릴 자리: 마지막 `vX.Y.Z` 태그 뒤 기본 브랜치의 커밋(`git rev-list --first-parent`: 합치기 커밋·squash 커밋·rebase한 커밋)마다
+  GitHub의 "커밋에 연결된 PR"(`commits/<sha>/pulls`)로 PR을 찾고, 기본 브랜치에 합쳐진 PR만 번호로 하나씩 모아
+  라벨 가운데 가장 큰 자리 (major > minor > patch > none). 라벨이 없거나 여러 개인 PR이 하나라도 있으면 그 번호를 알리고 멈춘다:
+  그 PR에 라벨을 붙인 뒤 수동 실행(bump `auto`). 커밋이 300개를 넘으면 수동으로 고른다. 계산은 `tools/release_version.py bump-from-prs`.
+  1.0 전(마지막 태그가 `v0.x`이거나 아직 없음)에는 major를 minor로 바꿔 올린다 (`--last-tag`, 잡 요약에 적음).
+- 릴리스하지 않을 때: PR이 모두 `release:none`이거나 PR이 없으면 알리고 끝난다. 그때 마지막 릴리스 태그 뒤 `site/`(`site/tools` 빼고)가
+  바뀌었으면 site 잡(`actions: write`만)이 `pages.yml`을 tag 없이 기본 브랜치에서 실행해 그 끝의 `site/`를 올린다. 마지막 릴리스 뒤에
+  합친 PR이 모두 `release:none`이라 페이지에 릴리스되지 않은 기능 설명이 들어가지 않는다. 그 사이 새 커밋이 합쳐졌으면 그 실행에 맡긴다.
+- 합친 뒤 CI가 끝나기 전에 또 합치면: 앞 커밋의 실행은 브랜치 끝이 아니라서 알리고 건너뛰고, 뒤 커밋의 실행이 두 PR을 함께 본다
+  (가장 큰 자리 한 번). `concurrency`로 두 실행이 겹치지 않고, 기다리던 실행이 새 실행에 밀려 취소돼도 빠지는 PR이 없다.
+  CI가 실패하거나 취소된 커밋은 릴리스하지 않는다.
+- 수동: **Actions → 릴리스 만들기 → Run workflow**, 기본 브랜치. `bump` = `auto`(위와 같은 계산, 기본)·`patch`·`minor`·`major`(라벨을 보지 않음).
+  `draft`·`dry_run`은 수동에서만. 1.0.0은 여기서 `major`로 낸다 (수동 `major`는 1.0 전에도 major). `auto`인데 릴리스할 PR이 없으면 오류로 끝난다.
+- 새 버전 = 정확히 `vX.Y.Z` 모양인 태그 가운데 가장 높은 것(숫자로 비교: `v0.10.0` > `v0.9.3`, `v1.0.0-rc.1` 같은 다른 모양은 무시,
+  없으면 0.0.0)을 그 자리만큼 올린 값. 수동으로 고른 major는 0.x에서도 1.0.0으로 간다.
+- 멈추는 경우 (잡 로그에 이유, 자동이면 알림만 남기고 성공으로 끝나는 것은 *): 기본 브랜치가 아닌 곳에서 실행, 실행한 커밋 뒤로 브랜치가 움직임*,
+  실행한 커밋이 이 워크플로가 만든 릴리스 커밋이거나 이미 `vX.Y.Z` 태그가 붙음*, 그 커밋의 CI(push) 실행이 없거나 아직 실행 중이거나 성공이 아님,
+  합쳐진 PR이 없거나 모두 `release:none`*, 라벨이 맞지 않는 PR, 새 태그가 이미 있음, 새 버전이 Cargo.toml 버전보다 낮음, 홍보 페이지·요구사항의 최신 릴리스 표시를 못 찾음,
+  `docs/releases/next.md`와 `docs/releases/vX.Y.Z.md`가 둘 다 있음.
+- 릴리스 커밋 ("chore(release): vX.Y.Z", `github-actions[bot]`, v0.1.1까지는 "릴리스 vX.Y.Z"): `tools/release_version.py set`이 Cargo.toml `[package]` version 줄과 Cargo.lock의
+  `name = "lmp"` version 줄만, `mark-latest`가 `site/index.html`의 최신 릴리스 표시(첫 화면 배지·바닥글의 `releases/tag/vX.Y.Z">vX.Y.Z</a>` 두 곳,
+  소스 설치의 `--tag vX.Y.Z --locked` 한 곳)와 `docs/REQUIREMENTS.md` 제목 줄의 "최신 vX.Y.Z)"만 바꾼다 (개수가 다르면 멈춤, 바뀐 줄은 버전 자리만 다른지 확인).
+  `docs/releases/next.md`가 있으면 `vX.Y.Z.md`로 옮긴다(아래 "릴리스 노트"). 이 파일들 말고 바뀐 것이 있으면 멈춘다. 바꿀 것이 없으면 커밋 없이 태그만.
+  → 주석 태그 `vX.Y.Z`("Let Me Prompt vX.Y.Z") → `git push --atomic --force-with-lease=<브랜치>:<실행한 커밋>`으로 브랜치와 태그를 한 번에
+  (그 사이 브랜치가 움직였으면 둘 다 안 됨) → `gh workflow run release.yml --ref vX.Y.Z -f draft=<입력, 자동은 false>`(실패하면 몇 번 다시).
+  두 잡 모두 잡 요약에 계획(합쳐진 PR과 자리)과 단계별 실제 결과, 링크를 남긴다.
   push 전에 원격 태그 목록(`git ls-remote`)과 release.yml이 활성이고 `workflow_dispatch`가 있는지도 본다 (dry_run에서도).
 - 왜 태그 ref로 직접 실행하나: GITHUB_TOKEN으로 push한 태그는 다른 워크플로를 깨우지 않는다(workflow_dispatch는 깨운다).
   그리고 출처 증명 신원이 `release.yml@refs/tags/vX.Y.Z`여야 `lmp update`의 확인(D44 ①)이 통과한다.
+  같은 까닭으로 릴리스 커밋에는 CI가 돌지 않아 `bump.yml`이 다시 깨지 않는다.
 - `draft`(기본 꺼짐): 켜면 릴리스를 초안으로 둔다 (공개는 GitHub에서 직접). 꺼져 있으면 `release.yml`의 모든 단계가 성공한 뒤 공개한다.
-- `dry_run`: 계산과 확인(CI 결과, 태그, 버전 줄 바꾸기, 로컬 커밋·태그, `git push --dry-run`)만 하고 잡 요약에 계획을 남긴다.
+- `dry_run`: 계산과 확인(CI 결과, 태그, 버전 줄·표시 바꾸기, 로컬 커밋·태그, `git push --dry-run`)만 하고 잡 요약에 계획을 남긴다.
   원격에는 아무것도 쓰지 않고 release.yml도 부르지 않는다.
-- 본문: `docs/releases/vX.Y.Z.md`가 있으면 그것 (빌드 잡이 아티팩트에 넣어 넘김), 없으면 GitHub 자동 노트 + 설치 안내 한 단락.
-  릴리스 커밋보다 먼저 기본 브랜치에 노트를 넣어 둔다.
+- 릴리스 노트: 사용자에게 보이는 변경이면 PR에서 `docs/releases/next.md`에 적는다. 버전은 머지 때 정해지므로 그 자리는 `{{tag}}`로 쓴다
+  (`--tag {{tag}}` 등). 여러 PR이 한 릴리스에 들어가면 같은 파일에 이어 적는다. 릴리스 커밋이 `{{tag}}`를 채워 `vX.Y.Z.md`로 옮기고
+  (`release_version.py release-notes`, 다른 `{{…}}`가 남거나 비어 있으면 멈춤. CI가 PR에서 `check-notes`로 미리 확인),
+  `release.yml`이 그것을 본문으로 쓴다 (빌드 잡이 아티팩트에 넣어 넘김). 없으면 GitHub 자동 노트 + 설치 안내 한 단락.
+- 홍보 페이지: 페이지 수정도 PR에 넣는다. `pages.yml`은 push로 돌지 않고, `release.yml`의 site 잡이 Latest로 공개한 뒤 기본 브랜치에서
+  `-f tag=vX.Y.Z`로 실행해 그 태그의 `site/`를 올린다 (페이지가 받을 수 있는 최신 릴리스와 같게, 최신 릴리스 표시는 릴리스 커밋이 바꿔 둠).
+  `release:none` PR만 합쳤으면 위 "릴리스하지 않을 때"처럼 `bump.yml`의 site 잡이 기본 브랜치 끝의 `site/`를 올린다.
+  github-pages 환경의 배포 규칙이 기본 브랜치를 허용해야 한다. 직접 돌릴 때 tag를 비우면 실행한 브랜치 끝의 `site/`.
 - `release.yml`의 올리기: 늘 초안으로 먼저 만들고(이미 초안이면 본문을 새로 쓰고 `--clobber`) 두 파일과 출처 증명을 붙이고 파일 목록을 확인한 뒤,
   `workflow_dispatch`이고 `draft`가 꺼져 있을 때만 `gh release edit vX.Y.Z --draft=false`로 공개. 공개된 릴리스에 파일이 빠지는 일이 없다.
   Latest는 이 태그가 원격의 정확한 `vX.Y.Z` 태그(`git ls-remote`, 같은 정규식) 가운데 가장 높을 때만 `--latest`, 아니면 `--latest=false`
@@ -1669,21 +1757,30 @@ actionlint .github/workflows/*.yml
   `GH_HOST=github.com gh attestation verify dist/lmp-x86_64-linux --repo <저장소> --cert-identity https://github.com/<저장소>/.github/workflows/release.yml@refs/tags/<태그>`.
   실패하면 올리지도 공개하지도 않는다. 인증서 신원이 태그 ref가 아니면(브랜치에서 돌린 경우 등) 여기서 막힌다.
   이미 공개된 릴리스면 실패한다.
-- push는 됐는데 Release 실행 요청이 끝내 실패하면 잡이 오류로 끝나며 복구 방법을 알린다: bump를 다시 돌리지 말고
+- push는 됐는데 Release 실행 요청이 끝내 실패하면 잡이 오류로 끝나며 복구 방법을 알린다: 릴리스 만들기를 다시 돌리지 말고
   **Actions → Release → Run workflow → Use workflow from: 태그 `vX.Y.Z`**, `draft`를 원하는 값으로 (공개하려면 끔).
 - 다시 하기: 태그는 그대로 두고 **Actions → Release → Run workflow**에서 ref를 그 태그(`vX.Y.Z`)로 골라 돌린다. `draft`는 기본 켜짐(초안으로 둠).
-  끄면 성공한 뒤 공개한다. 태그가 아닌 ref(브랜치)로 돌리면 첫 단계에서 거절한다. 같은 버전을 다시 만들려고 bump를 또 돌리지 않는다
-  (다음 버전이 된다). 빌드가 아예 잘못됐으면 고친 뒤 bump를 다시 돌려 새 patch 버전을 낸다.
+  끄면 성공한 뒤 공개한다. 태그가 아닌 ref(브랜치)로 돌리면 첫 단계에서 거절한다. 같은 버전을 다시 만들려고 릴리스 만들기를 또 돌리지 않는다
+  (다음 버전이 된다). 빌드가 아예 잘못됐으면 고치는 PR을 `release:patch`로 합쳐 새 patch 버전을 낸다.
+  홍보 페이지 배포만 실패했으면 **Actions → Pages → Run workflow**, 기본 브랜치, tag `vX.Y.Z`.
 - 손으로 태그를 push해도 (`git tag -a vX.Y.Z -m … && git push origin vX.Y.Z`, Cargo.toml 버전과 같아야 함) 예전처럼 초안만 만든다.
   태그와 Cargo.toml 버전이 다르면 빌드 잡이 실패한다.
 
-워크플로 보안 (D35, `ci.yml`·`bump.yml`도 같은 원칙):
-- `bump.yml`: 최상위 `permissions: {}`, 잡에 `contents: write`(커밋·태그)와 `actions: write`(release.yml 실행, CI 결과 읽기)만.
+워크플로 보안 (D35, `ci.yml`·`bump.yml`·`pages.yml`·`labeler.yml`도 같은 원칙):
+- `bump.yml`: 최상위 `permissions: {}`. plan 잡은 `contents: read`·`actions: read`(CI 결과)·`pull-requests: read`(커밋에 연결된 PR)만,
+  release 잡만 `contents: write`(커밋·태그)와 `actions: write`(release.yml 실행). site 잡은 `actions: write`(pages.yml 실행)만, checkout 없음.
   기본 브랜치에서만 돌고, cargo 빌드·빌드 스크립트·의존성 코드는 돌리지 않는다 (기본 브랜치의 `tools/release_version.py`만).
+  workflow_run은 기본 브랜치의 워크플로 파일로 돌고, 잡 조건이 기본 브랜치에 push된 이 저장소 커밋의 성공한 CI만 받는다
+  (PR의 CI, 포크의 `main` 브랜치는 빼기). PR 제목·라벨은 스크립트에 데이터로만 넘긴다.
   checkout은 토큰을 남기지 않는다(`persist-credentials: false`). `GH_TOKEN`은 잡 env가 아니라 gh·git 원격을 쓰는 단계(CI 확인, 버전 계산의
   원격 태그·워크플로 확인, push, Release 실행)의 env에만 두고, 스크립트는 `env -u GH_TOKEN`으로 토큰 없이 돌린다.
   git에는 `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0`(extraheader)로 넘긴다 (`git -c`처럼 명령줄에 남지 않게).
   `concurrency`로 두 실행이 겹치지 않는다.
+- `labeler.yml`: `pull_request_target`(포크 PR에도 라벨을 붙이려면 쓰기 토큰이 필요)이라 기본 브랜치의 파일로 돌고, `contents: read`·
+  `pull-requests: write`만. checkout은 기본 브랜치(`github.sha`)이고 PR 쪽 코드는 받지도 실행하지도 않는다 (커밋 메시지만 API로 읽어 파일로
+  스크립트에 넘김, 셸 명령에 끼워 넣지 않음). 스크립트 단계에는 토큰이 없다. 잡 요약·오류에 넣는 커밋 제목은 제어 문자를 지운 한 줄.
+- `pages.yml`: `contents: read`·`pages: write`·`id-token: write`, checkout은 토큰을 남기지 않고 `site/`를 복사만 한다.
+  release.yml의 site 잡은 `actions: write`만 갖고 저장소를 받지 않는다.
 - 최상위 `permissions: {}`(ci.yml은 `contents: read`). 저장소 코드(빌드 스크립트·테스트)를 돌리는 잡은 `contents: read`만,
   `actions/checkout`은 `persist-credentials: false`(토큰을 `.git/config`에 남기지 않음). release의 결과물은 `actions/upload-artifact`로 넘긴다.
 - `publish` 잡만 `contents: write`·`id-token: write`·`attestations: write`. 저장소를 checkout하지 않고, 받은 아티팩트의 sha256을 확인한 뒤
@@ -1693,7 +1790,8 @@ actionlint .github/workflows/*.yml
 - 액션은 커밋 SHA로 고정하고 옆에 태그를 주석으로 둔다. SHA는 `git ls-remote https://github.com/<owner>/<action> refs/tags/<tag> 'refs/tags/<tag>^{}'`로
   확인한다 (annotated 태그면 `^{}` 쪽 커밋). `dtolnay/rust-toolchain`은 태그가 없어 master 커밋을 고정하고 `toolchain: 1.97.0`으로
   버전을 고정한다 (로컬 `rustc --version`과 같게). 올릴 때는 같은 방법으로 새 SHA를 확인하고 `actionlint`로 검사한다.
-  지금 고정: checkout v7.0.1, upload-artifact v7.0.2, download-artifact v8.0.2, attest-build-provenance v4.2.2, rust-cache v2.9.3.
+  지금 고정: checkout v7.0.1, upload-artifact v7.0.2, download-artifact v8.0.2, attest-build-provenance v4.2.2, rust-cache v2.9.3,
+  configure-pages v6.0.0, upload-pages-artifact v5.0.1, deploy-pages v5.0.1 (세 Pages 액션은 가벼운 태그라 태그가 곧 커밋).
 - 받는 사람 확인: `gh attestation verify lmp-x86_64-linux --repo <owner>/<repo>`. sha256 파일은 같은 곳에서 받으므로 전송 중 손상 확인용이다 (README).
 
 ## 업데이트 (M4-C: UPD-1~6, D37·D38, 리뷰 보강 D42·D44)

@@ -109,9 +109,9 @@ claude --version; codex --version
   - 하기: `sudo useradd -m -s /bin/bash lmptest && sudo passwd lmptest` → 로그아웃 → lmptest로 GNOME(Wayland) 로그인.
     실행 파일(릴리스 파일 또는 소스 빌드 `target/release/lmp`)을 `/tmp`에 복사해 두고 `/tmp/lmp --install`.
     center-new-windows와 셸 설정 질문에 `y`.
-  - 기대: `~/.local/bin/lmp`, `~/.local/share/applications/lmp.desktop`, `~/.local/share/icons/hicolor/scalable/apps/lmp.svg`,
-    `~/.local/share/lmp/install.toml`이 생긴다. `~/.bashrc` 끝에 `# >>> lmp (Let Me Prompt) >>>` 블록.
-    새 터미널에서 `echo $VISUAL`이 `/home/lmptest/.local/bin/lmp`. `gsettings get org.gnome.mutter center-new-windows`가 `true`.
+  - 기대: `~/.local/bin/lmp`, `~/.local/bin/lmp-notepad`(`ls -l`로 `-> lmp`), `~/.local/share/applications/lmp.desktop`,
+    `~/.local/share/icons/hicolor/scalable/apps/lmp.svg`, `~/.local/share/lmp/install.toml`이 생긴다. `~/.bashrc` 끝에 `# >>> lmp (Let Me Prompt) >>>` 블록.
+    새 터미널에서 `echo $VISUAL`이 `/home/lmptest/.local/bin/lmp-notepad` (D50, 그래픽 세션이라서). `gsettings get org.gnome.mutter center-new-windows`가 `true`.
     GTK가 4.14보다 낮다는 경고는 나오지 않는다. (`~/.local/bin`이 PATH에 없으면 `lmp` 명령은 다시 로그인한 뒤에 찾을 수 있다.
     `VISUAL`은 절대 경로라 상관없다.)
   - 실패하면: 설치 출력 전체, `cat ~/.local/share/lmp/install.toml`, `tail -5 ~/.bashrc`.
@@ -121,7 +121,7 @@ claude --version; codex --version
   - 실패하면: 개요 스크린샷, `cat ~/.local/share/applications/lmp.desktop`.
 - [ ] **A3 `lmp --uninstall`, `--purge`** (권장, INS-4)
   - 하기: `lmp --uninstall` → 확인 → `lmp --install -y` → 편집 창을 한 번 쓰고 닫기 → `lmp --uninstall --purge`.
-  - 기대: 첫 번째는 실행 파일·.desktop·아이콘·`.bashrc` 블록·설치 기록만 지우고 기록·설정은 남긴다. `--purge`는 지울 폴더 목록을 보여 주고
+  - 기대: 첫 번째는 실행 파일·`lmp-notepad` 링크·.desktop·아이콘·`.bashrc` 블록·설치 기록만 지우고 기록·설정은 남긴다. `--purge`는 지울 폴더 목록을 보여 주고
     묻는다. `.bashrc`는 설치 전 바이트로 돌아간다. center-new-windows는 그대로 두고 되돌리는 명령만 알려 준다.
   - 실패하면: 출력 전체, `diff`로 본 `.bashrc` 차이. 끝나면 `sudo userdel -r lmptest`.
 
@@ -213,7 +213,9 @@ GNOME Wayland text-input에서는 reset 뒤 확정이 늦게(비동기로) 올 �
 
 ## 5. 에이전트 연동 (Claude Code, Codex CLI)
 
-공통 준비: `: > /tmp/lmp-exit.log; cd ~/lmp-check`. Claude Code는 `VISUAL=~/lmp-check/wrap.sh claude`, Codex는 `VISUAL=~/lmp-check/wrap.sh codex`.
+공통 준비: `: > /tmp/lmp-exit.log; cd ~/lmp-check; ln -sf wrap.sh ~/lmp-check/wrap-notepad.sh`.
+Claude Code는 `VISUAL=~/lmp-check/wrap-notepad.sh claude`, Codex는 `VISUAL=~/lmp-check/wrap.sh codex`.
+(Claude Code는 에디터 파일 이름에 `notepad` 등이 있어야 GUI 에디터로 본다, D50. `wrap.sh` 이름이면 편집하는 동안 화면이 빈다.)
 보낼 것(공통): `/tmp/lmp-exit.log`, `/tmp/lmp.log`, CLI 화면 스크린샷.
 
 - [ ] **E1 Claude Code 왕복** (필수, INT-1~8, EXIT-2·4)
@@ -222,6 +224,9 @@ GNOME Wayland text-input에서는 reset 뒤 확정이 늦게(비동기로) 올 �
   - 기대: 창이 가운데에 포커스를 갖고 뜨고, 처음 글이 열려 있고 커서는 끝. `Ctrl+Enter`·✕ 뒤 입력창에 고친 글 전체(줄바꿈 그대로).
     `Shift+Esc` 뒤 입력창은 고치기 전 글. 편집하는 동안과 뒤에 터미널 화면이 깨지지 않는다. `lmp-exit.log`가 모두 `exit=0`,
     인자는 `claude-prompt-*.md` 같은 임시 파일 하나. 다음 `Ctrl+R`에 버린 글도 기록에 있다.
+    **편집하는 동안 Claude Code 대화가 그대로 보이고 입력창 자리에 `Save and close the editor to continue…`** (D50).
+    설치한 `VISUAL`(`~/.local/bin/lmp-notepad`)로 `claude`를 띄워도 같다. 비교: `VISUAL=~/lmp-check/wrap.sh claude`는 편집하는 동안 빈 화면.
+  - 실패하면(대화가 사라짐): `claude --version`, `echo $VISUAL`, CLI 화면 스크린샷 (Claude Code가 판별을 바꿨을 수 있다).
 - [ ] **E2 Codex 왕복** (필수): E1과 같은 절차와 기대 (임시 파일 이름은 다를 수 있다).
 - [ ] **E3 0이 아닌 종료 코드를 CLI가 어떻게 받는지** (권장, INT-3) (확인 필요)
   - 하기: `wrap.sh`의 마지막 줄을 `exit 1`로 바꾼 사본(`wrap1.sh`)과 `exit 2` 사본을 만들어 `VISUAL`로 쓴다. `Ctrl+G` → 고치고 `Ctrl+Enter`.
@@ -368,7 +373,8 @@ GNOME Wayland text-input에서는 reset 뒤 확정이 늦게(비동기로) 올 �
   - 하기: `ssh localhost`(openssh-server 필요, `VISUAL`이 셸 설정에 있는 계정) → `cd ~/lmp-check/gitcheck && git commit --allow-empty`.
     같은 SSH에서 `lmp --install --no-shell`, `echo hi | lmp; echo $?`.
   - 기대: git이 vi(또는 `LMP_FALLBACK_EDITOR`)로 열린다. 설치는 되고 center-new-windows 확인은 건너뛰었다고 한 줄 알린다.
-    파일 없는 `lmp`는 오류로 1.
+    파일 없는 `lmp`는 오류로 1. `echo $VISUAL`은 `…/.local/bin/lmp` (D50: 화면이 없으면 링크 이름을 쓰지 않음).
+    Claude Code가 있으면 같은 SSH에서 `claude` → `Ctrl+G`: vi가 화면을 차지하고 키·마우스가 정상, `:wq` 뒤 입력창에 글이 들어온다.
 
 ## 11. X11 (2순위)
 
@@ -382,22 +388,33 @@ GNOME Wayland text-input에서는 reset 뒤 확정이 늦게(비동기로) 올 �
 
 ## 12. 릴리스·업데이트 (릴리스 공개 뒤)
 
-GitHub Release가 공개돼 있어야 할 수 있다. 공개는 사람이 [Run workflow]를 눌러 확인한다 (D27·D48).
-릴리스는 Actions의 "릴리스 만들기" 워크플로로 만든다 (D48). 첫 릴리스 v0.1.0부터 `lmp update`가 들어 있다.
+GitHub Release가 공개돼 있어야 할 수 있다. 릴리스 라벨을 붙인 PR을 사람이 합치는 것이 공개 확인이다 (D27·D51).
+PR을 합치면 Actions의 "릴리스 만들기" 워크플로가 그 라벨대로 릴리스한다 (D48·D51). 첫 릴리스 v0.1.0부터 `lmp update`가 들어 있다.
 L1~L3은 릴리스마다 하고, L4~L8은 첫 릴리스가 공개된 뒤에 한다 (L5는 그 상태에서 0.0.9로 빌드해 확인).
 
-- [ ] **L1 "릴리스 만들기" 워크플로** (필수, D29·D35·D48) — 공개 직전
-  - 하기: 기본 브랜치의 CI가 성공한 것을 본 뒤 GitHub → Actions → **릴리스 만들기** → Run workflow → 기본 브랜치, `bump` 고르기
-    (첫 릴리스는 `minor` → `v0.1.0`), `draft`는 꺼 둔다. 처음에는 `dry_run`을 켜고 한 번 돌려 잡 요약의 계획(태그, 버전 커밋 여부)을 본다.
-    그다음 `dry_run`을 끄고 다시 → 이어서 뜨는 **Release** 실행(ref가 그 태그) 확인 → Releases 페이지를 본다.
-  - 기대: 릴리스 만들기가 태그(`v0.1.0`, 주석 태그)를 만들고(버전이 바뀌면 "릴리스 vX.Y.Z" 커밋도) Release를 태그 ref로 실행한다.
-    Release의 빌드·시험·publish 잡이 모두 성공하고, 릴리스가 공개(Latest)돼 있으며 본문이 `docs/releases/<태그>.md`,
-    `lmp-x86_64-linux`와 `lmp-x86_64-linux.sha256`, 출처 증명이 붙어 있다. `gh attestation verify lmp-x86_64-linux --repo kost0806/popup-editor
-    --cert-identity https://github.com/kost0806/popup-editor/.github/workflows/release.yml@refs/tags/<태그>`가 통과한다.
-    곧바로 한 번 더 돌리면 "릴리스할 것이 없습니다"로 멈춘다.
-  - 실패하면: 실패한 잡 로그 링크. Release만 실패했거나, 릴리스 만들기가 "태그는 push됐지만 release.yml을 실행하지 못했습니다"로 끝났으면
-    bump는 다시 돌리지 말고 Actions → Release → Run workflow → Use workflow from: 그 태그, draft 끔으로 돌린다 (DEV.md "릴리스").
-    Release의 "출처 증명을 lmp update와 똑같이 확인" 단계가 실패하면 그 로그(인증서 신원)를 보낸다.
+- [ ] **L1 PR을 합치면 자동 릴리스** (필수, D29·D35·D48·D51·D53) — 라벨 방식의 첫 릴리스 때
+  - 하기: 기본 브랜치로 가는 PR 하나를 `fix: …` 커밋으로 연다 → `feat: …` 커밋을 더해 push → 손으로 `release:major`를 붙인다 →
+    형식이 틀린 커밋(`wip`)을 더해 push → 그 커밋을 `git commit --amend -m "docs: …"`로 고쳐 다시 push.
+    사용자에게 보일 변경이면 `docs/releases/next.md`가 PR에 있는지 본다. PR을 합친 뒤 Actions에서 그 커밋의 **CI** → **릴리스 만들기**
+    (plan·release 잡) → **Release**(ref가 새 태그) → **Pages**가 차례로 도는지 보고, Releases 페이지와 홍보 페이지를 본다.
+  - 기대: "릴리스 라벨" 체크가 차례로 `release:patch` → `release:minor`(patch는 뗌) → 손으로 단 `release:major`를 떼고 `release:minor` →
+    실패하며 릴리스 라벨을 모두 뗌(잡 요약에 그 커밋이 "제목이 … 모양이 아님") → 다시 `release:minor`. 릴리스 만들기 plan 잡 요약에
+    마지막 릴리스 뒤 합쳐진 PR과 자리가 있고,
+    release 잡이 "chore(release): vX.Y.Z" 커밋(Cargo.toml·Cargo.lock 버전 줄, `site/index.html`·`docs/REQUIREMENTS.md`의 최신 릴리스 표시,
+    `docs/releases/next.md` → `vX.Y.Z.md`)과 주석 태그를 만든다. Release의 빌드·시험·publish 잡이 모두 성공하고, 릴리스가 공개(Latest)돼 있으며
+    본문이 `docs/releases/<태그>.md`, `lmp-x86_64-linux`와 `lmp-x86_64-linux.sha256`, 출처 증명이 붙어 있다.
+    `gh attestation verify lmp-x86_64-linux --repo kost0806/popup-editor --cert-identity https://github.com/kost0806/popup-editor/.github/workflows/release.yml@refs/tags/<태그>`가 통과한다.
+    Pages 실행이 그 태그의 `site/`를 올려 홍보 페이지의 배지·바닥글·소스 설치 명령이 새 버전이다.
+    릴리스 커밋에는 CI가 돌지 않고, 릴리스 만들기를 수동(bump `auto`)으로 곧바로 한 번 더 돌리면 "릴리스할 것이 없습니다"로 멈춘다.
+  - 하기 (릴리스 없는 PR, D53): 위 릴리스 뒤 홍보 페이지 문구 한 줄만 고친 PR을 `docs(site): …` 커밋으로 열어 합친다.
+  - 기대: "릴리스 라벨" 체크가 `release:none`을 붙이고 요약에 "합쳐도 릴리스하지 않습니다". 합친 뒤 릴리스 만들기 plan 잡이
+    "모두 release:none … 릴리스하지 않습니다"로 끝나고(새 태그·Release 실행 없음) site 잡이 **Pages**를 tag 없이 돌려,
+    고친 문구가 홍보 페이지에 보이고 배지·바닥글은 그대로 직전 릴리스 번호다.
+  - 실패하면: 실패한 잡 로그 링크와 잡 요약. 라벨이 맞지 않는 PR 때문에 멈췄으면 그 PR에 라벨을 고친 뒤 Actions → 릴리스 만들기 → Run workflow
+    (기본 브랜치, bump `auto`). Release만 실패했거나 "태그는 push됐지만 release.yml을 실행하지 못했습니다"로 끝났으면 릴리스 만들기는 다시 돌리지 말고
+    Actions → Release → Run workflow → Use workflow from: 그 태그, draft 끔 (DEV.md "릴리스"). Pages가 실패했으면(github-pages 환경의 배포 규칙이
+    기본 브랜치를 막는 등) 그 로그를 보내고, Settings → Environments → github-pages에서 기본 브랜치를 허용한 뒤 Actions → Pages → Run workflow
+    (기본 브랜치, tag 그 태그). Release의 "출처 증명을 lmp update와 똑같이 확인" 단계가 실패하면 그 로그(인증서 신원)를 보낸다.
 - [ ] **L2 받은 파일 확인과 설치** (필수)
   - 하기: 빈 폴더에서 두 파일을 받아 README "미리 빌드한 실행 파일" 절차대로:
     `gh attestation verify lmp-x86_64-linux --repo kost0806/popup-editor`, `sha256sum -c lmp-x86_64-linux.sha256`,
@@ -416,6 +433,8 @@ L1~L3은 릴리스마다 하고, L4~L8은 첫 릴리스가 공개된 뒤에 한�
     `gh auth status`가 성공하는 상태에서.
   - 기대: 0.0.9 → 최신으로 바꾼다는 안내, 증명 확인 통과, `lmp --version`이 최신, `~/.local/share/lmp/lmp.prev`가 0.0.9, 0.
     떠 있던 창은 닫을 때까지 정상. 셸 설정·gsettings는 그대로. (이 방법은 코드로 본 절차다. 다음 정식 릴리스가 나오면 그것으로 한 번 더 한다.)
+    v0.1.1 이하에서 설치한 계정이면 `~/.local/bin/lmp-notepad` 링크가 생기고, `.bashrc`의 예전 VISUAL 줄은 그대로 둔 채
+    `lmp --install`을 다시 실행하라는 안내가 한 줄 나온다 (D50). 그 뒤 `lmp --install`에서 `y`하면 블록이 그 자리에서 바뀐다.
   - 실패하면: 출력 전체, `ls -l ~/.local/bin/lmp ~/.local/share/lmp/`.
 - [ ] **L6 `lmp update --rollback`** (필수, UPD-4)
   - 하기: L5 뒤 `lmp update --rollback` → `y` → `lmp --version` → 한 번 더 `--rollback`.

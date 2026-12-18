@@ -459,8 +459,8 @@ gh attestation verify lmp-x86_64-linux --repo kost0806/popup-editor</pre>
         </li>
         <li>
           <h3><span class="ko">설치</span><span class="en">Install</span></h3>
-          <p><span class="ko"><code>--install</code>은 실행 파일을 <code>~/.local/bin/lmp</code>로 복사하고 앱 목록 항목과 아이콘을 설치합니다. 받은 파일은 설치한 뒤 지워도 됩니다.</span>
-            <span class="en"><code>--install</code> copies the binary to <code>~/.local/bin/lmp</code> and installs the app-menu entry and icon. You can delete the downloaded files afterwards.</span></p>
+          <p><span class="ko"><code>--install</code>은 실행 파일을 <code>~/.local/bin/lmp</code>로 복사하고, 그 옆에 Claude Code용 링크 <code>lmp-notepad</code>를 만들고, 앱 목록 항목과 아이콘을 설치합니다. 받은 파일은 설치한 뒤 지워도 됩니다.</span>
+            <span class="en"><code>--install</code> copies the binary to <code>~/.local/bin/lmp</code>, adds a <code>lmp-notepad</code> link next to it for Claude Code, and installs the app-menu entry and icon. You can delete the downloaded files afterwards.</span></p>
           <div class="code">
             <pre id="cmd-install">chmod +x lmp-x86_64-linux
 ./lmp-x86_64-linux --install</pre>
@@ -478,9 +478,15 @@ gh attestation verify lmp-x86_64-linux --repo kost0806/popup-editor</pre>
           <p><span class="ko">설치 때 넣지 않았다면 직접 넣습니다. LAMMPS의 실행 파일도 이름이 <code>lmp</code>라서 절대 경로를 씁니다.</span>
             <span class="en">If you skipped it during install, add it yourself. LAMMPS also ships a binary called <code>lmp</code>, so use the absolute path.</span></p>
           <div class="code">
-            <pre id="cmd-visual">export VISUAL="$HOME/.local/bin/lmp"      <span class="cmt"># bash · zsh</span>
-set -gx VISUAL "$HOME/.local/bin/lmp"     <span class="cmt"># fish</span></pre>
+            <pre id="cmd-visual"><span class="cmt"># bash · zsh</span>
+export VISUAL="$HOME/.local/bin/lmp"
+if [ -n "$WAYLAND_DISPLAY$DISPLAY" ]; then VISUAL="$HOME/.local/bin/lmp-notepad"; fi
+<span class="cmt"># fish</span>
+set -gx VISUAL "$HOME/.local/bin/lmp"
+if test -n "$WAYLAND_DISPLAY$DISPLAY"; set -gx VISUAL "$HOME/.local/bin/lmp-notepad"; end</pre>
           </div>
+          <p><span class="ko">화면이 있으면 <code>lmp-notepad</code>(<code>lmp</code>를 가리키는 링크)를 씁니다. Claude Code는 에디터 이름을 보고 GUI 에디터인지 정하는데, 이 이름이면 편집하는 동안 대화가 그대로 보이고 입력창 자리에 “Save and close the editor to continue…”가 뜹니다. SSH처럼 화면이 없으면 <code>lmp</code> 그대로라 대체 에디터(<code>vi</code>)가 터미널에서 제대로 돕니다.</span>
+            <span class="en">With a display it uses <code>lmp-notepad</code>, a link to <code>lmp</code>. Claude Code decides from the editor's name whether it is a GUI editor; with this name the conversation stays on screen while you edit and the prompt shows “Save and close the editor to continue…”. Without a display (SSH) it stays <code>lmp</code>, so the fallback editor (<code>vi</code>) gets the terminal properly.</span></p>
         </li>
         <li>
           <h3><span class="ko">GNOME에서 가운데에 띄우기</span><span class="en">Centering on GNOME</span></h3>
@@ -530,14 +536,14 @@ lmp --install</pre>
           <p><span class="ko"><code>VISUAL</code>은 git 커밋 메시지 등 다른 프로그램도 씁니다. 에이전트에서만 쓰려면 별칭을 넣으세요.</span>
             <span class="en"><code>VISUAL</code> is also used by other programs such as git. To use lmp only with agents, use aliases instead.</span></p>
           <div class="code flush">
-            <pre>alias claude='VISUAL="$HOME/.local/bin/lmp" claude'
+            <pre>if [ -n "$WAYLAND_DISPLAY$DISPLAY" ]; then alias claude='VISUAL="$HOME/.local/bin/lmp-notepad" claude'; else alias claude='VISUAL="$HOME/.local/bin/lmp" claude'; fi
 alias codex='VISUAL="$HOME/.local/bin/lmp" codex'</pre>
           </div>
         </div>
         <div class="card">
           <h3><span class="ko">지우기</span><span class="en">Uninstall</span></h3>
-          <p><span class="ko"><code>lmp --uninstall</code>은 실행 파일, 앱 목록 항목, 아이콘, 셸 설정에 넣은 줄, 업데이트 전에 남겨 둔 실행 파일을 지웁니다. <code>--purge</code>를 더하면 기록·이미지·설정도 지웁니다.</span>
-            <span class="en"><code>lmp --uninstall</code> removes the binary, app-menu entry, icon, the shell-config lines it added and the binary kept from the last update. Add <code>--purge</code> to also delete history, images and settings.</span></p>
+          <p><span class="ko"><code>lmp --uninstall</code>은 실행 파일, <code>lmp-notepad</code> 링크, 앱 목록 항목, 아이콘, 셸 설정에 넣은 줄, 업데이트 전에 남겨 둔 실행 파일을 지웁니다. <code>--purge</code>를 더하면 기록·이미지·설정도 지웁니다.</span>
+            <span class="en"><code>lmp --uninstall</code> removes the binary, the <code>lmp-notepad</code> link, app-menu entry, icon, the shell-config lines it added and the binary kept from the last update. Add <code>--purge</code> to also delete history, images and settings.</span></p>
         </div>
       </div>
     </div>

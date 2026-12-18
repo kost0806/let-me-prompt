@@ -1,15 +1,24 @@
-# 홍보 페이지(site/)를 GitHub Pages에 올린다 (GitHub Actions 방식).
+# 홍보 페이지(site/)를 GitHub Pages에 올린다 (GitHub Actions 방식, D51).
+# release.yml이 릴리스를 공개하고 그 태그가 최신(Latest)이면 이 워크플로를 기본 브랜치에서 실행하며 tag에 그 태그를 넘긴다.
+# 그 태그의 site/를 올린다 (릴리스 커밋이 최신 릴리스 표시를 바꿔 둠). 그래서 페이지는 받을 수 있는 최신 릴리스와 같다:
+# PR에 넣은 페이지 수정은 그 PR이 릴리스될 때 함께 올라간다.
+# 릴리스하지 않는 PR(release:none, 문서 등)만 합쳤는데 마지막 릴리스 뒤 site/가 바뀌었으면 bump.yml이 tag 없이 실행해
+# 기본 브랜치 끝의 site/를 올린다 (D53). 그 브랜치에는 최신 릴리스 뒤로 release:none PR만 들어 있다.
+# 직접 [Run workflow]로 돌릴 수도 있다. tag를 비우면 실행한 브랜치 끝의 site/.
 # site/tools(스크린샷 찍기 스크립트)는 올리지 않는다.
 # 처음 한 번: 저장소 Settings → Pages → Source를 "GitHub Actions"로 바꿔 둔다.
+# github-pages 환경의 배포 규칙(Settings → Environments → github-pages)이 기본 브랜치를 허용해야 한다.
+# 액션은 커밋 SHA로 고정한다 (옆 주석이 태그, D35).
 name: Pages
 
 on:
-  push:
-    branches: ["claude/focused-keller-k1a9ru"]
-    paths:
-      - "site/**"
-      - ".github/workflows/pages.yml"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "올릴 릴리스 태그 (vX.Y.Z). 비우면 실행한 브랜치 끝의 site/"
+        type: string
+        default: ""
+        required: false
 
 permissions:
   contents: read
@@ -28,15 +37,28 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/configure-pages@v6
+      - name: 태그 모양 확인
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          # 정규식은 tools/release_version.py의 TAG_RE와 같아야 한다 (tests/release_version_test.py가 확인).
+          if [ -n "$TAG" ] && ! grep -qE '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' <<<"$TAG"; then
+            echo "::error::tag는 비우거나 vX.Y.Z 모양이어야 합니다: $TAG"
+            exit 1
+          fi
+          echo "올릴 것: ${TAG:-$GITHUB_REF_NAME 끝 ${GITHUB_SHA:0:7}}의 site/"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          persist-credentials: false
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - name: 올릴 파일 모으기 (site/tools 제외)
         run: |
           mkdir -p "$RUNNER_TEMP/site"
           tar -C site --exclude=./tools -cf - . | tar -C "$RUNNER_TEMP/site" -xf -
           find "$RUNNER_TEMP/site" -type f | sort
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: ${{ runner.temp }}/site
       - id: deployment
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

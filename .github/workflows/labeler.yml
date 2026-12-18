@@ -1,0 +1,105 @@
+# 릴리스 라벨 붙이기 (D52·D53): PR의 커밋 메시지(Conventional Commits, AGENTS.md)를 보고
+# release:major·release:minor·release:patch·release:none 가운데 하나를 붙이고 나머지는 뗀다.
+# 주요 변경(type 뒤 ! 또는 꼬리말 BREAKING CHANGE:)이면 major, feat이면 minor, fix·perf·refactor·build·revert면 patch,
+# docs·style·test·ci·chore면 none. 커밋이 여럿이면 가장 큰 것. 형식이 틀린 커밋이 있으면 릴리스 라벨을 모두 떼고 실패한다.
+# PR을 합치면 "릴리스 만들기"(bump.yml)가 이 라벨대로 버전을 올려 릴리스한다 (D51). none이면 릴리스하지 않고,
+# 1.0 전에는 major도 minor만큼 올린다 (D53).
+# 라벨은 커밋에서 정해진다: 사람이 라벨을 바꾸면 다시 계산해 되돌린다. 다른 자리를 원하면 커밋 메시지를 고친다.
+#
+# 보안 (D35):
+# - pull_request_target: 포크의 PR에도 라벨을 붙이려면 쓰기 토큰이 필요하다. 그래서 기본 브랜치의 이 파일과
+#   기본 브랜치의 tools/release_version.py만 돌리고, PR의 코드는 받지도 실행하지도 않는다 (커밋 메시지만 API로 읽음).
+#   커밋 메시지·PR 데이터는 파일로 스크립트에 넘기고 셸 명령에 끼워 넣지 않는다.
+# - checkout은 토큰을 남기지 않는다. 토큰은 gh를 쓰는 단계의 env에만, 스크립트는 토큰 없이.
+# - 이 워크플로가 GITHUB_TOKEN으로 바꾼 라벨은 새 이벤트를 만들지 않으므로 스스로 다시 돌지 않는다.
+# - 라벨 이름은 tools/release_version.py의 RELEASE_LABELS와 같아야 한다 (tests/release_version_test.py가 확인).
+name: 릴리스 라벨
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: release-label-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  label:
+    name: 커밋 메시지로 릴리스 라벨
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read        # 기본 브랜치의 스크립트 checkout
+      pull-requests: write  # PR 커밋 읽기, 라벨 붙이고 떼기
+    env:
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+    steps:
+      # 기본 브랜치 (pull_request_target의 github.sha). PR 쪽 코드가 아니다.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: PR 커밋 읽기
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # PR 커밋은 API가 250개까지 준다 (100개씩 3쪽).
+          : >"$RUNNER_TEMP/commits.json"
+          for page in 1 2 3; do
+            gh api "repos/$GH_REPO/pulls/$PR/commits?per_page=100&page=$page" \
+              --jq '[.[] | {sha, message: .commit.message, parents: (.parents | length)}]' >>"$RUNNER_TEMP/commits.json"
+          done
+
+      - name: 릴리스 자리 정하기
+        id: kind
+        run: |
+          set -uo pipefail
+          # 스크립트에는 토큰이 없다 (이 단계의 env에 GH_TOKEN 없음).
+          if kind="$(python3 -I tools/release_version.py classify-commits --commits-file "$RUNNER_TEMP/commits.json" \
+              --summary-out "$RUNNER_TEMP/commits.md")"; then
+            echo "kind=$kind" >>"$GITHUB_OUTPUT"
+            echo "릴리스 자리: $kind"
+          else
+            echo "kind=" >>"$GITHUB_OUTPUT"
+          fi
+          cat "$RUNNER_TEMP/commits.md" 2>/dev/null || true
+
+      - name: 라벨 붙이고 떼기
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KIND: ${{ steps.kind.outputs.kind }}
+        run: |
+          set -euo pipefail
+          want=""
+          if [ -n "$KIND" ]; then want="release:$KIND"; fi
+          have="$(gh api "repos/$GH_REPO/issues/$PR/labels?per_page=100" --jq '.[].name' | grep -xE '^release:(major|minor|patch|none)$' || true)"
+          for l in $have; do
+            if [ "$l" != "$want" ]; then
+              gh api -X DELETE "repos/$GH_REPO/issues/$PR/labels/${l/:/%3A}" >/dev/null
+              echo "뗌: $l"
+            fi
+          done
+          if [ -n "$want" ] && ! grep -qx "$want" <<<"$have"; then
+            gh api -X POST "repos/$GH_REPO/issues/$PR/labels" -f "labels[]=$want" >/dev/null
+            echo "붙임: $want"
+          fi
+          {
+            if [ -n "$want" ]; then echo "### 릴리스 라벨: \`$want\`"; fi
+            case "$want" in
+              "") echo "### 릴리스 라벨 없음: 커밋 메시지가 규칙(AGENTS.md)에 맞지 않음" ;;
+              release:none) echo "합쳐도 릴리스하지 않습니다 (다음 릴리스에 함께 들어감). 홍보 페이지(site/)를 고쳤으면 합친 뒤 바로 배포합니다." ;;
+              release:major) echo "합치면 major만큼 버전을 올려 릴리스합니다. 1.0 전(0.x)에는 minor만큼 올립니다." ;;
+              *) echo "합치면 이 자리만큼 버전을 올려 릴리스합니다." ;;
+            esac
+            echo
+            cat "$RUNNER_TEMP/commits.md" 2>/dev/null || true
+          } >>"$GITHUB_STEP_SUMMARY"
+          if [ -z "$want" ]; then
+            echo "::error::커밋 메시지가 규칙(Conventional Commits, AGENTS.md)에 맞지 않아 릴리스 라벨을 붙이지 않았습니다. 위 목록의 커밋을 고쳐 다시 push하세요."
+            exit 1
+          fi
