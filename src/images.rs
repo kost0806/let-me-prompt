@@ -578,7 +578,8 @@ pub const PROJECT_GITIGNORE: &str = "*\n";
 
 /// `작업 폴더/.lmp/images`를 만든다 (IMG-9). `.lmp`를 **새로 만들었을 때만** `.gitignore`(`*`)를 쓴다.
 /// 이미 있던 `.lmp`·`.gitignore`는 건드리지 않는다 (권한도). 새 폴더는 0700.
-/// `.lmp`·`images`가 심볼릭 링크이거나 폴더가 아니거나 내 것이 아니면 오류 (정리 규칙과 같음, 부르는 쪽이 캐시로).
+/// `.lmp`·`images`가 [`dir_trust`]에 걸리면(심볼릭 링크, 폴더 아님, 주인 판정) 오류 (정리도 같은 판정, 부르는 쪽이 캐시로).
+/// 시작할 때 주인 프로세스가 없는 임시 폴더(`.lmp.tmp-<pid>-<xxxx>`)를 지운다 (비정상 종료로 남은 것).
 /// 돌려주는 값: (이미지 폴더, `.lmp`를 새로 만들었는가).
 ///
 /// 새 `.lmp`는 옆 임시 폴더에 `.gitignore`까지 다 만든 뒤 `renameat2(RENAME_NOREPLACE)`로 한 번에 바꿔 넣는다.
@@ -602,17 +603,14 @@ fn prepare_project_dir_with(
     fill: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<(PathBuf, bool)> {
     let lmp = cwd.join(PROJECT_DIR);
+    remove_stale_tmp(cwd);
     let created = match fs::symlink_metadata(&lmp) {
         Ok(m) => {
-            own_real_dir(&m, ".lmp")?;
+            usable_dir(&m, ".lmp")?;
             false
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let tmp = cwd.join(format!(
-                "{PROJECT_DIR}.tmp-{}-{:04x}",
-                std::process::id(),
-                random_u16()
-            ));
+            let tmp = cwd.join(tmp_name(std::process::id(), random_u16()));
             DirBuilder::new().mode(0o700).create(&tmp)?;
             let r = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o700))
                 .and_then(|_| fill(&tmp))
@@ -625,7 +623,7 @@ fn prepare_project_dir_with(
                         return Err(e);
                     }
                     // 다른 창이 먼저 만들었다: 그것을 쓴다.
-                    own_real_dir(&fs::symlink_metadata(&lmp)?, ".lmp")?;
+                    usable_dir(&fs::symlink_metadata(&lmp)?, ".lmp")?;
                     false
                 }
             }
@@ -633,38 +631,118 @@ fn prepare_project_dir_with(
         Err(e) => return Err(e),
     };
     let dir = lmp.join(PROJECT_IMAGES);
-    match fs::symlink_metadata(&dir) {
-        Ok(m) => own_real_dir(&m, ".lmp/images")?,
+    let owned = match fs::symlink_metadata(&dir) {
+        Ok(m) => usable_dir(&m, ".lmp/images")?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             match DirBuilder::new().mode(0o700).create(&dir) {
                 Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    own_real_dir(&fs::symlink_metadata(&dir)?, ".lmp/images")?
-                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e),
             }
+            usable_dir(&fs::symlink_metadata(&dir)?, ".lmp/images")?
         }
         Err(e) => return Err(e),
+    };
+    // 링크가 아닌 내 폴더일 때만 권한을 0700으로 맞춘다 (주인이 다르면 바꿀 수도 없고 바꾸지도 않는다).
+    if owned {
+        ensure_dir(&dir)?;
     }
-    // 링크가 아닌 내 폴더임을 봤으니 권한을 맞춰도 남의 폴더를 바꾸지 않는다.
-    ensure_dir(&dir)?;
     Ok((dir, created))
 }
 
-/// 심볼릭 링크가 아닌 폴더이고 내(유효 uid) 것인가.
-fn own_real_dir(m: &fs::Metadata, what: &str) -> io::Result<()> {
+/// 새 `.lmp`를 만드는 임시 폴더 이름: `.lmp.tmp-<pid>-<xxxx>`.
+fn tmp_name(pid: u32, rand: u16) -> String {
+    format!("{PROJECT_DIR}.tmp-{pid}-{rand:04x}")
+}
+
+/// [`tmp_name`] 모양이면 그 pid.
+fn tmp_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix(PROJECT_DIR)?.strip_prefix(".tmp-")?;
+    let (pid, rand) = rest.split_once('-')?;
+    let ok = !pid.is_empty()
+        && pid.bytes().all(|b| b.is_ascii_digit())
+        && rand.len() == 4
+        && rand
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
+    if ok { pid.parse().ok() } else { None }
+}
+
+/// 비정상 종료로 남은 임시 폴더(주인 프로세스가 없는 우리 이름 모양, 링크 아닌 내 폴더)를 지운다.
+fn remove_stale_tmp(cwd: &Path) {
+    let Ok(rd) = fs::read_dir(cwd) else { return };
+    for ent in rd.flatten() {
+        let name = ent.file_name();
+        let Some(pid) = name.to_str().and_then(tmp_pid) else {
+            continue;
+        };
+        if pid == std::process::id() || pid_alive(pid) {
+            continue;
+        }
+        let p = ent.path();
+        if fs::symlink_metadata(&p).is_ok_and(|m| usable_dir(&m, "tmp").is_ok_and(|own| own)) {
+            crate::logging::log(&format!("남은 임시 폴더를 지움: {}", p.display()));
+            let _ = fs::remove_dir_all(&p);
+        }
+    }
+}
+
+/// 그 pid의 프로세스가 있는가 (`kill(pid, 0)`; 권한이 없어도 있는 것으로 본다).
+fn pid_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if pid <= 0 {
+        return true;
+    }
+    // SAFETY: 신호 0은 보내지 않고 있는지만 본다.
+    let r = unsafe { libc::kill(pid, 0) };
+    r == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+/// 프로젝트 폴더(`.lmp`, `.lmp/images`)로 써도 되는가 (저장·정리 같은 판정, IMG-9). 되면 내 것인지(`true`)를 돌려준다.
+///
+/// - 심볼릭 링크나 폴더가 아닌 것은 안 된다 (다른 곳을 가리킬 수 있음).
+/// - 주인이 나이면 된다.
+/// - 주인이 달라도, 내가 root가 아니고 그룹·다른 사용자 쓰기 비트(`0o022`)가 없으면 된다. 주인을 마운트 옵션으로 정하는 파일 시스템
+///   (id 매핑 없는 sshfs, NFS all_squash, `uid=`로 마운트한 vfat·CIFS)에서는 내가 만든 폴더도 주인이 달라 보이기 때문이다.
+///   남이 만든 폴더에 내가 쓸 수 있으려면 보통 그 비트가 있어야 하므로 공유 `/tmp`에 남이 둔 `.lmp`는 여전히 막힌다.
+/// - root는 주인이 다른 폴더를 쓰지 않는다 (컨테이너 안 root가 호스트 사용자의 폴더를 지우거나 채우지 않게).
+pub fn dir_trust(
+    is_symlink: bool,
+    is_dir: bool,
+    uid: u32,
+    mode: u32,
+    euid: u32,
+) -> Result<bool, &'static str> {
+    if is_symlink {
+        return Err("심볼릭 링크");
+    }
+    if !is_dir {
+        return Err("자리에 파일이 있음");
+    }
+    if uid == euid {
+        return Ok(true);
+    }
+    if euid != 0 && mode & 0o022 == 0 {
+        return Ok(false);
+    }
+    Err("주인이 내가 아님")
+}
+
+/// [`dir_trust`]를 메타데이터(`symlink_metadata`)로.
+fn usable_dir(m: &fs::Metadata, what: &str) -> io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
-    if m.file_type().is_symlink() {
-        return Err(io::Error::other(format!("{what}이(가) 심볼릭 링크")));
-    }
-    if !m.is_dir() {
-        return Err(io::Error::other(format!("{what} 자리에 파일이 있음")));
-    }
     // SAFETY: geteuid는 인자 없고 실패하지 않는다.
-    if m.uid() != unsafe { libc::geteuid() } {
-        return Err(io::Error::other(format!("{what}의 주인이 내가 아님")));
-    }
-    Ok(())
+    let euid = unsafe { libc::geteuid() };
+    dir_trust(
+        m.file_type().is_symlink(),
+        m.is_dir(),
+        m.uid(),
+        m.mode(),
+        euid,
+    )
+    .map_err(|why| io::Error::other(format!("{what}: {why}")))
 }
 
 /// `from`을 `to`로 바꾼다. `to`가 있으면 `AlreadyExists` (빈 폴더도 덮어쓰지 않음).
@@ -690,7 +768,12 @@ fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     if r == 0 {
         return Ok(());
     }
-    let e = io::Error::last_os_error();
+    rename_fallback(io::Error::last_os_error(), from, to)
+}
+
+/// `renameat2`가 실패했을 때: 파일 시스템이 `RENAME_NOREPLACE`를 모르면(EINVAL·ENOSYS) 있는지 본 뒤 `rename`,
+/// 그 밖의 오류는 그대로.
+fn rename_fallback(e: io::Error, from: &Path, to: &Path) -> io::Result<()> {
     match e.raw_os_error() {
         Some(libc::EINVAL) | Some(libc::ENOSYS) => {
             if fs::symlink_metadata(to).is_ok() {
@@ -807,14 +890,14 @@ impl SaveTarget {
 }
 
 /// 정리할 이미지 폴더 목록 (IMG-7·9): 캐시 폴더, 그리고 위치가 프로젝트이고 지금 작업 폴더의
-/// `.lmp/images`가 진짜 폴더로 있을 때 그것. `.lmp`나 `images`가 심볼릭 링크면 넣지 않는다
-/// (다른 프로젝트의 폴더를 가리킬 수 있음). 폴더를 만들지 않는다.
+/// `.lmp/images`가 저장에 쓸 수 있는 폴더([`dir_trust`])일 때 그것. 심볼릭 링크(다른 프로젝트를 가리킬 수 있음)나
+/// 주인 판정에 걸리는 폴더(컨테이너 안 root가 호스트 사용자의 이미지를 지우지 않게)는 넣지 않는다. 폴더를 만들지 않는다.
 pub fn cleanup_dirs(target: &SaveTarget) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = target.cache.iter().cloned().collect();
     if let Some(Ok(cwd)) = &target.project {
         let lmp = cwd.join(PROJECT_DIR);
         let dir = lmp.join(PROJECT_IMAGES);
-        let real_dir = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_dir());
+        let real_dir = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| usable_dir(&m, "").is_ok());
         if real_dir(&lmp) && real_dir(&dir) && !out.contains(&dir) {
             out.push(dir);
         }
@@ -1781,5 +1864,99 @@ mod tests {
             e.to_string().contains("HOME 없음") && e.to_string().contains("작업 폴더가 /"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn dir_trust_rules() {
+        // (링크, 폴더, 주인, 권한, 나) → 결과
+        assert_eq!(dir_trust(false, true, 1000, 0o700, 1000), Ok(true));
+        assert_eq!(dir_trust(false, true, 1000, 0o777, 1000), Ok(true));
+        assert!(dir_trust(true, true, 1000, 0o700, 1000).is_err());
+        assert!(dir_trust(false, false, 1000, 0o600, 1000).is_err());
+        // 주인을 마운트 옵션으로 정하는 파일 시스템: 주인이 달라도 남이 쓸 수 없는 폴더면 쓴다.
+        assert_eq!(dir_trust(false, true, 0, 0o755, 1000), Ok(false));
+        assert_eq!(dir_trust(false, true, 65534, 0o700, 1000), Ok(false));
+        // 공유 /tmp에 남이 둔 쓰기 열린 폴더는 안 된다.
+        assert!(dir_trust(false, true, 2000, 0o777, 1000).is_err());
+        assert!(dir_trust(false, true, 2000, 0o770, 1000).is_err());
+        assert!(dir_trust(false, true, 2000, 0o1733, 1000).is_err());
+        // root는 남의 폴더를 쓰지 않는다.
+        assert!(dir_trust(false, true, 1000, 0o700, 0).is_err());
+        assert_eq!(dir_trust(false, true, 0, 0o700, 0), Ok(true));
+    }
+
+    #[test]
+    fn cleanup_skips_foreign_dir_as_root() {
+        // root일 때만: nobody 소유 .lmp/images는 정리 대상이 아니다 (저장과 같은 판정).
+        if unsafe { libc::geteuid() } != 0 {
+            return;
+        }
+        let root = tmpdir("cforeign");
+        let cwd = root.join("work");
+        fs::create_dir_all(cwd.join(".lmp/images")).unwrap();
+        let t = SaveTarget::new(Location::Project, Some(root.join("c")), Some(&cwd), None);
+        assert_eq!(cleanup_dirs(&t).len(), 2);
+        std::os::unix::fs::chown(cwd.join(".lmp/images"), Some(65534), Some(65534)).unwrap();
+        assert_eq!(cleanup_dirs(&t), vec![root.join("c")]);
+        std::os::unix::fs::chown(cwd.join(".lmp/images"), Some(0), Some(0)).unwrap();
+        std::os::unix::fs::chown(cwd.join(".lmp"), Some(65534), Some(65534)).unwrap();
+        assert_eq!(cleanup_dirs(&t), vec![root.join("c")]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn stale_tmp_dirs_removed() {
+        assert_eq!(tmp_pid(".lmp.tmp-123-0a1f"), Some(123));
+        assert_eq!(tmp_pid(".lmp.tmp-123-0A1F"), None);
+        assert_eq!(tmp_pid(".lmp.tmp-12x-0a1f"), None);
+        assert_eq!(tmp_pid(".lmp.tmp--0a1f"), None);
+        assert_eq!(tmp_pid(".lmp.tmp-1-0a1"), None);
+        assert_eq!(tmp_pid(".lmp"), None);
+        assert_eq!(tmp_name(7, 0xab), ".lmp.tmp-7-00ab");
+        let root = tmpdir("stale");
+        let cwd = root.join("work");
+        // 없는 pid(아주 큰 수)의 임시 폴더는 지우고, 살아 있는 pid·다른 이름은 남긴다.
+        let dead = cwd.join(tmp_name(999_999_999, 1));
+        let live = cwd.join(tmp_name(1, 2));
+        let other = cwd.join(".lmp.tmp-old");
+        for d in [&dead, &live, &other] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(dead.join(".gitignore"), "*\n").unwrap();
+        prepare_project_dir(&cwd).unwrap();
+        assert!(!dead.exists());
+        assert!(live.exists() && other.exists());
+        assert!(cwd.join(".lmp/.gitignore").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn rename_fallback_without_noreplace() {
+        let root = tmpdir("rfb");
+        fs::create_dir_all(root.join("a")).unwrap();
+        let einval = || io::Error::from_raw_os_error(libc::EINVAL);
+        // 대상이 없으면 rename.
+        rename_fallback(einval(), &root.join("a"), &root.join("b")).unwrap();
+        assert!(root.join("b").is_dir() && !root.join("a").exists());
+        // 대상이 있으면(빈 폴더라도) AlreadyExists, 바꾸지 않는다.
+        fs::create_dir_all(root.join("a")).unwrap();
+        let e = rename_fallback(
+            io::Error::from_raw_os_error(libc::ENOSYS),
+            &root.join("a"),
+            &root.join("b"),
+        )
+        .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert!(root.join("a").is_dir());
+        // 다른 오류는 그대로.
+        let e = rename_fallback(
+            io::Error::from_raw_os_error(libc::EACCES),
+            &root.join("a"),
+            &root.join("c"),
+        )
+        .unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::EACCES));
+        assert!(!root.join("c").exists());
+        fs::remove_dir_all(&root).unwrap();
     }
 }
