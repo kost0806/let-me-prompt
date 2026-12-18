@@ -125,7 +125,10 @@ mod tests {
         assert_eq!(short_count(10_000), "1만");
         assert_eq!(short_count(12_345), "1.2만");
         assert_eq!(short_count(19_999), "1.9만");
+        assert_eq!(short_count(99_999), "9.9만");
+        assert_eq!(short_count(100_000), "10만");
         assert_eq!(short_count(999_999), "99.9만");
+        assert_eq!(short_count(1_000_000), "100만");
         assert_eq!(short_count(1_234_567), "123만");
         assert_eq!(short_count(123_456_789), "12,345만");
         let c = Counts {

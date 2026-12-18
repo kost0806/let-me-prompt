@@ -4310,6 +4310,34 @@ open(sys.argv[1],"w").write(("가"*200+"\n")*600)' "$T/p.md"
   key shift+Escape; wait_exit 10; expect_rc 0
 }
 
+# 보이는 override-redirect 창(툴팁·팝업) 수.
+visible_popups() {
+  local n=0 w
+  for w in $(xwininfo -root -children 2>/dev/null | awk '/^ +0x/{print $1}'); do
+    xwininfo -id "$w" 2>/dev/null | grep -q 'Map State: IsViewable' || continue
+    xwininfo -id "$w" 2>/dev/null | grep -q 'Override Redirect State: yes' || continue
+    n=$((n + 1))
+  done
+  echo "$n"
+}
+
+t_char_count_tooltip() {   # WIN-7, D59: 버튼 툴팁이 떠 있어도 칸 다시 고르기가 돌지 않고, 키를 치면 툴팁이 내려간다
+  command -v xwininfo >/dev/null || return 77
+  new_case char_count_tooltip
+  printf 'abc\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  xdotool mousemove --window "$WID" "$IMG_BTN_X" "$BAR_Y"; sleep 1.5
+  [[ "$(visible_popups)" -ge 1 ]] || { echo "  버튼 툴팁이 뜨지 않음 (시험 조건)"; return 1; }
+  local n0; n0=$(grep -ac '안내 줄 글자 수 칸 다시 고름' "$T/log")
+  sleep 1
+  local n1; n1=$(grep -ac '안내 줄 글자 수 칸 다시 고름' "$T/log")
+  [[ "$n0" = "$n1" ]] || { echo "  가만히 있는데 칸을 다시 고름 ($n0 → $n1)"; return 1; }
+  xdotool key --delay 40 x; sleep 1
+  [[ "$(visible_popups)" = 0 ]] || { echo "  키를 친 뒤에도 툴팁이 남음"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'abc\nx'
+}
+
 t_char_count_narrow() {   # WIN-7, D59: 좁은 창에서는 글자 수 칸의 문구를 줄여 단축키 칩과 겹치거나 잘리지 않고, 창을 넓히지 않는다
   new_case char_count_narrow
   write_config <<'EOF'
@@ -4528,7 +4556,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
 
   update_notice update_notice_foreign_link update_notice_rate_limit update_check_off update_no_notice update_state_corrupt
   char_count char_count_crlf char_count_narrow char_count_states char_count_indent char_count_edits
-  char_count_first_frame char_count_narrow_big
+  char_count_first_frame char_count_narrow_big char_count_tooltip
   find_basic find_replace find_covered find_panel find_preedit_enter find_preedit_open find_preedit_close)
 
 CASES=("$@")

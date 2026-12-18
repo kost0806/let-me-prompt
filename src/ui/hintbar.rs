@@ -9,6 +9,7 @@
 //! 기록 패널이 열린 동안은 잠깐 알림의 `Ctrl+Z 되돌리기` 칩을 숨긴다 (그때 `Ctrl+Z`는 검색 칸으로 간다, D33).
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use gtk::prelude::*;
 
@@ -20,7 +21,7 @@ pub struct HintBar {
     default_box: gtk::Box,
     count: gtk::Label,
     /// 지금 보이는 줄 수·글자 수 (창 너비가 바뀌면 다시 쓴다).
-    counts: Cell<Option<Counts>>,
+    counts: Rc<Cell<Option<Counts>>>,
     /// 지금 보이는 줄인 정도 ([`count_variants`]의 번호). 바뀔 때만 로그를 남긴다.
     count_level: Cell<Option<usize>>,
     /// 기본·경고 상태의 단축키 칩 (설정 단축키를 보여준다).
@@ -130,6 +131,19 @@ impl HintBar {
         count.set_ellipsize(gtk::pango::EllipsizeMode::End);
         count.set_width_chars(COUNT_MIN_CHARS);
         count.set_xalign(0.0);
+        // 줄인 문구일 때만 툴팁을 켜고(`set_has_tooltip`), 글은 물을 때 지금 값으로 만든다.
+        // `set_tooltip_text`는 같은 글이어도 툴팁을 다시 묻게 해(X 왕복) 키마다 부르면 안 된다.
+        let counts: Rc<Cell<Option<Counts>>> = Rc::new(Cell::new(None));
+        {
+            let counts = counts.clone();
+            count.connect_query_tooltip(move |_, _, _, _, tip| {
+                let Some(c) = counts.get() else {
+                    return false;
+                };
+                tip.set_text(Some(&count_variants(c)[0]));
+                true
+            });
+        }
         default_box.append(&count);
         default_box.append(&spacer());
         let save_chip = kbd("Ctrl+Enter");
@@ -293,7 +307,7 @@ impl HintBar {
             find: RefCell::new(None),
             default_box,
             count,
-            counts: Cell::new(None),
+            counts,
             count_level: Cell::new(None),
             chips: vec![(save_chip, discard_chip), (warn_save, warn_discard)],
             error_box,
@@ -357,8 +371,9 @@ impl HintBar {
                 })
         };
         self.count.set_text(&variants[level]);
-        self.count
-            .set_tooltip_text((level > 0).then_some(variants[0].as_str()));
+        if self.count.has_tooltip() != (level > 0) {
+            self.count.set_has_tooltip(level > 0);
+        }
         if self.count_level.replace(Some(level)) != Some(level) || cut {
             crate::logging::log(&format!(
                 "안내 줄 글자 수 칸: {level} ({}){}",

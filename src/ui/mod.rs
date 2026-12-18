@@ -192,6 +192,10 @@ struct Editor {
     sel_chars: Cell<Option<usize>>,
     /// 선택 글자 수 다시 세기가 예약됨 (선택 변화를 짧게 몰아서 센다).
     sel_pending: Cell<bool>,
+    /// 글자 수 칸 다시 고르기가 예약됨.
+    refit_pending: Cell<bool>,
+    /// 마지막으로 본 창 표면 너비 (`layout`이 와도 너비가 같으면 다시 고르지 않는다).
+    refit_width: Cell<i32>,
     /// 복구 초안 갱신 대기 (D30: 편집 뒤 2초 무입력).
     draft_timer: RefCell<Option<glib::SourceId>>,
     /// 조합 확정을 기다리는 사이에 온 신호 (INT-3 ②: 버리지 않고 기다림이 끝나면 처리).
@@ -409,6 +413,8 @@ impl Editor {
             breaks: Cell::new(Breaks::default()),
             sel_chars: Cell::new(None),
             sel_pending: Cell::new(false),
+            refit_pending: Cell::new(false),
+            refit_width: Cell::new(0),
             draft_timer: RefCell::new(None),
             signal_pending: Cell::new(false),
             recovered_notice: RefCell::new(None),
@@ -437,27 +443,27 @@ impl Editor {
             .set(Breaks::of(ed.session.borrow().initial_text()));
         ed.attach_counts(&buffer);
         // 좁은 창에서는 글자 수 칸의 문구를 줄인다 (D59). 배치가 끝난 뒤의 너비로 고르므로
-        // 창이 뜬 뒤와 창 크기가 바뀐 뒤(크기 조절, 최대화, 타일)에 한 번씩 다시 고른다.
+        // 창이 뜬 뒤와 창 너비가 바뀐 뒤(크기 조절, 최대화, 타일)에 한 번씩 다시 고른다.
+        // 창 크기는 표면(surface)의 `layout`으로 본다. `default-width`는 최대화·가장자리 붙이기(타일)에서 바뀌지 않는다.
+        // `layout`은 프레임마다(툴팁 창이 다시 배치될 때도) 오므로 너비가 바뀐 때만 고른다.
         {
-            let refit = {
-                let w = Rc::downgrade(&ed);
-                move || {
-                    let w = w.clone();
-                    glib::idle_add_local_once(move || {
-                        if let Some(ed) = w.upgrade() {
-                            ed.hint.fit_counts();
-                        }
-                    });
+            let w = Rc::downgrade(&ed);
+            ed.window.connect_map(move |_| {
+                if let Some(ed) = w.upgrade() {
+                    ed.schedule_refit();
                 }
-            };
-            // 창 크기는 표면(surface)의 `layout`으로 본다. `default-width`는 최대화·가장자리 붙이기(타일)에서
-            // 바뀌지 않기 때문이다. 고르기는 칸 글만 바꾸고 칸의 최소 너비는 그대로라 창 크기를 다시 바꾸지 않는다 (되풀이 없음).
-            let r = refit.clone();
-            ed.window.connect_map(move |_| r());
+            });
+            let w = Rc::downgrade(&ed);
             ed.window.connect_realize(move |win| {
                 if let Some(surface) = win.surface() {
-                    let r = refit.clone();
-                    surface.connect_layout(move |_, _, _| r());
+                    let w = w.clone();
+                    surface.connect_layout(move |_, width, _| {
+                        if let Some(ed) = w.upgrade()
+                            && ed.refit_width.replace(width) != width
+                        {
+                            ed.schedule_refit();
+                        }
+                    });
                 }
             });
         }
@@ -618,6 +624,25 @@ impl Editor {
             if let Some(ed) = w.upgrade() {
                 ed.schedule_selection_count();
             }
+        });
+    }
+
+    /// 글자 수 칸 문구를 다시 고른다 (배치가 끝난 뒤, 높은 우선순위 idle 한 번. 예약이 겹치지 않는다).
+    fn schedule_refit(self: &Rc<Self>) {
+        if self.refit_pending.replace(true) {
+            return;
+        }
+        let w = Rc::downgrade(self);
+        glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
+            if let Some(ed) = w.upgrade() {
+                ed.refit_pending.set(false);
+                crate::logging::log(&format!(
+                    "안내 줄 글자 수 칸 다시 고름 (창 너비 {})",
+                    ed.refit_width.get()
+                ));
+                ed.hint.fit_counts();
+            }
+            glib::ControlFlow::Break
         });
     }
 
