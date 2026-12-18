@@ -335,7 +335,7 @@ impl HintBar {
         }
     }
 
-    /// 왼쪽 상태 "마크다운 · N줄 · M자 (선택 K자)" (WIN-7, D59). 값이 바뀔 때만 다시 쓰고 로그를 남긴다.
+    /// 왼쪽 상태 "마크다운 · N줄 · M자 (선택 K자)" (WIN-7, D60). 값이 바뀔 때만 다시 쓰고 로그를 남긴다.
     pub fn set_counts(&self, counts: Counts) {
         if self.counts.replace(Some(counts)) == Some(counts) {
             return;

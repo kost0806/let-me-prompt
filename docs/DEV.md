@@ -170,7 +170,7 @@ src/
   shortcut.rs    단축키 표기·겹침·금지 조합 (SET-5)
   storage.rs     창 크기 기억 파일, 사용량, 모두 지우기 (WIN-9, SET-4)
   markdown.rs    pulldown-cmark 분석: 이미지 경로, 펜스 코드 판별, 줄 수, 파일 모드(INT-11)
-  counts.rs      안내 줄 글자 수: 세는 규칙(줄바꿈 뺌), 천 단위 쉼표·만 단위 짧은 수, 칸 문구 단계 (WIN-7, D59, 12절)
+  counts.rs      안내 줄 글자 수: 세는 규칙(줄바꿈 뺌), 천 단위 쉼표·만 단위 짧은 수, 칸 문구 단계 (WIN-7, D60, 12절)
   preview.rs     라이브 프리뷰 분석: 원문 → 줄별 스타일 구간 목록 (MD-*, MD-R2·R4)
   images.rs      이미지 순수 로직: 파일 이름·링크·넣을 글·경로 풀기·저장·정리, 저장 위치 고르기 (IMG-1~7·9, 15절)
   files.rs       파일 넣기 순수 로직: 읽기·제한·UTF-8 판정, 경로 줄·펜스·`@/경로`, 줄 끝, 조각 잇기 (FILE-1~5, 17절)
@@ -952,7 +952,7 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   기록 패널이 열린 동안은 잠깐 알림의 `Ctrl+Z 되돌리기` 칩을 숨긴다 (그때 `Ctrl+Z`는 검색 칸으로 간다).
   잠깐 알림에 동작 버튼을 하나 둘 수 있다 (`HintBar::flash_with_action` + `flash_action` 버튼, M4-B "너무 커요 · [경로만 넣기]", 경고 색 `lmp-flash-btn`).
   경고는 쌓이고 먼저 온 것을 보인다. `remove_warning`으로 내릴 수 있다 (복구 안내, 6a절).
-- 기본 상태 왼쪽 칸 "마크다운 · N줄 · M자 (선택 K자)" (WIN-7, D59): 문구는 순수 모듈 `counts.rs`의 `count_variants`(긴 것부터,
+- 기본 상태 왼쪽 칸 "마크다운 · N줄 · M자 (선택 K자)" (WIN-7, D60): 문구는 순수 모듈 `counts.rs`의 `count_variants`(긴 것부터,
   마지막 수가 1만 이상이면 `선택 1.2만자`처럼 만 단위로 줄인 단계를 하나 더, 단위 테스트 `counts::tests`), 글자 세기 규칙은
   `counts::text_chars`(줄바꿈 `\n`·`\r`을 뺀 char 수). 천 단위 쉼표 `counts::group_thousands`는 파일 넣기 알림도 쓴다.
   편집 창(`ui/mod.rs` `attach_counts`)은 줄바꿈 글자 수(`Breaks`)를 시작할 때 원문에서 한 번 세고, 그 뒤로는 `insert-text`·`delete-range`의
@@ -1167,7 +1167,7 @@ examples/drag_source.rs  테스트용: 파일을 끌어 오는 창 (파일 관�
   `is_our_file_name`은 바이트 20 앞이 ASCII인지 본 뒤에 자른다 (`name.get(20..)`, G2 L5: 비ASCII 이름에서 패닉하던 것).
 - 붙여넣은 뒤 `Ctrl+Z`로 링크를 지운 이미지는 그 실행에서는 최근 파일이라 남고, 보관 기간이 지난 뒤 다음 실행에서 지워진다.
 
-#### 프로젝트 폴더에 저장 (IMG-9, D57)
+#### 프로젝트 폴더에 저장 (IMG-9, D58)
 
 - 설정 `[images] location = "cache" | "project"` (`config::Config::image_location`, `images::Location`, 기본 `cache`). 잘못된 값은
   다른 값처럼 경고 + 기본값. 설정 창 보관 › 이미지 맨 위 "저장 위치" 드롭다운 (캐시 폴더 / 프로젝트 폴더). 다음 편집 창부터 (SET-7).

@@ -4167,7 +4167,7 @@ t_syntax_cache_partial_sweep() {   # 리뷰 12c: 중간부터 시작한 훑기�
   expect_rc 0
 }
 
-# --- 안내 줄 글자 수 (WIN-7, D59) ------------------------------------------------
+# --- 안내 줄 글자 수 (WIN-7, D60) ------------------------------------------------
 last_count() { grep -a '안내 줄 글자 수: ' "$T/log" | tail -1 | sed 's/.*안내 줄 글자 수: //'; }
 # expect_count '3줄 · 12자': 마지막 글자 수 줄이 그것이 될 때까지 기다린다.
 expect_count() {
@@ -4175,7 +4175,7 @@ expect_count() {
   echo "  글자 수 기대 '$1', 실제 '$(last_count)'"; return 1
 }
 
-t_char_count() {   # WIN-7, D59: 한글·영문 글자 수 (줄바꿈은 빼고 공백은 셈), 치면 바뀜, 선택하면 "(선택 N자)", 천 단위 쉼표
+t_char_count() {   # WIN-7, D60: 한글·영문 글자 수 (줄바꿈은 빼고 공백은 셈), 치면 바뀜, 선택하면 "(선택 N자)", 천 단위 쉼표
   new_case char_count
   printf '# 제목\n한글 abc\n' >"$T/p.md"
   start "$T/p.md" || return 1
@@ -4202,7 +4202,7 @@ t_char_count() {   # WIN-7, D59: 한글·영문 글자 수 (줄바꿈은 빼고 
   key shift+Escape; wait_exit; expect_rc 0
 }
 
-t_char_count_crlf() {   # WIN-7, D59: CRLF 문서는 \r도 세지 않는다. 지우면 바뀐 부분만 반영
+t_char_count_crlf() {   # WIN-7, D60: CRLF 문서는 \r도 세지 않는다. 지우면 바뀐 부분만 반영
   new_case char_count_crlf
   printf 'a\r\nb\r\n' >"$T/p.md"
   start "$T/p.md" || return 1
@@ -4231,7 +4231,7 @@ expect_count_file() {
   [[ "$want" = "$got" ]] || { echo "  마지막 글자 수 $got, 파일 기준 $want ($(last_count))"; return 1; }
 }
 
-t_char_count_states() {   # WIN-7, D59: 찾기·기록 패널을 닫고 기본 상태로 돌아오면 600px 창에서 다시 다 보인다
+t_char_count_states() {   # WIN-7, D60: 찾기·기록 패널을 닫고 기본 상태로 돌아오면 600px 창에서 다시 다 보인다
   new_case char_count_states
   { for _ in $(seq 60); do printf '가나다라마바사아자차카타파하 가나다라마바사\n'; done; } >"$T/p.md"
   start "$T/p.md" || return 1
@@ -4246,7 +4246,7 @@ t_char_count_states() {   # WIN-7, D59: 찾기·기록 패널을 닫고 기본 �
   key shift+Escape; wait_exit; expect_rc 0 && expect_quiet
 }
 
-t_char_count_indent() {   # WIN-7, D59: 여러 줄을 선택한 채 Tab·Shift+Tab으로 들여쓰면 선택 글자 수도 바뀐다
+t_char_count_indent() {   # WIN-7, D60: 여러 줄을 선택한 채 Tab·Shift+Tab으로 들여쓰면 선택 글자 수도 바뀐다
   new_case char_count_indent
   printf 'a\nb\nc' >"$T/p.md"
   start "$T/p.md" || return 1
@@ -4261,7 +4261,7 @@ t_char_count_indent() {   # WIN-7, D59: 여러 줄을 선택한 채 Tab·Shift+T
   expect_rc 0 && expect_quiet && expect_count_file
 }
 
-t_char_count_edits() {   # WIN-7, D59: 실행 취소·다시 실행·모두 바꾸기·붙여넣기 뒤에도 글자 수 = 저장된 파일의 글자 수
+t_char_count_edits() {   # WIN-7, D60: 실행 취소·다시 실행·모두 바꾸기·붙여넣기 뒤에도 글자 수 = 저장된 파일의 글자 수
   new_case char_count_edits
   printf -- '- 하나\r\n- 둘 cat\r\ncat cat\r\n' >"$T/p.md"
   start "$T/p.md" || return 1
@@ -4279,7 +4279,7 @@ t_char_count_edits() {   # WIN-7, D59: 실행 취소·다시 실행·모두 바�
   expect_rc 0 && expect_quiet && expect_count_file
 }
 
-t_char_count_first_frame() {   # WIN-7, D59: 첫 프레임부터 맞는 줄 수·글자 수 (창을 띄우기 전에 문구를 넣는다)
+t_char_count_first_frame() {   # WIN-7, D60: 첫 프레임부터 맞는 줄 수·글자 수 (창을 띄우기 전에 문구를 넣는다)
   new_case char_count_first_frame
   printf '# 제목\n한글 abc\n' >"$T/p.md"
   start "$T/p.md" || return 1
@@ -4289,7 +4289,7 @@ t_char_count_first_frame() {   # WIN-7, D59: 첫 프레임부터 맞는 줄 수�
   key shift+Escape; wait_exit; expect_rc 0
 }
 
-t_char_count_narrow_big() {   # WIN-7, D59: 가장 좁은 창에서 1만 자가 넘는 선택도 숫자가 잘리지 않는다 (만 단위로 줄임)
+t_char_count_narrow_big() {   # WIN-7, D60: 가장 좁은 창에서 1만 자가 넘는 선택도 숫자가 잘리지 않는다 (만 단위로 줄임)
   new_case char_count_narrow_big
   write_config <<'EOF'
 [window]
@@ -4321,7 +4321,7 @@ visible_popups() {
   echo "$n"
 }
 
-t_char_count_tooltip() {   # WIN-7, D59: 버튼 툴팁이 떠 있어도 칸 다시 고르기가 돌지 않고, 키를 치면 툴팁이 내려간다
+t_char_count_tooltip() {   # WIN-7, D60: 버튼 툴팁이 떠 있어도 칸 다시 고르기가 돌지 않고, 키를 치면 툴팁이 내려간다
   command -v xwininfo >/dev/null || return 77
   new_case char_count_tooltip
   printf 'abc\n' >"$T/p.md"
@@ -4338,7 +4338,7 @@ t_char_count_tooltip() {   # WIN-7, D59: 버튼 툴팁이 떠 있어도 칸 다�
   expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'abc\nx'
 }
 
-t_char_count_tooltip_widen() {   # WIN-7, D59: 좁은 창에서 칸 툴팁(전체 문구)이 뜬 채 창을 넓히면 칸이 다 보이고 툴팁이 내려간다
+t_char_count_tooltip_widen() {   # WIN-7, D60: 좁은 창에서 칸 툴팁(전체 문구)이 뜬 채 창을 넓히면 칸이 다 보이고 툴팁이 내려간다
   command -v xwininfo >/dev/null || return 77
   new_case char_count_tooltip_widen
   write_config <<'EOF'
@@ -4360,7 +4360,7 @@ EOF
   key shift+Escape; wait_exit; expect_rc 0 && expect_quiet
 }
 
-t_char_count_narrow() {   # WIN-7, D59: 좁은 창에서는 글자 수 칸의 문구를 줄여 단축키 칩과 겹치거나 잘리지 않고, 창을 넓히지 않는다
+t_char_count_narrow() {   # WIN-7, D60: 좁은 창에서는 글자 수 칸의 문구를 줄여 단축키 칩과 겹치거나 잘리지 않고, 창을 넓히지 않는다
   new_case char_count_narrow
   write_config <<'EOF'
 [window]

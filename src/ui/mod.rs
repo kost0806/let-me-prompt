@@ -185,7 +185,7 @@ struct Editor {
     panel_open: Cell<bool>,
     /// `Alt+↑`/`Alt+↓` 바로 불러오기 상태 (HIST-9).
     nav: RefCell<Option<HistNav>>,
-    /// 문서의 줄바꿈 글자 수 (`\n`, `\r`). 안내 줄 글자 수(WIN-7, D59)에 쓴다.
+    /// 문서의 줄바꿈 글자 수 (`\n`, `\r`). 안내 줄 글자 수(WIN-7, D60)에 쓴다.
     /// 문서 전체를 다시 훑지 않게 `insert-text`·`delete-range`에서 바뀐 부분만 더하고 뺀다.
     breaks: Cell<Breaks>,
     /// 선택한 글자 수 (선택이 없으면 `None`).
@@ -437,12 +437,12 @@ impl Editor {
             });
         }
 
-        // 안내 줄 줄 수·글자 수 (WIN-7, D59), 복구 초안 (D30).
+        // 안내 줄 줄 수·글자 수 (WIN-7, D60), 복구 초안 (D30).
         // 처음 글의 줄바꿈 글자 수는 시작할 때 한 번만 센다 (메모리에 있는 원문을 훑을 뿐 복사하지 않는다).
         ed.breaks
             .set(Breaks::of(ed.session.borrow().initial_text()));
         ed.attach_counts(&buffer);
-        // 좁은 창에서는 글자 수 칸의 문구를 줄인다 (D59). 배치가 끝난 뒤의 너비로 고르므로
+        // 좁은 창에서는 글자 수 칸의 문구를 줄인다 (D60). 배치가 끝난 뒤의 너비로 고르므로
         // 창이 뜬 뒤와 창 너비가 바뀐 뒤(크기 조절, 최대화, 타일)에 한 번씩 다시 고른다.
         // 창 크기는 표면(surface)의 `layout`으로 본다. `default-width`는 최대화·가장자리 붙이기(타일)에서 바뀌지 않는다.
         // `layout`은 프레임마다(툴팁 창이 다시 배치될 때도) 오므로 너비가 바뀐 때만 고른다.
@@ -568,7 +568,7 @@ impl Editor {
         });
     }
 
-    /// 줄바꿈 글자 수를 바뀐 부분만으로 맞추고, 선택이 바뀌면 선택 글자 수를 다시 센다 (WIN-7, D59).
+    /// 줄바꿈 글자 수를 바뀐 부분만으로 맞추고, 선택이 바뀌면 선택 글자 수를 다시 센다 (WIN-7, D60).
     /// 둘 다 기본 처리 전(`insert-text`·`delete-range`의 앞)에 센다. 그래야 그 뒤 `changed`에서 맞는 값을 본다.
     fn attach_counts(self: &Rc<Self>, buffer: &gtk::TextBuffer) {
         let w = Rc::downgrade(self);
