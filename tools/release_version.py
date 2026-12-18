@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""릴리스 버전 계산과 Cargo.toml·Cargo.lock 버전 바꾸기 ("릴리스 만들기" 워크플로 bump.yml, D48·D51·D53).
+"""릴리스 버전 계산과 Cargo.toml·Cargo.lock 버전 바꾸기 ("릴리스 만들기" 워크플로 bump.yml, D48·D51·D53·D54).
 
 표준 라이브러리만 쓴다. 저장소의 다른 코드(빌드 스크립트·의존성)는 부르지 않는다.
 
@@ -9,11 +9,14 @@
         → [package] version 줄과 Cargo.lock의 name = "lmp" 버전 줄만 바꾼다. "changed" 또는 "unchanged".
     tools/release_version.py is-release-commit --subject "릴리스 v0.1.0" --author-email <메일>
         → 이 워크플로가 만든 릴리스 커밋이면 0, 아니면 1.
-    tools/release_version.py bump-from-prs --prs-file prs.json --base main --last-tag v0.1.2 [--summary-out 목록.md]
+    tools/release_version.py bump-from-prs --prs-file prs.json --base main --last-tag v0.1.2 [--commits-dir 폴더] [--summary-out 목록.md]
         → 합쳐진 PR들의 릴리스 라벨(release:major·minor·patch·none) 가운데 가장 큰 종류. PR이 없거나 모두
           release:none이면 "none" (릴리스하지 않음). 1.0 전(--last-tag가 v0.x이거나 비어 있음)에는 major 대신 minor.
-          PR마다 라벨이 정확히 하나여야 한다 (아니면 PR 번호와 함께 멈춤). prs.json은 GitHub
+          라벨이 없는 PR은 --commits-dir/<번호>.json(그 PR의 커밋, classify-commits와 같은 모양)의 커밋 메시지로 정한다 (D54).
+          라벨이 여러 개이거나, 라벨이 없는데 커밋으로도 정하지 못하면 PR 번호와 함께 멈춘다. prs.json은 GitHub
           "커밋에 연결된 PR" 응답을 줄인 JSON 배열들 ({number, title, url, merged_at, base, labels}).
+    tools/release_version.py unlabeled-prs --prs-file prs.json --base main
+        → 합쳐진 PR 가운데 릴리스 라벨이 없는 PR 번호 (한 줄에 하나). 워크플로가 그 PR들의 커밋을 받아 둔다.
     tools/release_version.py mark-latest v0.1.2 --site site/index.html --requirements docs/REQUIREMENTS.md
         → 홍보 페이지와 요구사항 머리말의 "최신 릴리스" 표시만 바꾼다. "changed" 또는 "unchanged".
     tools/release_version.py release-notes v0.1.2 --dir docs/releases
@@ -239,21 +242,41 @@ def merged_prs(values, base):
     return [found[n] for n in sorted(found)]
 
 
-def pr_kind(pr):
-    """PR의 릴리스 라벨이 정확히 하나면 그 자리, 아니면 None과 문제 설명."""
-    names = [n for n in pr.get("labels") or [] if n in RELEASE_LABELS]
+def release_label_names(pr):
+    return [n for n in pr.get("labels") or [] if n in RELEASE_LABELS]
+
+
+def unlabeled_prs(prs):
+    """릴리스 라벨이 하나도 없는 PR 번호들."""
+    return [pr["number"] for pr in prs if not release_label_names(pr)]
+
+
+def pr_kind(pr, commits=None):
+    """PR의 릴리스 자리 → (자리, None, 출처) 또는 (None, 문제, None).
+    릴리스 라벨이 정확히 하나면 그 라벨. 라벨이 없고 commits(그 PR의 커밋, pr_commits 결과)가 있으면 그 커밋 메시지로 (D54):
+    라벨러가 돌지 못했거나(포크 PR의 읽기 전용 토큰 등) 라벨이 떼어진 PR도 합치면 릴리스되게."""
+    names = release_label_names(pr)
     if len(names) == 1:
-        return RELEASE_LABELS[names[0]], None
-    if not names:
-        return None, "릴리스 라벨 없음"
-    return None, "릴리스 라벨 여러 개: " + ", ".join(sorted(names))
+        return RELEASE_LABELS[names[0]], None, "라벨"
+    if names:
+        return None, "릴리스 라벨 여러 개: " + ", ".join(sorted(names)), None
+    if commits is None:
+        return None, "릴리스 라벨 없음", None
+    kind, problems = commits_kind(commits)
+    if problems:
+        return None, "릴리스 라벨 없음, 커밋 메시지도 규칙에 맞지 않음: " + "; ".join(problems), None
+    if kind is None:
+        return None, "릴리스 라벨 없음, 합치기 커밋 말고는 커밋이 없음", None
+    return kind, None, "라벨 없음: 커밋 메시지로 정함"
 
 
-def bump_from_prs(prs):
-    """합쳐진 PR들 → 가장 큰 자리 (PR이 없거나 모두 release:none이면 None). 라벨이 어긋난 PR이 하나라도 있으면 멈춘다."""
+def bump_from_prs(prs, commits_by_pr=None):
+    """합쳐진 PR들 → 가장 큰 자리 (PR이 없거나 모두 release:none이면 None). 자리를 정하지 못한 PR이 하나라도 있으면 멈춘다.
+    commits_by_pr: PR 번호 → 그 PR의 커밋 (라벨 없는 PR을 커밋 메시지로 정할 때, D54)."""
+    commits_by_pr = commits_by_pr or {}
     kinds, problems = [], []
     for pr in prs:
-        kind, problem = pr_kind(pr)
+        kind, problem, _ = pr_kind(pr, commits_by_pr.get(pr["number"]))
         if problem:
             problems.append(f"#{pr['number']} ({problem})")
         else:
@@ -261,10 +284,10 @@ def bump_from_prs(prs):
     if problems:
         labels = "·".join(RELEASE_LABELS)
         raise Stop(
-            "릴리스 라벨(" + labels + " 가운데 하나)이 맞지 않는 PR이 있어 릴리스하지 않습니다: "
+            "릴리스 자리를 정하지 못한 PR이 있어 릴리스하지 않습니다: "
             + ", ".join(problems)
-            + ". 라벨러(labeler.yml)가 붙이지 못한 PR입니다(커밋 메시지 규칙 위반 등). 합쳐진 PR에는 라벨러가 다시 돌지 않으므로"
-            + " 그 PR에 커밋 메시지에 맞는 라벨 하나를 직접 붙인 뒤 Actions → 릴리스 만들기 → Run workflow(bump: auto)로 다시 돌리세요."
+            + ". 합쳐진 PR에는 라벨러가 다시 돌지 않으므로 그 PR의 릴리스 라벨(" + labels + ")을 커밋 메시지에 맞게"
+            + " 하나만 남기거나 붙인 뒤 Actions → 릴리스 만들기 → Run workflow(bump: auto)로 다시 돌리세요."
         )
     kind = max(kinds, key=BUMP_ORDER.index) if kinds else "none"
     return None if kind == "none" else kind
@@ -286,11 +309,12 @@ def one_line(text, limit=120):
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def summary_lines(prs):
+def summary_lines(prs, commits_by_pr=None):
     out = []
     for pr in prs:
-        kind, problem = pr_kind(pr)
-        out.append(f"- #{pr['number']} {one_line(pr.get('title', ''))} → {kind or problem}")
+        kind, problem, source = pr_kind(pr, (commits_by_pr or {}).get(pr["number"]))
+        result = problem if problem else kind if source == "라벨" else f"{kind} ({source})"
+        out.append(f"- #{pr['number']} {one_line(pr.get('title', ''))} → {result}")
     return out
 
 
@@ -365,8 +389,8 @@ def pr_commits(values):
     return out
 
 
-def classify_commits(commits):
-    """PR 커밋들 → 가장 큰 자리. 형식이 틀린 커밋이 하나라도 있으면 멈춘다."""
+def commits_kind(commits):
+    """PR 커밋들 → (가장 큰 자리 또는 커밋이 없으면 None, 형식이 틀린 커밋 설명들)."""
     kinds, problems = [], []
     for c in commits:
         kind, problem = commit_kind(c["message"])
@@ -374,15 +398,21 @@ def classify_commits(commits):
             problems.append(f'{c["sha"][:7]} "{one_line(c["message"].split(chr(10))[0], 80)}" ({problem})')
         else:
             kinds.append(kind)
+    return (max(kinds, key=BUMP_ORDER.index) if kinds else None), problems
+
+
+def classify_commits(commits):
+    """PR 커밋들 → 가장 큰 자리. 형식이 틀린 커밋이 하나라도 있으면 멈춘다."""
+    kind, problems = commits_kind(commits)
     if problems:
         raise Stop(
             "커밋 메시지가 규칙(Conventional Commits, AGENTS.md)에 맞지 않아 릴리스 자리를 정하지 못했습니다: "
             + "; ".join(problems)
             + ". 커밋 메시지를 고쳐(git commit --amend, git rebase) 다시 push하세요."
         )
-    if not kinds:
+    if kind is None:
         raise Stop("합치기 커밋 말고는 커밋이 없어 릴리스 자리를 정하지 못했습니다.")
-    return max(kinds, key=BUMP_ORDER.index)
+    return kind
 
 
 def commit_summary_lines(commits):
@@ -474,6 +504,17 @@ def mark_latest(tag, site_path, requirements_path):
     return changed
 
 
+def read_commits_dir(directory, prs):
+    """라벨 없는 PR의 커밋 파일들(<번호>.json)을 PR 번호 → 커밋으로. 파일이 없는 PR은 빼고 (그 PR은 라벨 없음으로 멈춘다)."""
+    out = {}
+    for n in unlabeled_prs(prs):
+        path = os.path.join(directory, f"{n}.json")
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                out[n] = pr_commits(read_json_values(f.read()))
+    return out
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -492,7 +533,11 @@ def main(argv):
     b.add_argument("--prs-file", required=True)
     b.add_argument("--base", required=True, help="PR이 합쳐진 브랜치 (기본 브랜치)")
     b.add_argument("--last-tag", required=True, help="마지막 릴리스 태그 vX.Y.Z (아직 없으면 빈 문자열). 1.0 전인지 본다")
+    b.add_argument("--commits-dir", help="라벨 없는 PR의 커밋: <번호>.json (classify-commits의 --commits-file과 같은 모양)")
     b.add_argument("--summary-out", help="PR 목록(마크다운 줄)을 쓸 파일")
+    u = sub.add_parser("unlabeled-prs", help="합쳐진 PR 가운데 릴리스 라벨이 없는 PR 번호")
+    u.add_argument("--prs-file", required=True)
+    u.add_argument("--base", required=True, help="PR이 합쳐진 브랜치 (기본 브랜치)")
     m = sub.add_parser("mark-latest", help="홍보 페이지·요구사항 머리말의 최신 릴리스 표시 바꾸기")
     m.add_argument("tag")
     m.add_argument("--site", required=True)
@@ -520,16 +565,21 @@ def main(argv):
         elif args.cmd == "bump-from-prs":
             with open(args.prs_file, encoding="utf-8") as f:
                 prs = merged_prs(read_json_values(f.read()), args.base)
+            commits_by_pr = read_commits_dir(args.commits_dir, prs) if args.commits_dir else {}
             if args.summary_out:
                 with open(args.summary_out, "w", encoding="utf-8") as f:
-                    f.write("".join(line + "\n" for line in summary_lines(prs)))
-            kind = bump_from_prs(prs)
+                    f.write("".join(line + "\n" for line in summary_lines(prs, commits_by_pr)))
+            kind = bump_from_prs(prs, commits_by_pr)
             bump_kind = auto_bump(kind, args.last_tag) if kind else None
             if bump_kind != kind and args.summary_out:
                 with open(args.summary_out, "a", encoding="utf-8") as f:
                     f.write(f"- 주요 변경이 있지만 1.0 전(마지막 릴리스 {args.last_tag or '없음'})이라 major 대신 minor만큼 올림"
                             " (1.0.0은 수동 실행에서 bump major)\n")
             print(bump_kind or "none")
+        elif args.cmd == "unlabeled-prs":
+            with open(args.prs_file, encoding="utf-8") as f:
+                prs = merged_prs(read_json_values(f.read()), args.base)
+            print("".join(f"{n}\n" for n in unlabeled_prs(prs)), end="")
         elif args.cmd == "mark-latest":
             print("changed" if mark_latest(args.tag, args.site, args.requirements) else "unchanged")
         elif args.cmd == "release-notes":
