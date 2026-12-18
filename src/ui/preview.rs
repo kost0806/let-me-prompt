@@ -130,6 +130,10 @@ impl Colors {
 
 /// 원문 표 줄의 칸 맞춤 여백: (시작 바이트, 끝 바이트, 늘릴 px).
 type Pads = Vec<(u32, u32, i32)>;
+/// 블록에 칠할 찾기 결과 ([`super::blocks::Marks`]).
+type BlockMarks = Vec<(usize, Range<u32>)>;
+/// 그릴 블록 (표시물, x, y, 찾기 결과): 코드 블록 배경을 다 칠한 뒤 그린다 (`paint`).
+type BlockDraw = (Rc<dyn BlockView>, f32, f32, Option<BlockMarks>);
 
 /// 칠할 찾기 결과 (EDIT-9, [`Preview::set_find_marks`]). 위치는 문서 처음부터 센 글자 수, 앞에서부터 차례.
 pub struct FindMarks {
@@ -167,6 +171,14 @@ struct Painted {
     pads: Pads,
     /// 이미지 줄인데 파일을 찾을 수 없음: 줄 아래에 안내를 쓴다 (IMG-5).
     note: bool,
+}
+
+/// `line` 끝(다음 줄 시작)에 바탕 태그 경계가 있다: 다음 줄이 없거나, 칠해져 있고 바탕 태그가 다르다 ([`Preview::clear_tags`]).
+fn boundary_after(inner: &Inner, line: usize) -> bool {
+    match inner.applied.get(line + 1) {
+        None => true,
+        Some(a) => a.is_some() && inner.bases.get(line + 1) != inner.bases.get(line),
+    }
 }
 
 struct Inner {
@@ -284,6 +296,8 @@ pub struct Preview {
     syntax_deferred: Cell<bool>,
     /// 찾기 결과 (EDIT-9). 찾기 상자가 닫혀 있으면 `None`.
     find: RefCell<Option<Rc<FindMarks>>>,
+    /// 코드 블록 접기 기준 줄 수 (MD-14, 0 = 끔).
+    fold_code: usize,
     me: Weak<Self>,
 }
 
@@ -298,12 +312,16 @@ pub struct ViewOpts {
     pub doc_dir: Option<PathBuf>,
     /// 창이 뜨기 전 편집 영역 너비 짐작 px (0: 모름). 첫 칠하기가 이 너비로 격자를 만든다 ([`Preview::view_width`]).
     pub width_hint: i32,
+    /// 내용 줄이 이보다 많은 코드 블록을 커서 밖에서 접는다 (MD-14, 설정 `fold_code_lines`). 0 = 끔.
+    /// 읽기 전용 미리 보기는 접지 않는다 (펼칠 수 없으므로).
+    pub fold_code: usize,
 }
 
 impl Preview {
     /// 버퍼에 처음 내용을 넣은 뒤, 다른 `insert-text` 처리기(behavior)보다 **먼저** 붙여야 한다.
     /// (리스트 이어쓰기가 insert-text 뒤에서 또 글을 넣을 때 줄 추적 순서가 맞도록.)
-    /// `doc_dir`: 편집 중인 파일의 폴더 (이미지 상대 경로 기준). `width_hint`: 창이 뜨기 전 편집 영역 너비 짐작 ([`ViewOpts`]).
+    /// `doc_dir`: 편집 중인 파일의 폴더 (이미지 상대 경로 기준). `width_hint`: 창이 뜨기 전 편집 영역 너비 짐작,
+    /// `fold_code`: 코드 블록 접기 기준 줄 수 ([`ViewOpts`]).
     pub fn attach(
         view: &LmpTextView,
         state: &Rc<EditState>,
@@ -311,6 +329,7 @@ impl Preview {
         palette: &Palette,
         doc_dir: Option<PathBuf>,
         width_hint: i32,
+        fold_code: usize,
     ) -> Rc<Self> {
         Self::attach_with(
             view,
@@ -324,6 +343,7 @@ impl Preview {
                 compact: false,
                 doc_dir,
                 width_hint,
+                fold_code,
             },
         )
     }
@@ -422,6 +442,7 @@ impl Preview {
             syntax_only: Cell::new(None),
             syntax_deferred: Cell::new(false),
             find: RefCell::new(None),
+            fold_code: if opts.read_only { 0 } else { opts.fold_code },
             me: me.clone(),
         });
         this.set_palette(palette);
@@ -463,11 +484,30 @@ impl Preview {
         this.attach_anchor();
         {
             let w = Rc::downgrade(&this);
-            view.connect_move_cursor(move |_, step, _, _| {
+            view.connect_move_cursor(move |v, step, count, extend| {
                 if let Some(p) = w.upgrade() {
                     p.cursor_key.set(Some(step));
                     p.keyed_render.set(true);
+                    if step == gtk::MovementStep::Words
+                        && p.word_move(v.upcast_ref(), count, extend)
+                    {
+                        v.stop_signal_emission_by_name("move-cursor");
+                    }
                 }
+            });
+        }
+        // 복사·잘라내기 (MD-14): 선택이 바뀐 뒤의 다시 칠하기가 아직이면 먼저 한다. GTK는 클립보드 글(text/plain)을 보이는
+        // 글자로만 만들어(`get_visible_text`), 접은 코드 블록 가운데 줄(`invisible`)이 펼쳐지기 전이면 빠졌다
+        // (`Ctrl+A` 바로 뒤 `Ctrl+C`).
+        for sig in ["copy-clipboard", "cut-clipboard"] {
+            let w = Rc::downgrade(&this);
+            view.connect_local(sig, false, move |_| {
+                if let Some(p) = w.upgrade()
+                    && p.scheduled.get()
+                {
+                    p.render();
+                }
+                None
             });
         }
         {
@@ -519,6 +559,53 @@ impl Preview {
         }
         this.render();
         this
+    }
+
+    /// 원문 줄 범위에 접는 코드 블록(MD-14)이 있다: 커서 밖이면 접혀 있던 줄이 원문으로 펼쳐진다.
+    fn raw_folds(analysis: &Analysis, raw: &Range<usize>) -> bool {
+        analysis.units.iter().any(|u| {
+            u.lines.start < raw.end && raw.start < u.lines.end && analysis.fold(u).is_some()
+        })
+    }
+
+    /// 낱말 단위 커서 이동 (`Ctrl+←/→`): 접은 코드 블록(MD-14) 가운데 줄은 `invisible`이라 GTK의 이동(보이는 낱말만 셈)이
+    /// 그 줄을 건너뛰어 블록 앞쪽의 숨김 줄(받침 줄)까지 갔다. 숨은 줄을 건너는 이동만 보이지 않는 글자도 세어 직접 하고
+    /// `true`를 돌려준다 (그 밖에는 GTK에 맡김). 커서가 들어가면 블록은 펼쳐진다.
+    fn word_move(&self, v: &gtk::TextView, count: i32, extend: bool) -> bool {
+        if count == 0 {
+            return false;
+        }
+        let b = v.buffer();
+        let mut start = b.iter_at_mark(&b.get_insert());
+        // Shift 없이 움직일 때 선택이 있으면 GTK처럼 방향 쪽 선택 끝에서 센다 (`gtk_text_view_move_cursor`).
+        if !extend && let Some((a, z)) = b.selection_bounds() {
+            start = if count < 0 { a } else { z };
+        }
+        let (mut seen, mut all) = (start, start);
+        if count > 0 {
+            seen.forward_visible_word_ends(count);
+            all.forward_word_ends(count);
+        } else {
+            seen.backward_visible_word_starts(-count);
+            all.backward_word_starts(-count);
+        }
+        if seen == all {
+            return false;
+        }
+        if extend {
+            b.move_mark(&b.get_insert(), &all);
+        } else {
+            b.place_cursor(&all);
+        }
+        v.scroll_mark_onscreen(&b.get_insert());
+        crate::logging::log(&format!(
+            "코드 접기: 낱말 이동 {}:{} → {}:{}",
+            start.line(),
+            start.line_offset(),
+            all.line(),
+            all.line_offset()
+        ));
+        true
     }
 
     /// 커서 줄 위치 고정: 프레임 시계의 레이아웃 단계에서, GTK가 창 크기를 배정하며 줄 높이를 다시 잰 **뒤**에
@@ -711,21 +798,29 @@ impl Preview {
     fn walk(&self, start: i32, line: i32, adj: &gtk::Adjustment) -> Option<i32> {
         let v = &self.view;
         let buffer = v.buffer();
-        let (Some(sit), Some(it)) = (buffer.iter_at_line(start), buffer.iter_at_line(line)) else {
+        let (Some(sit), Some(_)) = (buffer.iter_at_line(start), buffer.iter_at_line(line)) else {
             return None;
         };
         let t0 = Instant::now();
         let page = adj.page_size().max(1.0);
         let mut y = v.line_yrange(&sit).0 as f64;
         for _ in 0..=2 * (line - start).max(0) {
+            // 스크롤 범위(upper)도 아직 안 잰 줄의 묵은 높이로 짧을 수 있다 (펼친 접은 코드 블록의 가운데 줄은 높이 0이었다,
+            // MD-14): 범위에 막혀 스크롤하지 못하면 GTK가 줄을 재지 않는다. 이번 걸음만큼 넓힌다 (다음 크기 배정에서 GTK가 다시 정함).
+            if adj.upper() < y + page {
+                adj.set_upper(y + page);
+            }
             adj.set_value(y);
-            if y + page >= v.line_yrange(&it).0 as f64 || adj.value() < y - 0.5 {
+            // 끝: 화면 아래 끝에 걸친 줄(이번에 잰 줄)이 `line`에 닿았다. `line`의 y로 보지 않는다: 그 위에 아직 안 잰 줄이
+            // 묵은 높이로 남아 있으면 y가 작게 나온다.
+            if v.line_at_y((y + page) as i32 - 1).0.line() >= line || adj.value() < y - 0.5 {
                 break;
             }
             // 다음 걸음은 화면 아래 끝에 걸친 줄의 시작으로 (그 위 줄은 이번에 다 쟀다). 그 줄이 화면을 통째로 덮으면
             // (이번에 잰 줄) 그 끝으로. 걸음 두 번마다 줄을 하나 이상 지난다. 아직 안 잰 줄의 끝(추정 높이)으로는 가지 않는다:
             // 그 사이 줄을 건너뛰면 나중에 재어지며 다시 밀린다.
-            let (bit, _) = v.line_at_y((y + page) as i32);
+            // 화면 마지막 픽셀의 줄: 화면 아래 끝 y에는 높이 0인 아직 안 잰 줄이 겹쳐 있어 그 뒤 줄이 나온다.
+            let (bit, _) = v.line_at_y((y + page) as i32 - 1);
             let (by, bh) = v.line_yrange(&bit);
             y = if (by as f64) > y {
                 by as f64
@@ -824,19 +919,29 @@ impl Preview {
         // 있으면 한 번에 그만큼 화면을 밀어(GTK 4.14 `changed_handler`가 `yoffset`을 스크롤 값으로 그대로 씀), 화면 위 표 줄이
         // 나중에 재어질 때마다 맞춰 둔 커서 줄이 12px씩 밀렸다 (격자 표 아래쪽 행을 눌렀을 때, D45 ①).
         // 접은 줄 높이를 다시 잰 뒤(`remeasure`)에는 높이가 바뀐 첫 줄(`walk_from`)부터. 지난 프레임에 멈춘 걸음은 그 자리부터.
-        let unit_start = self.inner.try_borrow().ok().and_then(|inner| {
-            let u = inner
-                .analysis
-                .unit(inner.analysis.block_unit_of(line as usize)?)?;
-            Some(u.lines.start as i32)
-        });
+        // 접은 코드 블록(MD-14)은 화면 안에서 시작해도 잰다: 가운데 줄이 접혀 있던 높이 0으로 남아 있으면 펼친 블록 끝(닫는
+        // 펜스)에 들어올 때 커서 줄이 그만큼(블록 길이) 나중에 아래로 밀렸다.
+        let (unit_start, fold) = self
+            .inner
+            .try_borrow()
+            .ok()
+            .and_then(|inner| {
+                let u = inner
+                    .analysis
+                    .unit(inner.analysis.block_unit_of(line as usize)?)?;
+                Some((
+                    Some(inner.analysis.block_lines(u).start as i32),
+                    inner.analysis.fold(u).is_some(),
+                ))
+            })
+            .unwrap_or((None, false));
         let start = resume.or(match (unit_start, walk_from) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         });
         if let Some(start) = start.filter(|s| *s <= line)
             && let Some(sit) = v.buffer().iter_at_line(start)
-            && v.line_yrange(&sit).0 < v.visible_rect().y()
+            && (fold || v.line_yrange(&sit).0 < v.visible_rect().y())
             && let Some(next) = self.walk(start, line, &adj)
         {
             // 시간이 다 됐다: 이번 프레임은 지금까지 잰 높이로 맞추고, 다음 프레임에 이어 재며 다시 맞춘다.
@@ -894,12 +999,13 @@ impl Preview {
         let buffer = self.view.buffer();
         if let Some(uid) = inner.analysis.block_unit_of(line)
             && let Some(u) = inner.analysis.unit(uid)
-            && let Some(Some(p)) = inner.applied.get(u.lines.start)
+            && let anchor = inner.analysis.block_lines(u).start
+            && let Some(Some(p)) = inner.applied.get(anchor)
             && p.block_h > 0
             && let Some(b) = self.block_for(&inner.analysis, uid, &p.r)
-            && let Some(off) = b.line_y(line - u.lines.start)
+            && let Some(off) = b.line_y(line - anchor)
         {
-            let it = buffer.iter_at_line(u.lines.start as i32)?;
+            let it = buffer.iter_at_line(anchor as i32)?;
             return Some(self.view.line_yrange(&it).0 + off);
         }
         let it = buffer.iter_at_line(line as i32)?;
@@ -1016,6 +1122,8 @@ impl Preview {
         if text_changed {
             let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
             inner.analysis = analyze_with_lines(&text, self.mode, buffer_lines(&buffer, &text));
+            // 긴 코드 블록 접기 (MD-14): 어디를 접을지만 정한다 (커서 안이면 `raw`라 펼쳐 보임).
+            inner.analysis.fold_code(&text, self.fold_code);
             inner.text = text.into();
             inner.text_dirty = false;
         }
@@ -1109,9 +1217,44 @@ impl Preview {
             // 바뀌었으면 보이는 곳 아래 줄은 유휴 시간에 칠한다 (위 줄은 화면 위치에 영향이 있어 지금).
             // 긴 코드 블록 안 입력·펜스 치기마다 블록 전체의 강조 태그를 다시 붙이지 않게.
             if raw != old_raw {
+                // 접는 코드 블록이 펼쳐지면(MD-14) 보이는 곳 위 원문 줄은 높이만 지금 바꾸고 문법 강조(색)는 미룬다: 줄마다
+                // 강조까지 칠하면 2,000줄 블록에 실행 취소로 들어갈 때 100ms가 넘었다. 남은 줄은 아래 줄마다 칠하기가 맡는다.
+                let mut up = raw.start..near.start.min(raw.end);
+                if mapped && up.len() > 1 && Self::raw_folds(&inner.analysis, &raw) {
+                    self.syntax_only.set(Some([near.clone(), cursor.clone()]));
+                    painted += self.paint_code_runs(&buffer, &mut inner, up.clone(), &raw);
+                    for line in up.clone() {
+                        if !cursor.contains(&line) {
+                            painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
+                        }
+                    }
+                    self.syntax_only.set(None);
+                    self.syntax_deferred.set(false);
+                } else {
+                    up = 0..0;
+                }
                 for line in raw.clone().chain(old_raw.start.min(n)..old_raw.end.min(n)) {
-                    if line < near.start && !cursor.contains(&line) {
+                    if line < near.start && !cursor.contains(&line) && !up.contains(&line) {
                         painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
+                    }
+                }
+                // 편집(실행 취소·바꾸기)으로 커서가 화면 아래 접은 코드 블록 깊은 곳에 들어갔으면(MD-14) 보이는 곳과 커서 사이
+                // 원문 줄의 높이(숨김 → 원문)도 지금 바꾼다: 높이 0으로 남겨 두면 유휴 칠하기가 펼칠 때 커서 줄을 화면 밖으로
+                // 밀었다. 문법 강조(색)는 미룬다 (아래 훑기).
+                let gap = near.end.max(raw.start)..cursor.start.min(raw.end);
+                if mapped && !gap.is_empty() && Self::raw_folds(&inner.analysis, &raw) {
+                    self.syntax_only.set(Some([near.clone(), cursor.clone()]));
+                    painted += self.paint_code_runs(&buffer, &mut inner, gap.clone(), &raw);
+                    for line in gap {
+                        painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
+                    }
+                    self.syntax_only.set(None);
+                    self.syntax_deferred.set(false);
+                    // GTK는 바뀌기 전 높이(0)로 커서에 스크롤했다: 다시 칠한 줄을 재며 커서를 보이게 한다 (키로 표를 지날 때와 같음).
+                    self.follow_cursor.set(true);
+                    self.view.queue_allocate();
+                    if let Some(c) = self.view.frame_clock() {
+                        c.request_phase(gtk::gdk::FrameClockPhase::LAYOUT);
                     }
                 }
             }
@@ -1134,6 +1277,21 @@ impl Preview {
                 n
             };
             let mut later = false;
+            // 긴 접은 코드 블록(MD-14)을 펼칠 때: 보이는 근처·커서 근처 밖 줄의 문법 강조(색만, 높이와 상관없음)는 유휴 시간에.
+            // 줄 높이(숨김 → 원문)는 화면 위치 때문에 지금 칠한다.
+            let fold_open = self.syntax_on
+                && self.view.is_mapped()
+                && raw.len() > 2 * NEAR_LINES
+                && Self::raw_folds(&inner.analysis, &raw);
+            if fold_open {
+                let near = self.near_lines(&inner.analysis, &raw, n);
+                self.syntax_only.set(Some([
+                    near,
+                    l0.saturating_sub(NEAR_LINES)..(l0 + NEAR_LINES + 1).min(n),
+                ]));
+                painted +=
+                    self.paint_code_runs(&buffer, &mut inner, raw.start..raw.end.min(below), &raw);
+            }
             for line in (old_raw.start.min(n)..old_raw.end.min(n)).chain(raw.clone()) {
                 if line < below {
                     painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
@@ -1141,12 +1299,19 @@ impl Preview {
                     later = true;
                 }
             }
+            self.syntax_only.set(None);
+            let from = if fold_open && self.syntax_deferred.replace(false) {
+                later = true;
+                raw.start.min(below)
+            } else {
+                below
+            };
             if later {
                 match self.sweep.get() {
                     // 이미 훑는 중: 더 앞에서 다시 (맨 위부터였으면 그대로 맨 위부터인 셈).
-                    Some(p) => self.sweep.set(Some(p.min(below))),
+                    Some(p) => self.sweep.set(Some(p.min(from))),
                     None => {
-                        self.sweep.set(Some(below));
+                        self.sweep.set(Some(from));
                         self.sweep_full.set(false);
                     }
                 }
@@ -1294,6 +1459,25 @@ impl Preview {
         line: usize,
         raw: &Range<usize>,
     ) -> bool {
+        // 접은 코드 블록 가운데 줄 (MD-14): 보이지 않으니 범위째 한꺼번에 칠한다. 줄마다 칠하면 큰 삽입 뒤 보이는 근처에
+        // 접힌 수천 줄이 다 들어가 상한(D43 ②)을 넘고, 블록 밖 입력마다 줄마다 다시 계산했다.
+        if !raw.contains(&line)
+            && let Some(mid) = inner.analysis.fold_middle(line)
+        {
+            let done = |a: &Option<Painted>| {
+                a.as_ref().is_some_and(|a| {
+                    !a.r.raw && a.r.spans.len() == 1 && a.r.spans[0].style == Style::Invisible
+                })
+            };
+            if done(&inner.applied[line]) {
+                return false;
+            }
+            let end = (line..mid.end)
+                .find(|l| done(&inner.applied[*l]))
+                .unwrap_or(mid.end);
+            self.paint_hidden(buffer, inner, line..end);
+            return true;
+        }
         let p = self.compute(inner, line, raw.contains(&line));
         if inner.applied[line].as_ref() == Some(&p) {
             return false;
@@ -1332,14 +1516,161 @@ impl Preview {
             .find(|b| *b != prev && *b != next)
             .unwrap_or(0);
         // 다음 줄이 칠해져 있으면 그 시작에 바탕 태그 경계가 있다 (`remove_all_tags`가 빨리 멈춤, `clear_tags`).
-        let next_painted = inner.applied.get(line + 1).is_none_or(|a| a.is_some());
+        // 한꺼번에 칠한 접은 코드 블록 가운데 줄(`paint_hidden`)은 바탕 태그가 같아 경계가 없다: 펼칠 때 줄마다 그 덩어리
+        // 끝까지 훑어 2,000줄 블록에 들어가는 데 160ms 걸렸다.
+        let next_painted = boundary_after(inner, line);
         self.apply_line(buffer, line, &p, base, next_painted);
+        if p.block_h > 0 && crate::logging::enabled() {
+            self.log_fold(&inner.analysis, &p.r);
+        }
         inner.applied[line] = Some(p);
         inner.bases[line] = base;
         if regrid {
             self.regrid(buffer, inner, line, raw);
         }
         true
+    }
+
+    /// 접은 코드 블록 가운데 줄 `lines`를 한꺼번에 칠한다 ([`Self::paint_line`]): 가운데 줄은 `invisible` 하나뿐이다
+    /// (`Analysis::resolve`).
+    fn paint_hidden(&self, buffer: &gtk::TextBuffer, inner: &mut Inner, lines: Range<usize>) {
+        let ps = lines
+            .clone()
+            .map(|l| self.compute(inner, l, false))
+            .collect();
+        self.paint_run(buffer, inner, lines, &[Style::Invisible], ps);
+    }
+
+    /// 줄마다 태그가 `style` 하나(줄 전체)뿐인 연속한 줄 `lines`를 한꺼번에 칠한다: 태그를 범위째 떼고 바탕 태그 하나와
+    /// `style`만 붙인다 (`ps`: 줄마다 칠한 결과). 줄마다 붙이는 것과 보이는 결과가 같다. 바탕 태그가 하나라 줄 사이에
+    /// 경계가 없으니 이 줄들을 나중에 하나씩 칠할 때는 태그마다 찾아 뗀다 (`boundary_after`).
+    fn paint_run(
+        &self,
+        buffer: &gtk::TextBuffer,
+        inner: &mut Inner,
+        lines: Range<usize>,
+        styles: &[Style],
+        ps: Vec<Painted>,
+    ) {
+        let Some(start) = buffer.iter_at_line(lines.start as i32) else {
+            return;
+        };
+        let end = buffer
+            .iter_at_line(lines.end as i32)
+            .filter(|_| lines.end < inner.applied.len())
+            .unwrap_or_else(|| buffer.end_iter());
+        let prev = lines
+            .start
+            .checked_sub(1)
+            .map_or(NO_BASE, |l| inner.bases[l]);
+        let next = inner.bases.get(lines.end).copied().unwrap_or(NO_BASE);
+        let base = (0..BASE_TAGS as u8)
+            .find(|b| *b != prev && *b != next)
+            .unwrap_or(0);
+        let next_painted = boundary_after(inner, lines.end - 1);
+        self.clear_tags(buffer, &start, &end, next_painted);
+        buffer.apply_tag(&self.base_tags[base as usize], &start, &end);
+        for style in styles {
+            if let Some(tag) = self.tags.get(style) {
+                buffer.apply_tag(tag, &start, &end);
+            }
+        }
+        for (l, p) in lines.zip(ps) {
+            // 줄 일부 구간(인용 줄의 `> ` 기호 등)은 줄마다 붙인다.
+            if p.r.spans.iter().any(|sp| !styles.contains(&sp.style))
+                && let Some(lt) = LineText::get(buffer, l as i32)
+            {
+                for sp in p.r.spans.iter().filter(|sp| !styles.contains(&sp.style)) {
+                    if let Some(tag) = self.tags.get(&sp.style) {
+                        let at = |off: u32| lt.iter(buffer, off, lt.text.len(), "칠하기");
+                        buffer.apply_tag(tag, &at(sp.start), &at(sp.end));
+                    }
+                }
+            }
+            inner.applied[l] = Some(p);
+            inner.bases[l] = base;
+        }
+    }
+
+    /// 긴 접은 코드 블록(MD-14)을 펼칠 때 `lines` 가운데 문법 강조를 미룬 내용 줄(태그가 `CodeBlock` 하나)을 이어진 덩어리째
+    /// 칠한다 ([`Self::paint_run`]). 줄마다 칠하면 2,000줄 블록에 들어가는 데 한 프레임이 60ms를 넘었다. 칠한 줄 수.
+    fn paint_code_runs(
+        &self,
+        buffer: &gtk::TextBuffer,
+        inner: &mut Inner,
+        lines: Range<usize>,
+        raw: &Range<usize>,
+    ) -> usize {
+        // 덩어리로 칠할 수 있는 줄: 모든 구간이 줄 전체를 덮고(`CodeBlock`, 인용 안이면 `Quote`도) 블록 자리·여백·안내가 없다.
+        // 덩어리로 칠할 수 있는 줄: `CodeBlock`이 줄 전체를 덮고 블록 자리·여백·안내가 없다. 줄 전체 구간(`CodeBlock`, 인용
+        // 안이면 `Quote`)은 덩어리째, 나머지 줄 일부 구간(`> ` 기호)은 줄마다 붙인다 (`paint_run`). 줄 전체 구간이 같은 줄끼리 묶는다.
+        let whole = |p: &Painted, len: usize| -> Option<Vec<Style>> {
+            let full = |sp: &&crate::preview::Span| sp.start == 0 && sp.end as usize == len;
+            let ok =
+                p.r.spans
+                    .iter()
+                    .filter(full)
+                    .any(|sp| sp.style == Style::CodeBlock)
+                    && p.block_h == 0
+                    && p.fold_h == 0
+                    && p.pads.is_empty()
+                    && !p.note;
+            ok.then(|| p.r.spans.iter().filter(full).map(|sp| sp.style).collect())
+        };
+        let mut painted = 0;
+        let mut run: Vec<Painted> = Vec::new();
+        let mut run_styles: Vec<Style> = Vec::new();
+        let mut run_start = lines.start;
+        let flush = |inner: &mut Inner,
+                     run: &mut Vec<Painted>,
+                     styles: &[Style],
+                     at: usize,
+                     painted: &mut usize| {
+            if run.len() > 1 {
+                *painted += run.len();
+                self.paint_run(
+                    buffer,
+                    inner,
+                    at..at + run.len(),
+                    styles,
+                    std::mem::take(run),
+                );
+            }
+            run.clear();
+        };
+        for l in lines {
+            let p = self.compute(inner, l, raw.contains(&l));
+            let len = inner.analysis.line_len(l);
+            match whole(&p, len).filter(|_| inner.applied[l].as_ref() != Some(&p)) {
+                Some(st) => {
+                    if run.is_empty() || st != run_styles {
+                        flush(inner, &mut run, &run_styles, run_start, &mut painted);
+                        run_start = l;
+                        run_styles = st;
+                    }
+                    run.push(p);
+                }
+                None => flush(inner, &mut run, &run_styles, run_start, &mut painted),
+            }
+        }
+        flush(inner, &mut run, &run_styles, run_start, &mut painted);
+        painted
+    }
+
+    /// 로그 "코드 접기: 줄 N 숨김 M줄 (접은 줄 a..b)": 접은 코드 블록의 받침 줄을 접힌 모양으로 칠했다 (MD-14, 통합 테스트).
+    /// N은 블록 여는 펜스 줄.
+    fn log_fold(&self, analysis: &Analysis, r: &LineRender) {
+        for d in &r.decos {
+            if let Deco::Block { unit, .. } = d
+                && let Some(u) = analysis.unit(*unit)
+                && let Some(f) = analysis.fold(u)
+            {
+                crate::logging::log(&format!(
+                    "코드 접기: 줄 {} 숨김 {}줄 (접은 줄 {}..{})",
+                    u.lines.start, f.hidden, f.lines.start, f.lines.end
+                ));
+            }
+        }
     }
 
     /// 격자 받침 줄 `line`의 자리가 바뀐 뒤: 그 표의 이미 칠한 다른 줄을 지금 다시 칠한다 ([`Self::paint_line`]).
@@ -1370,7 +1701,21 @@ impl Preview {
             {
                 // 블록은 받침 줄 맨 위부터 그린다. 자리는 단위 줄마다 나눠 잡아 블록이 접은 줄까지 덮는다
                 // (`fold_pixels`: 받침 줄에만 잡으면 접은 줄이 블록 아래에 줄마다 약 2px씩 빈칸으로 남았다).
-                let px = b.fold_px(&self.folded_heights(inner, u.lines.clone(), *key));
+                let lines = inner.analysis.block_lines(u);
+                let folded = if u.kind == UnitKind::CodeBlock {
+                    // 접은 코드 블록의 가운데 줄은 `invisible`이라 높이 0: 받침 줄·마지막 줄만 잰다 (수천 줄을 한 레이아웃에
+                    // 배치하면 4,000줄에 1.5초 걸렸다).
+                    let (a, z) = (lines.start, lines.end - 1);
+                    let mut v = vec![0; lines.len()];
+                    v[0] = self.folded_heights(inner, a..a + 1, key.rotate_left(1))[0];
+                    if z > a {
+                        v[z - a] = self.folded_heights(inner, z..z + 1, key.rotate_left(2))[0];
+                    }
+                    v.into()
+                } else {
+                    self.folded_heights(inner, lines, *key)
+                };
+                let px = b.fold_px(&folded);
                 block_h = px.first().map_or(1, |v| (*v).max(1));
                 slots = Some(px);
             }
@@ -1412,11 +1757,25 @@ impl Preview {
         };
         // 코드 블록 문법 강조 (SYN-1): 커서가 블록 안(원문)이어도 그대로 칠한다.
         let only = self.syntax_only.take();
+        // 이미 강조가 칠해진 줄은 미루지 않는다: 미루면 그 줄의 강조를 뗐다가 유휴 시간에 다시 붙였다 (펼친 긴 접은 코드
+        // 블록 안에서 커서를 움직일 때마다 1,400여 줄).
         let now = only
             .as_ref()
-            .is_none_or(|rs| rs.iter().any(|r| r.contains(&line)));
+            .is_none_or(|rs| rs.iter().any(|r| r.contains(&line)))
+            || inner.applied.get(line).is_some_and(|a| {
+                a.as_ref()
+                    .is_some_and(|a| a.r.spans.iter().any(|s| matches!(s.style, Style::Syn(_))))
+            });
         self.syntax_only.set(only);
-        if let Some((cb, idx, _)) = inner.analysis.code_line(line).filter(|_| self.syntax_on)
+        // 접은 코드 블록 줄(MD-14)은 보이지 않으니 칠하지 않는다 (태그가 적어 블록 밖 입력의 `buffer.text`도 가볍다).
+        let collapsed = !raw
+            && r.spans
+                .iter()
+                .any(|s| matches!(s.style, Style::Collapse | Style::Invisible));
+        if let Some((cb, idx, _)) = inner
+            .analysis
+            .code_line(line)
+            .filter(|_| self.syntax_on && !collapsed)
             && (now || {
                 self.syntax_deferred.set(true);
                 false
@@ -1715,9 +2074,11 @@ impl Preview {
             .analysis
             .units
             .iter()
-            .filter(|u| u.block.is_some() && u.lines.start < near.end && u.lines.end > near.start)
-            .filter(|u| !below(u.lines.start))
-            .flat_map(|u| u.lines.clone())
+            .filter(|u| u.block.is_some())
+            .map(|u| inner.analysis.block_lines(u))
+            .filter(|ls| ls.start < near.end && ls.end > near.start)
+            .filter(|ls| !below(ls.start))
+            .flatten()
             .filter(|l| inner.applied.get(*l).is_some_and(|a| a.is_some()))
             .collect();
         let raw = inner.raw.clone();
@@ -2226,6 +2587,25 @@ impl Preview {
         out
     }
 
+    /// 접은 코드 블록 줄(`lines`) 안 찾기 결과 (MD-14): 결과마다 빈 항목 하나 (막대는 개수만 쓴다). 결과는 앞에서부터
+    /// 차례라 글자 위치로 둘로 나눠 찾는다 (긴 블록이라도 줄마다 읽지 않음).
+    fn fold_marks(
+        buffer: &gtk::TextBuffer,
+        lines: &Range<usize>,
+        marks: &FindMarks,
+    ) -> Vec<(usize, Range<u32>)> {
+        let Some(a) = buffer.iter_at_line(lines.start as i32) else {
+            return Vec::new();
+        };
+        let end = buffer
+            .iter_at_line(lines.end as i32)
+            .unwrap_or_else(|| buffer.end_iter());
+        let (a, b) = (a.offset().max(0) as usize, end.offset().max(0) as usize);
+        let first = marks.hits.partition_point(|h| h.end <= a);
+        let last = marks.hits.partition_point(|h| h.start < b);
+        vec![(0, 0..0); last.saturating_sub(first)]
+    }
+
     // --- 장식 그리기 ----------------------------------------------------------
 
     fn paint(&self, view: &gtk::TextView, layer: gtk::TextViewLayer, snap: &gtk::Snapshot) {
@@ -2282,13 +2662,16 @@ impl Preview {
         // 블록은 접은 줄까지 덮는다 (`compute`): 보이는 영역 맨 위가 접은 줄이면 받침 줄부터 훑어야 블록을 그린다.
         if let Some(uid) = inner.analysis.block_unit_of(it.line().max(0) as usize)
             && let Some(u) = inner.analysis.unit(uid)
-            && let Some(Some(p)) = inner.applied.get(u.lines.start)
+            && let anchor = inner.analysis.block_lines(u).start
+            && let Some(Some(p)) = inner.applied.get(anchor)
             && p.block_h > 0
             && !p.r.raw
-            && let Some(a) = buffer.iter_at_line(u.lines.start as i32)
+            && let Some(a) = buffer.iter_at_line(anchor as i32)
         {
             it = a;
         }
+        // 블록은 코드 블록 배경 다음에 그린다: 접은 코드 블록의 막대(MD-14)는 이어 그린 배경 위에 있다.
+        let mut blocks: Vec<BlockDraw> = Vec::new();
         loop {
             let line = it.line().max(0) as usize;
             let (y, h) = view.line_yrange(&it);
@@ -2296,12 +2679,23 @@ impl Preview {
                 break;
             }
             let mut code = false;
+            // 접은 코드 블록(MD-14)의 받침 줄이면 그 블록의 마지막 접은 줄로 건너뛴다: 사이 줄은 숨긴 글자와 배경뿐이다
+            // (긴 블록에서 프레임마다 수천 줄을 훑지 않게).
+            let mut skip_to = None;
             if find.is_some() {
                 let folded = inner
                     .applied
                     .get(line)
                     .and_then(|p| p.as_ref())
-                    .is_some_and(|p| !p.r.raw && (p.block_h > 0 || p.fold_h > 0));
+                    .is_some_and(|p| {
+                        !p.r.raw
+                            && (p.block_h > 0
+                                || p.fold_h > 0
+                                || p.r
+                                    .spans
+                                    .iter()
+                                    .any(|s| matches!(s.style, Style::Collapse | Style::Invisible)))
+                    });
                 if !folded {
                     find_lines.push(it);
                 }
@@ -2321,16 +2715,24 @@ impl Preview {
                         Deco::Block { unit, .. } => {
                             if let Some(b) = self.block_for(&inner.analysis, *unit, &p.r) {
                                 let x = view.iter_location(&it).x() as f32;
-                                let marks = find
-                                    .as_ref()
-                                    .zip(inner.analysis.unit(*unit))
-                                    .map(|(m, u)| Self::block_marks(&buffer, &u.lines, m));
-                                match marks {
-                                    Some(m) if !m.is_empty() => {
-                                        b.draw_marked(snap, x, y as f32, &c.block, &m)
-                                    }
-                                    _ => b.draw(snap, x, y as f32, &c.block),
-                                }
+                                let marks =
+                                    find.as_ref().zip(inner.analysis.unit(*unit)).map(|(m, u)| {
+                                        match u.kind {
+                                            // 접은 코드 블록: 글자를 칠할 수 없어 개수만 (줄이 많아 줄마다 읽지 않는다).
+                                            UnitKind::CodeBlock => Self::fold_marks(
+                                                &buffer,
+                                                &inner.analysis.block_lines(u),
+                                                m,
+                                            ),
+                                            _ => Self::block_marks(&buffer, &u.lines, m),
+                                        }
+                                    });
+                                blocks.push((b, x, y as f32, marks.filter(|m| !m.is_empty())));
+                            }
+                            if let Some(u) = inner.analysis.unit(*unit)
+                                && u.kind == UnitKind::CodeBlock
+                            {
+                                skip_to = Some(inner.analysis.block_lines(u).end - 1);
                             }
                         }
                         _ => decos.push((it, y, h, *d)),
@@ -2342,6 +2744,12 @@ impl Preview {
                 (None, true) => run = Some((y, y + h)),
                 (Some(_), false) => code_runs.extend(run.take()),
                 (None, false) => {}
+            }
+            if let Some(l) = skip_to.filter(|l| *l > line)
+                && let Some(next) = buffer.iter_at_line(l as i32)
+            {
+                it = next;
+                continue;
             }
             if !it.forward_line() {
                 break;
@@ -2358,6 +2766,12 @@ impl Preview {
                 6.0,
                 &c.code_bg,
             );
+        }
+        for (b, x, y, marks) in blocks {
+            match marks {
+                Some(m) => b.draw_marked(snap, x, y, &c.block, &m),
+                None => b.draw(snap, x, y, &c.block),
+            }
         }
 
         // 원문 줄 배경 (MD-R2).
@@ -2536,13 +2950,19 @@ impl Preview {
             if let Some(off) = p.checkbox_at(x, y) {
                 g.set_state(gtk::EventSequenceState::Claimed);
                 p.toggle_checkbox(off);
-            } else if let Some((line, byte)) = p.block_at(x, y) {
+            } else if let Some((line, byte, kind)) = p.block_at(x, y) {
                 // 표 격자 클릭 → 그 셀 글자의 원문 위치로 커서 (표는 원문으로 바뀐다, TBL-2·MD-R6).
+                // 접은 코드 블록 막대 → 숨은 첫 줄 처음 (블록이 펼쳐진다, MD-14).
                 g.set_state(gtk::EventSequenceState::Claimed);
                 let buffer = p.view.buffer();
                 if let Some(lt) = LineText::get(&buffer, line as i32) {
                     let it = lt.iter(&buffer, byte, lt.content, "블록 클릭");
-                    crate::logging::log(&format!("블록 클릭 → {line}:{byte}"));
+                    let what = if kind == UnitKind::CodeBlock {
+                        "코드 접기 막대 클릭"
+                    } else {
+                        "블록 클릭"
+                    };
+                    crate::logging::log(&format!("{what} → {line}:{byte}"));
                     p.view.grab_focus();
                     buffer.place_cursor(&it);
                 }
@@ -2551,15 +2971,15 @@ impl Preview {
         self.view.add_controller(g);
     }
 
-    /// 위젯 좌표가 블록(표 격자) 위면 그 자리의 원문 위치 (버퍼 줄, 줄 안 바이트).
-    fn block_at(&self, x: f64, y: f64) -> Option<(usize, u32)> {
+    /// 위젯 좌표가 블록(표 격자·썸네일·접은 코드 블록 막대) 위면 그 자리의 원문 위치 (버퍼 줄, 줄 안 바이트, 단위 종류).
+    fn block_at(&self, x: f64, y: f64) -> Option<(usize, u32, UnitKind)> {
         let v = &self.view;
         let (bx, by) = v.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
         let (it, _) = v.line_at_y(by);
         let inner = self.inner.try_borrow().ok()?;
         let uid = inner.analysis.block_unit_of(it.line().max(0) as usize)?;
         let unit = inner.analysis.unit(uid)?;
-        let anchor = unit.lines.start;
+        let anchor = inner.analysis.block_lines(unit).start;
         let p = inner.applied.get(anchor)?.as_ref()?;
         if p.block_h <= 0 || p.r.raw {
             return None;
@@ -2569,7 +2989,7 @@ impl Preview {
         let (top, _) = v.line_yrange(&ait);
         let x0 = v.iter_location(&ait).x();
         let (rel, byte) = b.hit((bx - x0) as f64, (by - top) as f64);
-        Some((anchor + rel, byte))
+        Some((anchor + rel, byte, unit.kind))
     }
 
     /// 위젯 좌표 (x, y)가 렌더링된 체크박스 위면 그 `[`의 (줄, 줄 안 바이트).
@@ -2964,5 +3384,7 @@ fn create_tags(
         t.set_foreground_rgba(Some(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.001)));
         t.set_letter_spacing(0);
     });
+    // 접은 코드 블록의 가운데 줄 (MD-14): 높이 0. 화면에 없고 누를 수도 없는 줄이라 위 "숨김" 문제(클릭 위치)와 상관없다.
+    add(Style::Invisible, &|t| t.set_invisible(true));
     map
 }

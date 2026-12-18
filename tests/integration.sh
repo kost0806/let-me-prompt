@@ -527,6 +527,9 @@ CLOSE_BTN_X=576
 
 # 마지막 태그 상태 로그(LMP_LOG_TAGS)에서 `줄:바이트` 위치의 태그 목록.
 tags_at() { grep -a '태그 ' "$T/log" | tail -1 | grep -o "\[$1 '[^']*' \[[^]]*\]" | head -1; }
+# tags_over <줄>: 마지막 태그 기록에서 그 줄 0바이트를 덮는 구간(그 줄 또는 앞의 가장 가까운 기록)의 태그.
+# 기록은 태그가 바뀌는 곳만 남아 한꺼번에 칠한 줄(접은 코드 블록 가운데, MD-14)은 첫 줄에만 있다.
+tags_over() { grep -a '태그 ' "$T/log" | tail -1 | grep -o "\[[0-9]*:[0-9]* '[^']*' \[[^]]*\]" | awk -v l="$1" 'substr($0, 2) + 0 <= l + 0 { r = $0 } END { print r }'; }
 
 PREVIEW_DOC='# 로그인 버그 수정\r\n**세션 만료** 후 *새로고침* ~~하면~~\r\n## 확인할 것\r\n- [x] 재현 절차 정리\r\n- [ ] `auth/middleware.ts`의 토큰\r\n  - 안쪽 [링크](http://x.com)\r\n> 인용\r\n\r\n---\r\n```\r\n# 코드\r\n```\r\n제목\r\n===\r\n| a | b |\r\n|---|---|\r\n| 1 | 2 |\r\n끝'
 
@@ -1109,7 +1112,9 @@ EOF
   cfg_has 'font_size = 15  # 글자' || return 1
   sclick 531 327                       # 코드 블록 문법 강조 끄기 (SYN-3)
   cfg_has 'syntax_highlight = false' || return 1
-  sclick 531 475                       # 마지막 크기 기억 끄기
+  sclick 540 377                       # 긴 코드 블록 접기 + (MD-14): 30 → 40줄
+  cfg_has 'fold_code_lines = 40' || return 1
+  sclick 531 521                       # 마지막 크기 기억 끄기 (긴 코드 블록 접기 줄(MD-14)이 생겨 한 줄 아래)
   cfg_has 'remember_size = false' || return 1
   sclick 302 27                        # 편집 페이지
   shot settings_edit
@@ -1753,6 +1758,7 @@ t_top_click_no_shift() {   # 결함 B2: 문서 맨 위에서 위쪽 원문 줄�
 
 t_fence_deferred() {   # 결함 B3, NFR-3: 구조가 크게 바뀌는 입력은 보이는 곳만 먼저, 나머지는 유휴 시간에 — 결과는 같아야 한다
   new_case fence_deferred
+  printf '[appearance]\nfold_code_lines = 0\n' | write_config   # 끝의 닫지 않은 45줄 블록이 접히지 않게 (MD-14): 이 시험은 미뤄 칠하기만 본다
   # 50줄마다 펜스: 맨 위에 펜스를 열면 아래쪽 펜스의 열고 닫힘이 모두 뒤집힌다 (원문 줄은 맨 위 몇 줄뿐).
   fence_doc() { local i; for i in $(seq 400); do if (( i % 50 == 5 )); then echo '```'; else printf '줄 %d **굵게**\n' "$i"; fi; done; }
   fence_doc >"$T/p.md"
@@ -3425,6 +3431,8 @@ t_syntax_fence_lang() {   # SYN-1: 펜스 언어를 바꾸면 블록을 다시 �
 
 t_syntax_long_block() {   # SYN-4: 긴 블록은 보이는 곳만 먼저 칠하고 나머지는 유휴 시간에 — 결과는 같아야 한다
   new_case syntax_long_block
+  # 블록 전체(접히는 뒷줄까지)의 강조를 보는 시험: 긴 코드 블록 접기(MD-14)는 끈다 (접기 쪽은 t_code_fold_big_insert).
+  printf '[appearance]\nfold_code_lines = 0\n' | write_config
   long_doc() { echo '```c'; local i; for i in $(seq 300); do printf 'int v%d = %d; // 줄 %d\n' "$i" "$i" "$i"; done; echo '```'; }
   long_doc >"$T/p.md"
   export LMP_LOG_TAGS=1
@@ -4104,7 +4112,8 @@ t_git_code_block() {   # INT-11 + SYN-1, D43 ①: 커밋 메시지(한국어 git
 
 t_syntax_big_insert() {   # D43 ②: 큰 파일을 넣어도 지금은 보이는 곳·커서 근처만 칠하고(줄 수 상한) 나머지는 유휴 시간에 — 끝 줄까지 칠해진다
   new_case syntax_big_insert
-  printf '[files]\nmax_lines = 20000\nmax_bytes = 524288\n' | write_config
+  # 넣은 블록 끝 줄의 강조까지 보므로 긴 코드 블록 접기(MD-14)는 끈다 (접은 채로 넣기는 t_code_fold_big_insert).
+  printf '[files]\nmax_lines = 20000\nmax_bytes = 524288\n[appearance]\nfold_code_lines = 0\n' | write_config
   local i
   for i in $(seq 4000); do printf 'fn f%d() { let s = "줄 %d"; } // 주석\n' "$i" "$i"; done >"$T/big.rs"
   printf '설명:\n\n끝\n' >"$T/p.md"
@@ -4878,6 +4887,251 @@ EOF2
   ! grep -aq '경로 완성: 열기' "$T/log" || { echo "  홈 폴더에서 목록이 뜸"; return 1; }
 }
 
+# --- 긴 코드 블록 접기 (MD-14, D59) ------------------------------------------------
+
+# fold_doc <내용 줄 수>: 첫 줄, ```rust 블록(내용 N줄), 닫는 펜스, 끝 줄 (끝 줄바꿈 없음). 내용 줄마다 고유 낱말 needleK.
+fold_doc() { local i; printf '로그를 보고 고쳐 줘\n```rust\n'; for i in $(seq "$1"); do printf 'let v%d = %d; // needle%d 줄\n' "$i" "$i" "$i"; done; printf '```\n이 부분을 먼저 봐 줘'; }
+
+t_code_fold_basic() {   # MD-14: 커서 밖 긴 블록은 앞 5줄 + 막대, 막대 클릭 → 숨은 첫 줄로 커서·펼침(그 자리 그대로), 밖으로 나가면 다시 접힘, 바이트 그대로
+  new_case code_fold_basic
+  fold_doc 100 >"$T/p.md"
+  cp "$T/p.md" "$T/orig.md"
+  export LMP_LOG_TAGS=1 LMP_LOG_LINE_Y=6,7,102,103
+  start "$T/p.md" || return 1
+  sleep 0.4
+  # 줄 1 여는 펜스, 2~101 내용, 102 닫는 펜스, 103 끝 줄. 접는 줄 = 7..103 (숨은 내용 95줄).
+  grep -aq '코드 접기: 줄 1 숨김 95줄 (접은 줄 7..103)' "$T/log" || { echo "  접기 로그 없음: $(grep -a '코드 접기' "$T/log" | tail -2)"; return 1; }
+  local t; t=$(tags_at 6:0)
+  [[ "$t" != *lmp-Hidden* && "$t" == *lmp-CodeBlock* ]] || { echo "  보이는 다섯째 줄이 숨음: $t"; return 1; }
+  grep -a '태그 ' "$T/log" | tail -1 | grep -q '\[6:[0-9]* [^]]*lmp-Syn(' || { echo "  보이는 다섯째 줄에 강조 없음"; return 1; }
+  t=$(tags_at 7:0)
+  [[ "$t" == *lmp-Hidden* && "$t" == *lmp-Collapse* && "$t" == *lmp-blockh-* && "$t" != *'lmp-Syn('* ]] || { echo "  숨은 첫 줄이 막대 상태가 아님: $t"; return 1; }
+  grep -a '태그 ' "$T/log" | tail -1 | grep -q '\[\(7\|[1-9][0-9]\):[0-9]* [^]]*lmp-Syn(' && { echo "  접은 줄에 강조 태그"; return 1; }
+  t=$(tags_at 102:0)
+  [[ "$t" == *lmp-Hidden* && "$t" != *lmp-blockh-* ]] || { echo "  닫는 펜스가 접히지 않음: $t"; return 1; }
+  local y6 y7 y103; y6=$(line_y 6); y7=$(line_y 7); y103=$(line_y 103)
+  [[ -n "$y7" && -n "$y103" && "$y103" != "?" ]] || { echo "  줄 위치 로그 없음"; return 1; }
+  # 막대는 한 줄 높이(본문 14px에 26px): 아래 줄은 막대 바로 아래에서 시작한다 (접은 줄이 빈칸으로 남지 않음).
+  (( y103 - y7 >= 24 && y103 - y7 <= 30 && y7 - y6 >= 12 && y7 - y6 <= 24 )) || { echo "  막대 자리: 줄 6=$y6 7=$y7 103=$y103"; return 1; }
+  shot code_fold
+  # 막대 클릭 → 숨은 첫 줄(7) 처음으로 커서, 블록 전체 원문, 그 줄은 막대가 있던 자리에.
+  click_at $(( WIN_X0 + 80 )) $(( WIN_Y0 + y7 + 13 ))
+  grep -aq '코드 접기 막대 클릭 → 7:0$' "$T/log" || { echo "  막대 클릭: $(grep -a '막대 클릭\|블록 클릭' "$T/log" | tail -1)"; return 1; }
+  sleep 0.4
+  t=$(tags_at 7:0)
+  [[ "$t" != *lmp-Hidden* && "$t" != *lmp-blockh-* && "$t" == *lmp-CodeBlock* ]] || { echo "  클릭 뒤 펼쳐지지 않음: $t"; return 1; }
+  local a7; a7=$(line_y 7)
+  (( a7 - y7 <= 2 && y7 - a7 <= 2 )) || { echo "  펼친 줄이 화면에서 움직임: $y7 → $a7"; return 1; }
+  shot code_fold_open
+  # 블록 밖(끝 줄)으로 → 다시 접힌다 (접힘 상태를 따로 기억하지 않음).
+  key ctrl+End; sleep 0.4
+  t=$(tags_at 7:0)
+  [[ "$t" == *lmp-blockh-* ]] || { echo "  밖으로 나갔는데 접히지 않음: $t"; return 1; }
+  ! grep -aq '줄 안 위치 보정' "$T/log" || { echo "  위치 보정 로그"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && cmp -s "$T/p.md" "$T/orig.md" || { echo "  바이트가 바뀜"; return 1; }
+}
+
+t_code_fold_up_down() {   # MD-14 + MD-R3: 아래에서 ↑로 들어오면 펼치고(커서 줄 그대로), 블록을 지나 아래로 나가면 접는다(커서 줄 그대로)
+  new_case code_fold_up_down
+  { fold_doc 100; printf '\n뒤 1\n뒤 2'; } >"$T/p.md"
+  cp "$T/p.md" "$T/orig.md"
+  export LMP_LOG_TAGS=1 LMP_LOG_LINE_Y=7,102,103,104
+  start "$T/p.md" || return 1
+  key ctrl+End Up Up; sleep 0.4    # 줄 103 (블록 바로 아래)
+  local t b102 a102 p103 n103
+  t=$(tags_at 7:0); [[ "$t" == *lmp-blockh-* ]] || { echo "  처음에 접혀 있지 않음: $t"; return 1; }
+  b102=$(line_y 102)
+  key Up; sleep 0.5                # 닫는 펜스(102)로 → 펼침
+  t=$(tags_at 102:0)
+  [[ "$t" != *lmp-Hidden* && "$t" == *lmp-CodeFence* ]] || { echo "  ↑로 들어왔는데 펼쳐지지 않음: $t"; return 1; }
+  grep -aq '커서 줄 위치 고정: 줄 102 ' "$T/log" || { echo "  커서 줄 고정 로그 없음"; return 1; }
+  a102=$(line_y 102)
+  (( a102 - b102 <= 2 && b102 - a102 <= 2 )) || { echo "  들어온 줄이 화면에서 움직임: $b102 → $a102"; return 1; }
+  shot code_fold_up
+  # 펼친 블록 끝에서 아래로 나가면 접히고, 나간 줄(103)은 화면에서 그대로.
+  p103=$(line_y 103)
+  key Down; sleep 0.5
+  t=$(tags_at 7:0); [[ "$t" == *lmp-blockh-* ]] || { echo "  아래로 나갔는데 접히지 않음: $t"; return 1; }
+  n103=$(line_y 103)
+  (( n103 - p103 <= 2 && p103 - n103 <= 2 )) || { echo "  나간 줄이 화면에서 움직임: $p103 → $n103"; return 1; }
+  ! grep -aq '줄 안 위치 보정' "$T/log" || { echo "  위치 보정 로그"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && cmp -s "$T/p.md" "$T/orig.md" || { echo "  바이트가 바뀜"; return 1; }
+}
+
+t_code_fold_limits() {   # MD-14: 30줄 이하 블록은 접지 않고 31줄은 접는다, 닫는 펜스 없는 블록도, 설정 0이면 끔
+  new_case code_fold_limits
+  # 줄: 0 첫 줄, 1 펜스, 2~31 내용, 32 펜스, 33 끝 | 34 빈 | 35 첫 줄, 36 펜스, 37~67, 68 펜스, 69 끝 | 70 빈 | 71 ~~~, 72~111 (닫지 않음), 112 빈
+  { fold_doc 30; printf '\n\n'; fold_doc 31; printf '\n\n~~~\n'; seq 40; } >"$T/p.md"
+  cp "$T/p.md" "$T/orig.md"
+  export LMP_LOG_TAGS=1
+  start "$T/p.md" || return 1
+  key ctrl+Home; sleep 0.5
+  grep -aq '코드 접기: 줄 1 ' "$T/log" && { echo "  30줄 블록을 접음"; return 1; }
+  grep -aq '코드 접기: 줄 36 숨김 26줄 (접은 줄 42..69)' "$T/log" || { echo "  31줄 블록: $(grep -a '코드 접기' "$T/log")"; return 1; }
+  grep -aq '코드 접기: 줄 71 숨김 35줄 (접은 줄 77..112)' "$T/log" || { echo "  닫지 않은 블록: $(grep -a '코드 접기' "$T/log")"; return 1; }
+  local t; t=$(tags_at 7:0); [[ "$t" != *lmp-Hidden* ]] || { echo "  30줄 블록 줄이 숨음: $t"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && cmp -s "$T/p.md" "$T/orig.md" || { echo "  바이트가 바뀜"; return 1; }
+  # 설정 0 = 끔.
+  new_case code_fold_off
+  fold_doc 100 >"$T/p.md"
+  printf '[appearance]\nfold_code_lines = 0\n' | write_config
+  start "$T/p.md" || return 1
+  sleep 0.4
+  grep -aq '코드 접기' "$T/log" && { echo "  설정 0인데 접음"; return 1; }
+  t=$(tags_at 7:0); [[ "$t" != *lmp-Hidden* && "$t" == *lmp-CodeBlock* ]] || { echo "  설정 0인데 숨음: $t"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && cmp -s "$T/p.md" <(fold_doc 100) || { echo "  바이트가 바뀜"; return 1; }
+}
+
+t_code_fold_big_insert() {   # MD-14 + D43 ②: 4,000줄 파일을 넣어 접혀도 지금 칠하는 줄은 상한 안, 가운데 줄은 한꺼번에 숨김
+  new_case code_fold_big_insert
+  printf '[files]\nmax_lines = 20000\nmax_bytes = 524288\n' | write_config
+  local i
+  for i in $(seq 4000); do printf 'fn f%d() { let s = "줄 %d"; } // 주석\n' "$i" "$i"; done >"$T/big.rs"
+  printf '설명:\n\n끝\n' >"$T/p.md"
+  export LMP_LOG_TAGS=1
+  start "$T/p.md" || return 1
+  key ctrl+Home Down
+  clip_uris "$T/big.rs"
+  local from painted
+  from=$(grep -ac . "$T/log")
+  key ctrl+v
+  wait_log '파일 넣음 (내용 1, 경로 0)' || { clip_stop; return 1; }
+  clip_stop
+  wait_log '코드 접기: 줄 2 숨김 3995줄' || return 1
+  sleep 1
+  painted=$(tail -n +"$((from + 1))" "$T/log" | awk '/파일 넣음/{f=1} f && /프리뷰:/ {print; exit}' | sed 's/.*다시 칠한 줄 \([0-9]*\)\/.*/\1/')
+  [[ -n "$painted" ]] && (( painted <= 400 )) || { echo "  한 번에 칠한 줄 ${painted:-?} (상한 400)"; return 1; }
+  # 보이는 앞 5줄(3~7)은 강조, 가운데 줄(9~4002)은 강조 없이 invisible 한 덩어리 (태그 기록은 태그가 바뀌는 곳만:
+  # 9번 다음이 닫는 펜스 4003), 받침 줄(8)·닫는 펜스(4003)는 숨김+접기.
+  local t
+  t=$(tags_at 3:0); [[ "$t" == *'lmp-Syn(Keyword)'* ]] || { echo "  3번 줄 강조 없음: $t"; return 1; }
+  t=$(tags_at 9:0); [[ "$t" == *lmp-Invisible* && "$t" != *lmp-Syn* ]] || { echo "  9번 줄: $t"; return 1; }
+  grep -a '태그 ' "$T/log" | tail -1 | grep -q "\]\[4003:0 '\`' \[[^]]*lmp-Collapse" || { echo "  9~4002번 줄이 한 덩어리가 아님"; return 1; }
+  key ctrl+Return; wait_exit
+  unset LMP_LOG_TAGS
+  expect_rc 0 || return 1
+  cmp -s <(sed -n "4,4003p" "$T/p.md") "$T/big.rs" || { echo "  넣은 내용이 다름"; return 1; }
+}
+
+fold_quote_doc() { local i; printf '앞 줄\n\n> ```rust\n'; for i in $(seq "$1"); do printf '> let v%d = %d; // 줄 %d\n' "$i" "$i" "$i"; done; printf '> ```\n\n뒤 1\n뒤 2'; }
+
+t_code_fold_quote() {   # MD-14 리뷰 1-1: 인용 안 긴 블록도 블록 밖 입력마다 가운데 줄을 다시 칠하지 않는다
+  new_case code_fold_quote
+  fold_quote_doc 1000 >"$T/p.md"
+  cp "$T/p.md" "$T/orig.md"
+  start "$T/p.md" || return 1
+  wait_log '코드 접기: 줄 2 숨김 995줄' || return 1
+  key ctrl+End; sleep 0.5
+  local from; from=$(grep -ac . "$T/log")
+  typ 'abcde'; sleep 0.5
+  local max; max=$(tail -n +"$((from + 1))" "$T/log" | grep -a '프리뷰:' | sed 's/.*다시 칠한 줄 \([0-9]*\)\/.*/\1/' | sort -n | tail -1)
+  [[ -n "$max" ]] && (( max <= 20 )) || { echo "  블록 밖 입력에 다시 칠한 줄 ${max:-?} (20 이하여야)"; return 1; }
+  key BackSpace BackSpace BackSpace BackSpace BackSpace; sleep 0.3
+  key ctrl+Return; wait_exit
+  expect_rc 0 && cmp -s "$T/p.md" "$T/orig.md" || { echo "  바이트가 바뀜"; return 1; }
+}
+
+t_code_fold_undo() {   # MD-14 리뷰 1-2: 실행 취소로 커서가 화면 아래 접힌 블록 깊은 곳에 들어가도 커서 줄이 화면에 보인다
+  new_case code_fold_undo
+  { fold_doc 2000; printf '\n뒤 1\n뒤 2'; } >"$T/p.md"
+  cp "$T/p.md" "$T/orig.md"
+  export LMP_LOG_LINE_Y=1501
+  start "$T/p.md" || return 1
+  key ctrl+Home ctrl+f
+  wait_log '찾기 열기: 찾기' || return 1
+  typ 'needle1500 '; sleep 0.3
+  key ctrl+f; wait_log '찾기 닫기' || return 1
+  key End; typ 'X'; sleep 0.5
+  key ctrl+Home; sleep 0.8
+  key ctrl+z; sleep 2
+  local y; y=$(line_y 1501)
+  unset LMP_LOG_LINE_Y
+  [[ "$y" != "?" && -n "$y" ]] && (( y >= 0 && y < 280 )) || { echo "  Ctrl+Z 뒤 커서 줄 y=$y (화면 밖)"; return 1; }
+  key ctrl+Return; wait_exit 10
+  expect_rc 0 && cmp -s "$T/p.md" "$T/orig.md" || { echo "  바이트가 다름"; return 1; }
+}
+
+t_code_fold_word() {   # MD-14 리뷰 1-3: 접힌 블록 아래 줄 맨 앞에서 Ctrl+←·Shift+Ctrl+←는 마지막 내용 줄까지만, 위에서 Ctrl+→는 첫 숨은 줄까지만
+  new_case code_fold_word
+  { fold_doc 100; printf '\n뒤 1\n뒤 2'; } >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+End Up Up Home; sleep 0.4
+  key shift+ctrl+Left; sleep 0.4
+  key ctrl+c; sleep 0.2
+  local clip; clip=$(xclip -o -selection clipboard 2>/dev/null | wc -l)
+  (( clip <= 2 )) || { echo "  Shift+Ctrl+←가 $clip줄을 선택"; return 1; }
+  key ctrl+End Up Up Home; sleep 0.4
+  key ctrl+Left; sleep 0.4
+  typ '@@'; sleep 0.3
+  # 선택이 있을 때 Shift 없는 Ctrl+←는 선택 앞끝에서 센다 (리뷰 2-1): 블록 아래 줄 맨 앞에서 Shift+End 뒤.
+  key ctrl+End Up Up Home shift+End; sleep 0.4
+  key ctrl+Left; sleep 0.4
+  typ '%%'
+  key ctrl+Return; wait_exit
+  local a c; a=$(grep -n '@@' "$T/p.md" | cut -d: -f1); c=$(grep -n '%%' "$T/p.md" | cut -d: -f1)
+  [[ "$a" == 102 ]] || { echo "  Ctrl+← 뒤 @@가 $a번째 줄 (102여야)"; return 1; }
+  [[ "$c" == 102 ]] || { echo "  선택 뒤 Ctrl+← 뒤 %%가 $c번째 줄 (102여야)"; return 1; }
+  # 접힌 채 Ctrl+→: 여는 펜스와 앞 내용 줄·받침 줄에 낱말이 없으면 GTK는 숨은 가운데 줄을 건너 블록 뒤로 갔다.
+  # 모든 낱말로 세면 첫 가운데 줄(파일 9번째 줄)의 `let` 끝.
+  { printf '앞 글\n```\n'; local i; for i in $(seq 6); do printf '// ----\n'; done
+    for i in $(seq 7 100); do printf 'let v%d = %d;\n' "$i" "$i"; done; printf '```\n뒤 글\n'; } >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home End; sleep 0.4
+  key ctrl+Right; sleep 0.4
+  typ '##'
+  key ctrl+Return; wait_exit
+  local b; b=$(grep -n '##' "$T/p.md" | cut -d: -f1)
+  [[ "$b" == 9 ]] || { echo "  접힌 채 Ctrl+→ 뒤 ##가 $b번째 줄 (9여야): $(grep '##' "$T/p.md")"; return 1; }
+}
+
+t_code_fold_copy() {   # MD-14 리뷰 1-7: Ctrl+A 바로 뒤 Ctrl+C·Ctrl+X도 접힌 줄까지 원문 그대로
+  new_case code_fold_copy
+  { fold_doc 100; printf '\n뒤 1\n뒤 2\n'; } >"$T/p.md"
+  cp "$T/p.md" "$T/orig.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home; sleep 0.3
+  xdotool key --delay 0 ctrl+a ctrl+c; sleep 0.3
+  xclip -o -selection clipboard >"$T/clip" 2>/dev/null
+  cmp -s "$T/clip" "$T/orig.md" || { echo "  복사한 글 $(wc -l <"$T/clip")줄 (원문 $(wc -l <"$T/orig.md")줄)"; return 1; }
+  key ctrl+Home; sleep 0.3
+  xdotool key --delay 0 ctrl+a ctrl+x; sleep 0.4
+  xclip -o -selection clipboard >"$T/clip" 2>/dev/null
+  cmp -s "$T/clip" "$T/orig.md" || { echo "  잘라낸 글 $(wc -l <"$T/clip")줄"; return 1; }
+  key ctrl+v; sleep 0.4
+  key ctrl+Return; wait_exit
+  expect_rc 0 && cmp -s "$T/p.md" "$T/orig.md" || { echo "  잘라내고 붙인 결과가 원문과 다름"; return 1; }
+}
+
+t_code_fold_find() {   # MD-14 + EDIT-9: 숨은 줄의 결과로 가면 커서가 들어가 펼쳐지고, 개수는 원문 기준 그대로
+  new_case code_fold_find
+  fold_doc 100 >"$T/p.md"
+  export LMP_LOG_TAGS=1
+  start "$T/p.md" || return 1
+  key ctrl+Home ctrl+f
+  wait_log '찾기 열기: 찾기' || return 1
+  typ 'needle80 '
+  expect_find '"needle80 " 1/1' || return 1    # 줄 81 (숨은 줄)
+  sleep 0.4
+  local t; t=$(tags_at 81:0)
+  [[ "$t" != *lmp-Hidden* && "$t" == *lmp-CodeBlock* ]] || { echo "  결과로 갔는데 펼쳐지지 않음: $t"; return 1; }
+  key ctrl+f; wait_log '찾기 닫기' || return 1
+  key ctrl+Home; sleep 0.4
+  t=$(tags_over 81); [[ "$t" == *lmp-Invisible* ]] || { echo "  나왔는데 접히지 않음: $t"; return 1; }
+  # 결과가 접힌 줄에만 있어도 개수는 원문 기준 (막대에는 "찾은 결과 N개").
+  key ctrl+f; wait_log '찾기 열기: 찾기' || return 1
+  key ctrl+a; typ 'needle9'
+  expect_find '"needle9" 1/11' || return 1   # needle9 (줄 10, 숨음), needle90~99
+  key Escape; sleep 0.2
+  shot code_fold_find
+  key ctrl+f; wait_log '찾기 닫기' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && cmp -s "$T/p.md" <(fold_doc 100) || { echo "  바이트가 바뀜"; return 1; }
+}
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
@@ -4913,7 +5167,8 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   char_count_first_frame char_count_narrow_big char_count_tooltip char_count_tooltip_widen
   find_basic find_replace find_covered find_panel find_preedit_enter find_preedit_open find_preedit_close
   path_complete_git path_complete_noopen path_complete_dir path_complete_code path_complete_preedit path_complete_click_preedit
-  path_complete_paste path_complete_join path_complete_rest path_complete_undo_empty path_complete_click_dir path_complete_git_hang path_complete_scrolled path_complete_off)
+  path_complete_paste path_complete_join path_complete_rest path_complete_undo_empty path_complete_click_dir path_complete_git_hang path_complete_scrolled path_complete_off
+  code_fold_basic code_fold_up_down code_fold_limits code_fold_big_insert code_fold_find code_fold_quote code_fold_undo code_fold_word code_fold_copy)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")
