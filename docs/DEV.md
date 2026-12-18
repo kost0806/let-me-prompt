@@ -1165,12 +1165,14 @@ examples/drag_source.rs  테스트용: 파일을 끌어 오는 창 (파일 관�
   `.gitignore`(`*`)를 먼저 쓰고 `renameat2(RENAME_NOREPLACE)`로 `.lmp`로 바꿔 넣는다 (로그 "프로젝트 이미지 폴더를 만듦: …").
   그래서 `.gitignore` 없는 `.lmp`가 남지 않는다: 쓰다 실패하면(디스크 가득) 임시 폴더를 지우고 캐시로, 창 두 개가 동시에 처음 저장하면
   진 쪽(`EEXIST`)은 임시 폴더를 지우고 이긴 쪽의 `.lmp`를 쓴다. 파일 시스템이 `RENAME_NOREPLACE`를 모르면(EINVAL·ENOSYS, `rename_fallback`)
-  있는지 본 뒤 `rename`. 매번 먼저 주인 프로세스가 없는(`kill(pid, 0)` = ESRCH) 우리 이름 모양 임시 폴더를 지운다 (비정상 종료로 남은 것, 로그 "남은 임시 폴더를 지움").
+  있는지 본 뒤 `rename`. 프로세스(창)마다 첫 프로젝트 저장 때 한 번(`AtomicBool`), 작업 폴더에서 lmp가 만드는 이름 모양 그대로인(앞자리 0 없는 pid, 소문자 16진수 4자리) 임시 폴더 가운데 주인 프로세스가 없고(`kill(pid, 0)` = ESRCH) 수정 시각이 1시간(`STALE_TMP_AGE`) 넘게 지난 내 폴더를 지운다 (비정상 종료로 남은 것, 로그 "남은 임시 폴더를 지움"). `kill`은 같은 pid 공간 안에서만 뜻이 있어(NFS 홈, 호스트·컨테이너가 같이 마운트한 프로젝트) 다른 기계의 lmp가 만드는 중인 것을 지우지 않게 나이를 함께 본다. 시각이 미래면(시계 차이) 남긴다.
   `.lmp`와 `.lmp/images`는 `symlink_metadata`로 보고 `dir_trust`(순수)로 가른다: 심볼릭 링크·폴더 아님은 안 됨, 주인이 나면 됨,
   주인이 달라도 내가 root가 아니고 `mode & 0o022 == 0`이면 됨(주인을 마운트 옵션으로 정하는 sshfs·NFS all_squash·`uid=` vfat·CIFS에서는
   내가 만든 폴더도 주인이 달라 보인다. 남이 만든 폴더에 내가 쓰려면 보통 그 비트가 있어야 하므로 공유 `/tmp`의 남의 `.lmp`는 여전히 막힘),
   root는 남의 폴더를 쓰지 않음(컨테이너 안 root가 호스트 사용자의 폴더를 채우거나 지우지 않게). 안 되면 캐시로.
   저장과 정리(`cleanup_dirs`)가 같은 판정을 쓴다. 내 폴더일 때만 `.lmp/images`를 0700으로 맞춘다 (링크 대상·남의 폴더 권한은 바꾸지 않음).
+  그 뒤 파일 만들기도 폴더를 다시 만지지 않는다: `SaveTarget::save`가 넘기는 `ImageDir`가 프로젝트면 `ready`라 `create_new`가 `ensure_dir`(chmod)를 건너뛴다.
+  캐시 폴더(`ImageDir::ensure`)는 예전처럼 저장할 때 만들고 0700으로 맞춘다 (`save_png_to`·`copy_open_to`, `save_png`·`copy_open`은 캐시 방식).
   이미 있던 `.lmp`는 권한도 `.gitignore`도 건드리지 않는다. `.lmp`를 만들 수 없거나(자리에 파일, 권한) 그 안 저장이 실패하면
   캐시 폴더에 다시 저장하고 이유를 돌려준다 (로그 "이미지 저장 위치: 캐시로 (이유)"). `InvalidData`(이미지가 아님)는 다시 하지 않는다.
   `copy_open`은 처음으로 되감고 복사하므로 다시 해도 같은 내용이다. 그래서 `.lmp`는 이미지를 처음 저장할 때 생긴다 (창만 띄워서는 안 생김).
@@ -1184,7 +1186,7 @@ examples/drag_source.rs  테스트용: 파일을 끌어 오는 창 (파일 관�
 - [모두 지우기](`storage::clear_all`)와 `--purge`는 바꾸지 않았다: 프로젝트 폴더를 모른다. 설정 창 줄 설명·확인 대화상자·README에 적었다.
 - 테스트: 단위 `images::tests::{location_parse_and_problem, project_dir_created_with_gitignore, project_dir_falls_back_to_cache, cleanup_project_dir_too}`,
   `project_dir_partial_failure_leaves_nothing, project_dir_race_uses_winner, project_dir_refuses_symlinks, project_dir_refuses_foreign_owner,
-  non_utf8_cwd_and_no_cache_reason, dir_trust_rules, cleanup_skips_foreign_dir_as_root, stale_tmp_dirs_removed, rename_fallback_without_noreplace`, `config::tests::image_location_values`, `history::tests::writes_with_permissions_and_metadata`, `ui::image_input::tests::messages`.
+  non_utf8_cwd_and_no_cache_reason, dir_trust_rules, cleanup_skips_foreign_dir_as_root, stale_tmp_dirs_removed, rename_fallback_without_noreplace, ready_dir_is_not_touched`, `config::tests::image_location_values`, `history::tests::writes_with_permissions_and_metadata`, `ui::image_input::tests::messages`.
   통합 `image_project_paste`(0700/0600·`.gitignore`·링크·메타데이터·다시 열면 썸네일·있던 `.gitignore` 그대로), `image_project_fallback`
   (`.lmp` 자리에 파일 → 캐시 + 알림, 작업 폴더가 홈 → 홈에 `.lmp` 없음), `image_project_cleanup`(다른 프로젝트·다른 이름·참조 중·최근은 남김,
   위치가 cache면 보지 않음), `image_project_settings`(드롭다운 → `location = "project"`, 주석 보존). `settings_clear_all`은 프로젝트 `.lmp`가 남는지도 본다.

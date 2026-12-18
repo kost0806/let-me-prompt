@@ -1220,7 +1220,7 @@ fn copy_image(
     fmt: images::Format,
     out: &mut JobResult,
 ) {
-    match target.save(|dir| images::copy_open(dir, h, fmt)) {
+    match target.save(|dir| images::copy_open_to(dir, h, fmt)) {
         Ok(images::Saved {
             value: (path, bytes),
             fallback,
@@ -1265,7 +1265,7 @@ fn do_job(dir: &images::SaveTarget, job: Job, opts: FileOptions) -> JobResult {
         Job::Texture(t) => {
             out.total = 1;
             let png = t.save_to_png_bytes();
-            match dir.save(|d| images::save_png(d, &png)) {
+            match dir.save(|d| images::save_png_to(d, &png)) {
                 Ok(images::Saved {
                     value: path,
                     fallback,

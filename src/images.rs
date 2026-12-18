@@ -447,12 +447,16 @@ pub fn ensure_dir(dir: &Path) -> io::Result<()> {
 
 /// 새 이름으로 파일을 만들어 `write`로 채운다 (0600, 이름이 겹치면 다른 무작위 값으로 다시).
 /// 쓰다 실패하면 만든 파일을 지운다.
+/// `ready`면 폴더는 이미 준비됐다고 보고 만들거나 권한을 맞추지 않는다 (프로젝트 폴더, [`ImageDir`]).
 fn create_new(
     dir: &Path,
+    ready: bool,
     ext: &str,
     mut write: impl FnMut(&mut File) -> io::Result<()>,
 ) -> io::Result<PathBuf> {
-    ensure_dir(dir)?;
+    if !ready {
+        ensure_dir(dir)?;
+    }
     let stamp = Stamp::now_local();
     for _ in 0..16 {
         let path = dir.join(file_name(stamp, random_u16(), ext));
@@ -481,9 +485,35 @@ fn create_new(
     ))
 }
 
+/// 저장할 이미지 폴더 ([`SaveTarget::save`]가 넘김). 캐시 폴더는 저장할 때 만들고 권한을 0700으로 맞춘다 (IMG-7).
+/// 프로젝트 폴더는 [`prepare_project_dir`]가 이미 판정·준비했으므로 다시 만지지 않는다 (남의 폴더 권한을 바꾸지 않게).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageDir {
+    path: PathBuf,
+    ready: bool,
+}
+
+impl ImageDir {
+    /// 저장할 때 만들고 권한을 맞추는 폴더 (캐시).
+    pub fn ensure(path: PathBuf) -> Self {
+        Self { path, ready: false }
+    }
+    fn ready(path: PathBuf) -> Self {
+        Self { path, ready: true }
+    }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
 /// IMG-1: PNG 바이트를 이미지 폴더에 새 파일로 저장한다.
 pub fn save_png(dir: &Path, png: &[u8]) -> io::Result<PathBuf> {
-    create_new(dir, "png", |f| f.write_all(png))
+    save_png_to(&ImageDir::ensure(dir.to_path_buf()), png)
+}
+
+/// [`save_png`]를 [`ImageDir`]에.
+pub fn save_png_to(dir: &ImageDir, png: &[u8]) -> io::Result<PathBuf> {
+    create_new(&dir.path, dir.ready, "png", |f| f.write_all(png))
 }
 
 /// IMG-3: 이미지 파일을 이미지 폴더로 **복사**한다 (원본을 옮기거나 지워도 링크가 깨지지 않게).
@@ -498,10 +528,15 @@ pub fn copy_in(dir: &Path, src: &Path) -> io::Result<(PathBuf, Format, u64)> {
 /// 이미 열어 형식을 판별한 파일([`open_regular`] + [`sniff_open`])을 이미지 폴더로 복사한다 (처음부터).
 /// 파일 넣기(FILE-1)가 이미지와 텍스트를 한 핸들로 가를 때 쓴다.
 pub fn copy_open(dir: &Path, input: &mut File, fmt: Format) -> io::Result<(PathBuf, u64)> {
+    copy_open_to(&ImageDir::ensure(dir.to_path_buf()), input, fmt)
+}
+
+/// [`copy_open`]을 [`ImageDir`]에.
+pub fn copy_open_to(dir: &ImageDir, input: &mut File, fmt: Format) -> io::Result<(PathBuf, u64)> {
     use std::io::{Seek, SeekFrom};
     input.seek(SeekFrom::Start(0))?;
     let mut n = 0;
-    let path = create_new(dir, fmt.ext(), |f| {
+    let path = create_new(&dir.path, dir.ready, fmt.ext(), |f| {
         n = io::copy(input, f)?;
         Ok(())
     })?;
@@ -579,13 +614,18 @@ pub const PROJECT_GITIGNORE: &str = "*\n";
 /// `작업 폴더/.lmp/images`를 만든다 (IMG-9). `.lmp`를 **새로 만들었을 때만** `.gitignore`(`*`)를 쓴다.
 /// 이미 있던 `.lmp`·`.gitignore`는 건드리지 않는다 (권한도). 새 폴더는 0700.
 /// `.lmp`·`images`가 [`dir_trust`]에 걸리면(심볼릭 링크, 폴더 아님, 주인 판정) 오류 (정리도 같은 판정, 부르는 쪽이 캐시로).
-/// 시작할 때 주인 프로세스가 없는 임시 폴더(`.lmp.tmp-<pid>-<xxxx>`)를 지운다 (비정상 종료로 남은 것).
+/// 프로세스마다 첫 호출 때 남은 임시 폴더(`.lmp.tmp-<pid>-<xxxx>`, 주인 프로세스 없음 + 1시간 넘게 지남)를 지운다 (비정상 종료로 남은 것).
 /// 돌려주는 값: (이미지 폴더, `.lmp`를 새로 만들었는가).
 ///
 /// 새 `.lmp`는 옆 임시 폴더에 `.gitignore`까지 다 만든 뒤 `renameat2(RENAME_NOREPLACE)`로 한 번에 바꿔 넣는다.
 /// 그래서 `.gitignore` 없는 `.lmp`가 남는 일이 없다: 쓰다 실패하면(디스크 가득 등) 임시 폴더를 지우고 `.lmp`는 생기지 않으며,
 /// 창 두 개가 동시에 처음 저장해도 진 쪽은 이긴 쪽이 완성해 둔 `.lmp`를 쓴다.
 pub fn prepare_project_dir(cwd: &Path) -> io::Result<(PathBuf, bool)> {
+    // 남은 임시 폴더 찾기(작업 폴더 전체 read_dir)는 프로세스(창)마다 첫 저장 때 한 번만.
+    static SWEPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !SWEPT.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        remove_stale_tmp(cwd, SystemTime::now());
+    }
     prepare_project_dir_with(cwd, |dir| {
         let mut f = OpenOptions::new()
             .write(true)
@@ -603,7 +643,6 @@ fn prepare_project_dir_with(
     fill: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<(PathBuf, bool)> {
     let lmp = cwd.join(PROJECT_DIR);
-    remove_stale_tmp(cwd);
     let created = match fs::symlink_metadata(&lmp) {
         Ok(m) => {
             usable_dir(&m, ".lmp")?;
@@ -659,7 +698,9 @@ fn tmp_name(pid: u32, rand: u16) -> String {
 fn tmp_pid(name: &str) -> Option<u32> {
     let rest = name.strip_prefix(PROJECT_DIR)?.strip_prefix(".tmp-")?;
     let (pid, rand) = rest.split_once('-')?;
+    // lmp가 만드는 모양과 똑같이: 앞자리 0 없는 십진수 pid, 소문자 16진수 4자리.
     let ok = !pid.is_empty()
+        && !pid.starts_with('0')
         && pid.bytes().all(|b| b.is_ascii_digit())
         && rand.len() == 4
         && rand
@@ -668,8 +709,14 @@ fn tmp_pid(name: &str) -> Option<u32> {
     if ok { pid.parse().ok() } else { None }
 }
 
-/// 비정상 종료로 남은 임시 폴더(주인 프로세스가 없는 우리 이름 모양, 링크 아닌 내 폴더)를 지운다.
-fn remove_stale_tmp(cwd: &Path) {
+/// 남은 임시 폴더로 볼 나이. `kill(pid, 0)`은 같은 pid 공간 안에서만 뜻이 있어서(NFS 홈, 호스트와 컨테이너가 같이
+/// 마운트한 프로젝트에서는 다른 기계의 살아 있는 lmp가 만드는 중일 수 있다) 수정 시각이 이만큼 지난 것만 지운다.
+/// 만드는 데는 밀리초면 끝나므로 시계 차이를 넉넉히 둔 값이다.
+const STALE_TMP_AGE: Duration = Duration::from_secs(3600);
+
+/// 비정상 종료로 남은 임시 폴더(우리 이름 모양, 주인 프로세스가 없고, 수정 시각이 [`STALE_TMP_AGE`]보다 오래된,
+/// 링크 아닌 내 폴더)를 지운다. 시각이 미래면(시계 차이) 남긴다.
+fn remove_stale_tmp(cwd: &Path, now: SystemTime) {
     let Ok(rd) = fs::read_dir(cwd) else { return };
     for ent in rd.flatten() {
         let name = ent.file_name();
@@ -680,7 +727,13 @@ fn remove_stale_tmp(cwd: &Path) {
             continue;
         }
         let p = ent.path();
-        if fs::symlink_metadata(&p).is_ok_and(|m| usable_dir(&m, "tmp").is_ok_and(|own| own)) {
+        let old = |m: &fs::Metadata| {
+            m.modified()
+                .is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age >= STALE_TMP_AGE))
+        };
+        if fs::symlink_metadata(&p)
+            .is_ok_and(|m| usable_dir(&m, "tmp").is_ok_and(|own| own) && old(&m))
+        {
             crate::logging::log(&format!("남은 임시 폴더를 지움: {}", p.display()));
             let _ = fs::remove_dir_all(&p);
         }
@@ -846,7 +899,10 @@ impl SaveTarget {
 
     /// `save(폴더)`로 저장한다. 프로젝트 폴더면 먼저 `.lmp/images`를 만들고, 만들 수 없거나 저장이 실패하면
     /// 캐시 폴더에 다시 저장한다 (이유를 `fallback`에). `InvalidData`(이미지가 아님 등)는 다시 하지 않는다.
-    pub fn save<T>(&self, mut save: impl FnMut(&Path) -> io::Result<T>) -> io::Result<Saved<T>> {
+    pub fn save<T>(
+        &self,
+        mut save: impl FnMut(&ImageDir) -> io::Result<T>,
+    ) -> io::Result<Saved<T>> {
         let no_cache = || io::Error::other("이미지 폴더를 정할 수 없음 (HOME 없음)");
         let fallback = match &self.project {
             None => None,
@@ -860,7 +916,7 @@ impl SaveTarget {
                             dir.display()
                         ));
                     }
-                    match save(&dir) {
+                    match save(&ImageDir::ready(dir.clone())) {
                         Ok(value) => {
                             return Ok(Saved {
                                 value,
@@ -885,7 +941,7 @@ impl SaveTarget {
                 None => no_cache(),
             });
         };
-        save(dir).map(|value| Saved { value, fallback })
+        save(&ImageDir::ensure(dir.to_path_buf())).map(|value| Saved { value, fallback })
     }
 }
 
@@ -1602,7 +1658,7 @@ mod tests {
         assert_eq!(cleanup_dirs(&t), vec![cache.clone()]);
         assert!(!cwd.join(".lmp").exists());
         let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
-        let s = t.save(|d| save_png(d, &png)).unwrap();
+        let s = t.save(|d| save_png_to(d, &png)).unwrap();
         assert!(s.fallback.is_none());
         assert_eq!(s.value.parent().unwrap(), cwd.join(".lmp/images"));
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
@@ -1645,7 +1701,7 @@ mod tests {
         let cache = root.join("cache/lmp/images");
         let t = SaveTarget::new(Location::Project, Some(cache.clone()), Some(&cwd), None);
         let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
-        let s = t.save(|d| save_png(d, &png)).unwrap();
+        let s = t.save(|d| save_png_to(d, &png)).unwrap();
         assert!(s.fallback.is_some());
         assert_eq!(s.value.parent().unwrap(), cache);
         assert_eq!(cleanup_dirs(&t), vec![cache.clone()]);
@@ -1653,7 +1709,7 @@ mod tests {
         fs::remove_file(cwd.join(".lmp")).unwrap();
         fs::create_dir_all(cwd.join(".lmp")).unwrap();
         fs::write(cwd.join(".lmp/images"), b"x").unwrap();
-        let s = t.save(|d| save_png(d, &png)).unwrap();
+        let s = t.save(|d| save_png_to(d, &png)).unwrap();
         assert_eq!(s.value.parent().unwrap(), cache);
         // 저장이 실패해도 캐시에 다시 (InvalidData는 다시 하지 않음).
         fs::remove_file(cwd.join(".lmp/images")).unwrap();
@@ -1661,10 +1717,10 @@ mod tests {
         let s = t
             .save(|d| {
                 calls += 1;
-                if d.starts_with(&cwd) {
+                if d.path().starts_with(&cwd) {
                     Err(io::Error::from(io::ErrorKind::PermissionDenied))
                 } else {
-                    Ok(d.to_path_buf())
+                    Ok(d.path().to_path_buf())
                 }
             })
             .unwrap();
@@ -1687,7 +1743,7 @@ mod tests {
             Some(&cwd),
             Some(&cwd),
         );
-        let s = t.save(|d| save_png(d, &png)).unwrap();
+        let s = t.save(|d| save_png_to(d, &png)).unwrap();
         assert_eq!(s.value.parent().unwrap(), cache);
         assert!(s.fallback.is_some());
         fs::remove_dir_all(&root).unwrap();
@@ -1827,7 +1883,7 @@ mod tests {
         // 저장은 캐시로 대체된다.
         let cache = root.join("cache");
         let t = SaveTarget::new(Location::Project, Some(cache.clone()), Some(&cwd), None);
-        let s = t.save(|d| save_png(d, b"\x89PNG\r\n\x1a\n")).unwrap();
+        let s = t.save(|d| save_png_to(d, b"\x89PNG\r\n\x1a\n")).unwrap();
         assert!(s.fallback.unwrap().contains("심볼릭 링크"));
         assert_eq!(s.value.parent().unwrap(), cache);
         assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
@@ -1913,20 +1969,36 @@ mod tests {
         assert_eq!(tmp_pid(".lmp.tmp-1-0a1"), None);
         assert_eq!(tmp_pid(".lmp"), None);
         assert_eq!(tmp_name(7, 0xab), ".lmp.tmp-7-00ab");
+        assert_eq!(tmp_pid(".lmp.tmp-0999-abcd"), None);
+        assert_eq!(tmp_pid(".lmp.tmp-0-abcd"), None);
         let root = tmpdir("stale");
         let cwd = root.join("work");
-        // 없는 pid(아주 큰 수)의 임시 폴더는 지우고, 살아 있는 pid·다른 이름은 남긴다.
         let dead = cwd.join(tmp_name(999_999_999, 1));
+        let dead_new = cwd.join(tmp_name(999_999_998, 3));
+        let dead_future = cwd.join(tmp_name(999_999_997, 4));
         let live = cwd.join(tmp_name(1, 2));
         let other = cwd.join(".lmp.tmp-old");
-        for d in [&dead, &live, &other] {
+        for d in [&dead, &dead_new, &dead_future, &live, &other] {
             fs::create_dir_all(d).unwrap();
         }
         fs::write(dead.join(".gitignore"), "*\n").unwrap();
-        prepare_project_dir(&cwd).unwrap();
+        let now = SystemTime::now();
+        let set = |d: &Path, t: SystemTime| File::open(d).unwrap().set_modified(t).unwrap();
+        let two_h = Duration::from_secs(2 * 3600);
+        for d in [&dead, &live, &other] {
+            set(d, now - two_h);
+        }
+        set(&dead_future, now + two_h);
+        // 없는 pid이고 오래된 것만 지운다. pid가 없어도 최근(다른 기계·컨테이너의 lmp가 만드는 중일 수 있음)·
+        // 미래 시각(시계 차이)은 남기고, 살아 있는 pid·다른 이름도 남긴다.
+        remove_stale_tmp(&cwd, now);
         assert!(!dead.exists());
-        assert!(live.exists() && other.exists());
-        assert!(cwd.join(".lmp/.gitignore").exists());
+        for d in [&dead_new, &dead_future, &live, &other] {
+            assert!(d.exists(), "{d:?}");
+        }
+        // 한 시간이 지나면 그것도 지운다.
+        remove_stale_tmp(&cwd, now + two_h);
+        assert!(!dead_new.exists() && dead_future.exists());
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1957,6 +2029,28 @@ mod tests {
         .unwrap_err();
         assert_eq!(e.raw_os_error(), Some(libc::EACCES));
         assert!(!root.join("c").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn ready_dir_is_not_touched() {
+        // 준비된 프로젝트 폴더는 저장할 때 권한을 다시 맞추지 않는다 (남의 폴더에 chmod하지 않게).
+        // 캐시 폴더(ensure)는 지금처럼 0700으로 맞춘다.
+        let root = tmpdir("ready");
+        let dir = root.join("images");
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let p = save_png_to(&ImageDir::ready(dir.clone()), b"\x89PNG\r\n\x1a\n").unwrap();
+        assert_eq!((mode(&dir), mode(&p)), (0o755, 0o600));
+        save_png_to(&ImageDir::ensure(dir.clone()), b"\x89PNG\r\n\x1a\n").unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        // 프로젝트 저장은 ready로 넘긴다.
+        let cwd = root.join("work");
+        fs::create_dir_all(&cwd).unwrap();
+        let t = SaveTarget::new(Location::Project, Some(root.join("c")), Some(&cwd), None);
+        let s = t.save(|d| Ok(d.clone())).unwrap();
+        assert_eq!(s.value, ImageDir::ready(cwd.join(".lmp/images")));
         fs::remove_dir_all(&root).unwrap();
     }
 }
