@@ -16,9 +16,9 @@ use std::rc::Rc;
 
 use gtk::pango;
 use gtk::prelude::*;
-use gtk::{gdk, graphene};
+use gtk::{gdk, graphene, gsk};
 
-use crate::preview::{Analysis, Unit, UnitKind};
+use crate::preview::{Analysis, CodeFold, Unit, UnitKind, fold_label};
 use crate::table::{Align, Cell, Grid, Metrics, Table, fit_columns, run_style};
 
 /// 블록 그리기 색 (테마에 따라 바뀜).
@@ -470,6 +470,114 @@ fn text_segments(layout: &pango::Layout, r: std::ops::Range<usize>) -> Vec<(f64,
     out
 }
 
+// ---- 긴 코드 블록 접기 (MD-14) ----------------------------------------------
+
+/// 막대 글자의 왼쪽 들여쓰기 px: 코드 블록 글자와 같은 자리 (ui/preview.rs `CODE_INSET`).
+const FOLD_TEXT_INSET: f64 = 8.0;
+/// 막대 높이 / 본문 글자 크기 (본문 14px에 26px: 코드 줄 하나보다 조금 높게, 누르기 쉽게).
+const FOLD_BAR_EM: f64 = 26.0 / 14.0;
+
+/// 접은 코드 블록 자리에 그리는 막대 "⋯ N줄 더 보기" (MD-14). 코드 블록 배경은 접은 줄에도 이어 그리므로(`Deco::CodeBg`)
+/// 막대는 그 위에 위 구분선과 글자만 그린다. 누르면 숨은 첫 줄 처음으로 (단위 안 줄 0, 바이트 0).
+pub struct FoldBar {
+    layout: pango::Layout,
+    /// 찾기 결과 개수를 쓸 레이아웃 (같은 글꼴, 그릴 때 글자를 바꿈).
+    count: pango::Layout,
+    height: i32,
+    /// 구분선 너비 (쓸 수 있는 너비, 모르면 글자 너비 + 여백).
+    width: f64,
+}
+
+impl FoldBar {
+    pub fn build(
+        fold: &CodeFold,
+        ctx: &pango::Context,
+        base: &FontBase,
+        avail: Option<f64>,
+    ) -> Self {
+        let desc = scaled(&base.body, 12.0 / 14.0);
+        let layout = pango::Layout::new(ctx);
+        layout.set_font_description(Some(&desc));
+        layout.set_text(&fold_label(fold.hidden));
+        let count = pango::Layout::new(ctx);
+        count.set_font_description(Some(&desc));
+        let height = (base.size_px * FOLD_BAR_EM).round().max(16.0) as i32;
+        let natural = px(layout.extents().1.width()) + 2.0 * FOLD_TEXT_INSET;
+        Self {
+            layout,
+            count,
+            height,
+            width: avail.unwrap_or(natural).max(natural),
+        }
+    }
+
+    fn paint(&self, snap: &gtk::Snapshot, x: f32, y: f32, c: &BlockColors, found: usize) {
+        snap.append_color(
+            &c.border,
+            &graphene::Rect::new(x, y, self.width as f32, 1.0),
+        );
+        let (_, lr) = self.layout.extents();
+        let th = px(lr.height());
+        let ty = y as f64 + 1.0 + ((self.height as f64 - 1.0 - th) / 2.0).max(0.0);
+        let tx = x as f64 + FOLD_TEXT_INSET;
+        snap.save();
+        snap.translate(&graphene::Point::new(tx as f32, ty as f32));
+        snap.append_layout(&self.layout, &c.muted);
+        snap.restore();
+        if found == 0 {
+            return;
+        }
+        // 숨은 줄에 찾기 결과가 있으면 개수를 찾기 색 바탕에 (EDIT-9: 칠할 글자가 접혀 보이지 않으므로).
+        self.count.set_text(&format!("찾은 결과 {found}개"));
+        let (_, cr) = self.count.extents();
+        let (cw, ch) = (px(cr.width()), px(cr.height()));
+        let cx = tx + px(lr.width()) + 10.0;
+        let rect = graphene::Rect::new(
+            (cx - 4.0) as f32,
+            (ty + (th - ch) / 2.0 - 1.0) as f32,
+            (cw + 8.0) as f32,
+            (ch + 2.0) as f32,
+        );
+        let rr = gsk::RoundedRect::from_rect(rect, 3.0);
+        snap.push_rounded_clip(&rr);
+        snap.append_color(&c.find, &rect);
+        snap.pop();
+        snap.save();
+        snap.translate(&graphene::Point::new(
+            cx as f32,
+            (ty + (th - ch) / 2.0) as f32,
+        ));
+        snap.append_layout(&self.count, &c.text);
+        snap.restore();
+    }
+}
+
+impl BlockView for FoldBar {
+    fn height(&self) -> i32 {
+        self.height
+    }
+
+    fn draw(&self, snap: &gtk::Snapshot, x: f32, y: f32, c: &BlockColors) {
+        self.paint(snap, x, y, c, 0);
+    }
+
+    /// 숨은 줄의 찾기 결과: 글자를 칠할 수 없으니 개수만 (`marks`는 결과마다 하나).
+    fn draw_marked(&self, snap: &gtk::Snapshot, x: f32, y: f32, c: &BlockColors, marks: &Marks) {
+        self.paint(snap, x, y, c, marks.len());
+    }
+
+    fn hit(&self, _x: f64, _y: f64) -> (usize, u32) {
+        (0, 0)
+    }
+
+    /// 받침 줄(숨은 첫 줄)은 막대 맨 위, 나머지 접은 줄은 막대 아래 끝: 아래에서 ↑로 들어오면(닫는 펜스에 커서) 펼친 뒤
+    /// 그 줄이 막대 아래 끝 자리에 남고, 막대를 누르거나 위에서 ↓로 들어오면 숨은 첫 줄이 막대 자리에 온다 (MD-R3).
+    /// 자리는 그래서 받침 줄이 다 갖는다 ([`fold_pixels`]).
+    fn line_y(&self, rel_line: usize) -> Option<i32> {
+        Some(if rel_line == 0 { 0 } else { self.height })
+    }
+}
+
 // ---- 캐시 -----------------------------------------------------------------
 
 struct Entry {
@@ -577,6 +685,35 @@ impl BlockCache {
                         block: block.clone(),
                         avail,
                         natural,
+                        used: StdCell::new(g),
+                    },
+                );
+                Some(block)
+            }
+            UnitKind::CodeBlock => {
+                let fold = analysis.fold(unit)?;
+                let g = self.generation;
+                // 막대는 쓸 수 있는 너비만큼 구분선을 긋는다: 너비가 바뀌면 다시 만든다 (싸다).
+                if let Some(e) = self.map.get(&fold.key)
+                    && e.avail == avail
+                {
+                    e.used.set(g);
+                    return Some(e.block.clone());
+                }
+                let b = FoldBar::build(fold, ctx, base, avail.map(|a| a as f64));
+                crate::logging::log(&format!(
+                    "코드 접기 막대: 줄 {} 숨김 {}줄 높이 {}",
+                    fold.lines.start,
+                    fold.hidden,
+                    b.height()
+                ));
+                let block: Rc<dyn BlockView> = Rc::new(b);
+                self.map.insert(
+                    fold.key,
+                    Entry {
+                        block: block.clone(),
+                        avail,
+                        natural: f64::INFINITY,
                         used: StdCell::new(g),
                     },
                 );

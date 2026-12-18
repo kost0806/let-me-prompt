@@ -332,6 +332,7 @@ impl Editor {
                 appearance.palette(),
                 doc_dir,
                 width_hint,
+                cfg.fold_code_lines as usize, // MD-14
             )
         });
         behavior::attach(&view, &state);

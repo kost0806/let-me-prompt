@@ -151,6 +151,10 @@ pub enum Style {
     Table,
     /// 블록 대체(표 격자 등)로 접는 줄: 줄 간격 0 (글자는 [`Style::Hidden`]).
     Collapse,
+    /// 접은 코드 블록(MD-14)의 가운데 줄: GTK `invisible`로 높이 0. 숨긴 글자만으로도 줄마다 약 2px이라 수십~수천 줄이면
+    /// 한 줄 높이 막대보다 길어진다. 받침 줄과 마지막 줄은 남겨 ↓·↑로 블록에 들어올 수 있게 한다 (높이 0인 줄은 GTK가
+    /// 커서 이동에서 건너뛴다, docs/DEV.md 20절).
+    Invisible,
     /// 원문 줄의 할 일 표지 `- [ ]` (고정폭: 비례 글꼴에서 기호 사이가 좁아 보이는 것을 막는다).
     RawMarker,
     /// git 메시지 주석 줄 (INT-11).
@@ -237,7 +241,8 @@ pub struct Unit {
     pub lines: Range<usize>,
     pub kind: UnitKind,
     /// 블록 대체 내용: `UnitKind::Table`이면 [`Analysis::table`]의 번호,
-    /// `UnitKind::Image`이면 [`Analysis::image`]의 번호.
+    /// `UnitKind::Image`이면 [`Analysis::image`]의 번호, `UnitKind::CodeBlock`이면 [`Analysis::fold`]의 번호
+    /// (긴 코드 블록 접기, MD-14: 블록의 뒷부분만 대체한다, [`Analysis::block_lines`]).
     pub block: Option<u32>,
 }
 
@@ -259,6 +264,28 @@ pub struct ImageRef {
     pub alt: String,
     /// 내용 값 (url + 설명). 블록 캐시 열쇠.
     pub key: u64,
+}
+
+/// 긴 코드 블록 접기 (MD-14, D58): 내용 줄이 기준보다 많은 펜스 코드 블록은 커서 밖에서 앞 [`FOLD_KEEP`]줄만 보이고
+/// 나머지 내용 줄과 닫는 펜스 줄을 접어 그 자리에 막대 하나를 그린다. 표시만 바꾼다 (INT-5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeFold {
+    /// 접는 줄: 앞 [`FOLD_KEEP`]줄 다음 내용 줄부터 블록 끝까지 (닫는 펜스가 있으면 그 줄까지). 첫 줄이 받침 줄이다.
+    pub lines: Range<usize>,
+    /// 숨은 내용 줄 수 (닫는 펜스는 세지 않음). 막대 문구 [`fold_label`]의 N.
+    pub hidden: usize,
+    /// 접는 줄 글자 + 숨은 줄 수의 해시. 블록 캐시·접은 줄 높이 캐시 열쇠 (줄 번호는 넣지 않음).
+    pub key: u64,
+}
+
+/// 접은 코드 블록에서 여는 펜스 아래로 보이는 내용 줄 수 (MD-14).
+pub const FOLD_KEEP: usize = 5;
+/// 코드 블록을 접는 기준 내용 줄 수의 기본값 (`[appearance] fold_code_lines`, 0이면 끔).
+pub const FOLD_CODE_DEFAULT: usize = 30;
+
+/// 접은 코드 블록 막대 문구 (MD-14).
+pub fn fold_label(hidden: usize) -> String {
+    format!("⋯ {hidden}줄 더 보기")
 }
 
 #[derive(Debug, Clone, Default)]
@@ -300,6 +327,8 @@ pub struct Analysis {
     images: Vec<ImageRef>,
     /// 문법 강조할 코드 블록 (SYN-1).
     pub code: Vec<CodeBlock>,
+    /// 접은 코드 블록 (MD-14). [`Analysis::fold_code`]가 채운다 (분석만으로는 비어 있음).
+    folds: Vec<CodeFold>,
 }
 
 enum FrameKind {
@@ -866,10 +895,16 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
         tables: b.tables,
         images: b.images,
         code: b.code,
+        folds: Vec::new(),
     }
 }
 
 impl Analysis {
+    /// 줄의 바이트 길이 (줄 끝 문자 포함): 줄 전체를 덮는 [`Span`]의 끝.
+    pub fn line_len(&self, line: usize) -> usize {
+        self.lines.get(line).map_or(0, |l| l.next - l.start)
+    }
+
     pub fn line_count(&self) -> usize {
         self.lines.len()
     }
@@ -898,14 +933,96 @@ impl Analysis {
         self.images.get(unit.block? as usize)
     }
 
+    /// 접은 코드 블록 단위의 접기 (`Unit::block`, MD-14).
+    pub fn fold(&self, unit: &Unit) -> Option<&CodeFold> {
+        if unit.kind != UnitKind::CodeBlock {
+            return None;
+        }
+        self.folds.get(unit.block? as usize)
+    }
+
     pub fn unit(&self, id: u32) -> Option<&Unit> {
         self.units.get(id as usize)
     }
 
-    /// 이 줄이 커서 밖에서 다른 표시물로 바뀌는 단위(표 등)에 속하면 그 단위 번호.
+    /// 블록 대체 단위에서 커서 밖일 때 접고 표시물로 바꾸는 줄. 표·이미지는 단위 전체, 접은 코드 블록은 뒷부분
+    /// ([`CodeFold::lines`]). 첫 줄이 받침 줄(표시물을 그리는 줄)이다.
+    pub fn block_lines(&self, unit: &Unit) -> Range<usize> {
+        match self.fold(unit) {
+            Some(f) => f.lines.clone(),
+            None => unit.lines.clone(),
+        }
+    }
+
+    /// 이 줄이 커서 밖에서 다른 표시물로 바뀌는 단위(표 등)의 접는 줄([`Self::block_lines`])이면 그 단위 번호.
+    /// 접은 코드 블록의 앞부분(여는 펜스와 앞 [`FOLD_KEEP`]줄)은 아니다.
     pub fn block_unit_of(&self, line: usize) -> Option<u32> {
         let id = self.info.get(line)?.unit?;
-        self.units[id as usize].block.map(|_| id)
+        let u = &self.units[id as usize];
+        u.block?;
+        self.block_lines(u).contains(&line).then_some(id)
+    }
+
+    /// 긴 코드 블록 접기 (MD-14, D58): 내용 줄(펜스 줄 빼고)이 `min`줄보다 많은 펜스 코드 블록(``` ` ``` `` · `~~~`,
+    /// 닫는 펜스 없이 문서·바깥 블록 끝까지 가는 것 포함)의 뒷부분을 접을 단위로 정한다. `min`이 0이면 끈다.
+    /// 들여쓴 코드 블록은 접지 않는다. `text`는 분석한 원문 (캐시 열쇠). 분석([`analyze`]) 뒤 한 번 부른다.
+    pub fn fold_code(&mut self, text: &str, min: usize) {
+        use std::hash::{Hash, Hasher};
+        if min == 0 {
+            return;
+        }
+        for u in &mut self.units {
+            if u.kind != UnitKind::CodeBlock || u.block.is_some() {
+                continue;
+            }
+            let first = u.lines.start;
+            if self.info[first].block != Some(LineBlock::CodeFence) {
+                continue; // 들여쓴 코드 블록
+            }
+            let last = u.lines.end - 1;
+            // 닫는 펜스: 분석이 펜스 줄로 본 줄, 또는 인용·목록 안이라 접두(`> `)가 붙은 펜스 줄.
+            let fence_like = || {
+                let l = self.lines[last];
+                let t = text.get(l.start..l.end).unwrap_or("");
+                let t = t.trim_start_matches([' ', '\t', '>']);
+                t.starts_with("```") || t.starts_with("~~~")
+            };
+            let closed = last > first
+                && (self.info[last].block == Some(LineBlock::CodeFence) || fence_like());
+            let content = first + 1..if closed { last } else { u.lines.end };
+            if content.len() <= min.max(FOLD_KEEP) {
+                continue;
+            }
+            let lines = content.start + FOLD_KEEP..u.lines.end;
+            let hidden = content.end - lines.start;
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            hidden.hash(&mut h);
+            let (a, b) = (
+                self.lines[lines.start].start,
+                self.lines[lines.end - 1].next,
+            );
+            text.get(a..b).unwrap_or("").hash(&mut h);
+            u.block = Some(self.folds.len() as u32);
+            self.folds.push(CodeFold {
+                lines,
+                hidden,
+                key: h.finish(),
+            });
+        }
+    }
+
+    /// 커서 밖에서 보이지 않는(높이 0) 접은 코드 블록 가운데 줄이면 그 가운데 줄 범위 (받침 줄과 마지막 줄 사이).
+    /// GTK 계층이 이 범위를 한꺼번에 칠한다 (큰 삽입 뒤 칠하는 줄 수 상한, D43 ②).
+    pub fn fold_middle(&self, line: usize) -> Option<Range<usize>> {
+        let (_, f) = self.fold_at(line)?;
+        let mid = f.lines.start + 1..f.lines.end.saturating_sub(1);
+        mid.contains(&line).then_some(mid)
+    }
+
+    /// 커서 밖이면 접히는 코드 블록 줄이면 (단위 번호, 접기).
+    fn fold_at(&self, line: usize) -> Option<(u32, &CodeFold)> {
+        let id = self.block_unit_of(line)?;
+        Some((id, self.fold(&self.units[id as usize])?))
     }
 
     /// 강조할 코드 블록의 내용 줄이면 (블록, 블록 안 몇째 줄, 줄 안 내용 시작 바이트) (SYN-1).
@@ -989,6 +1106,25 @@ impl Analysis {
         }
         if info.comment {
             span(&mut out, 0, all, Style::Comment);
+        }
+        if !raw && let Some((uid, f)) = self.fold_at(line) {
+            // 긴 코드 블록 접기 (MD-14): 블록 대체처럼 줄을 숨기고 접는다. 코드 블록 배경은 이어지게 두고(막대가 그 위에
+            // 그려짐), 받침 줄(접는 첫 줄)에 막대를 그린다. 문법 강조 토큰은 GTK 계층이 접은 줄에는 붙이지 않는다.
+            if line > f.lines.start && line + 1 < f.lines.end {
+                // 가운데 줄은 높이 0 (`invisible`이면 GTK가 배치하지 않으니 다른 태그는 필요 없다).
+                span(&mut out, 0, all, Style::Invisible);
+            } else {
+                span(&mut out, 0, all, Style::Hidden);
+                span(&mut out, 0, all, Style::Collapse);
+            }
+            out.decos.push(Deco::CodeBg);
+            if f.lines.start == line {
+                out.decos.push(Deco::Block {
+                    unit: uid,
+                    key: f.key,
+                });
+            }
+            return out;
         }
         match info.block {
             Some(LineBlock::Heading(h)) => span(&mut out, 0, all, Style::Heading(h)),
@@ -2046,6 +2182,7 @@ mod tests {
         const EOL: &[&str] = &["\n", "\n", "\n", "\r\n", "\r"];
         let mut r = Rng(0x5151_aaaa_1234_9876);
         let mut code_lines = [0usize; 2];
+        let mut folds = 0usize;
         for it in 0..20_000 {
             let mut d = String::new();
             for _ in 0..1 + r.n(14) {
@@ -2068,7 +2205,20 @@ mod tests {
                 .enumerate()
             {
                 let ctx = format!("문서 {it} {mode:?} {d:?}");
-                let a = analyze(&d, mode);
+                let mut a = analyze(&d, mode);
+                // 긴 코드 블록 접기 (MD-14): 짧은 문서라 기준을 가장 낮게 (내용 5줄 넘음).
+                a.fold_code(&d, 5);
+                for u in &a.units {
+                    if let Some(f) = a.fold(u) {
+                        folds += 1;
+                        assert!(f.hidden >= 1 && !f.lines.is_empty(), "{ctx}");
+                        assert!(
+                            u.lines.start < f.lines.start && f.lines.end == u.lines.end,
+                            "{ctx}"
+                        );
+                        assert!(f.hidden <= f.lines.len(), "{ctx}");
+                    }
+                }
                 let mut per = std::collections::HashMap::new();
                 for cb in &a.code {
                     let v: Vec<&str> = a.code_texts(cb, &d).collect();
@@ -2106,6 +2256,7 @@ mod tests {
             code_lines.iter().all(|&c| c > 5000),
             "코드 줄 {code_lines:?}"
         );
+        assert!(folds > 100, "접은 블록 {folds}");
     }
 
     #[test]
@@ -2150,6 +2301,196 @@ mod tests {
             a.units.iter().filter(|u| u.kind == UnitKind::Table).count(),
             50
         );
+    }
+
+    /// 코드 블록 문서: 여는 펜스 + 내용 `n`줄 + (닫는 펜스) + 끝 줄.
+    fn code_doc(fence: &str, n: usize, closed: bool) -> String {
+        let mut s = format!("앞\n{fence}rust\n");
+        for i in 0..n {
+            s.push_str(&format!("let v{i} = {i}; // 줄 {i}\n"));
+        }
+        if closed {
+            s.push_str(fence);
+            s.push_str("\n끝");
+        }
+        s
+    }
+
+    fn folded(t: &str, min: usize) -> Analysis {
+        let mut a = analyze(t, FileMode::Markdown);
+        a.fold_code(t, min);
+        a
+    }
+
+    #[test]
+    fn code_fold_range() {
+        // MD-14: 내용 31줄 > 30 → 여는 펜스(줄 1)와 내용 앞 5줄(2~6)은 그대로, 줄 7부터 닫는 펜스(줄 33)까지 접는다.
+        let t = code_doc("```", 31, true);
+        let a = folded(&t, 30);
+        let u = a.unit_of(1).unwrap().clone();
+        assert_eq!(u.lines, 1..34);
+        let f = a.fold(&u).unwrap();
+        assert_eq!((f.lines.clone(), f.hidden), (7..34, 26));
+        assert_eq!(a.block_lines(&u), 7..34);
+        assert_eq!(fold_label(f.hidden), "⋯ 26줄 더 보기");
+        for l in 0..a.line_count() {
+            let want = (7..34).contains(&l);
+            assert_eq!(a.block_unit_of(l).is_some(), want, "줄 {l}");
+        }
+        // 30줄 이하는 접지 않는다. 0은 끔.
+        assert!(
+            folded(&code_doc("```", 30, true), 30).units[0]
+                .block
+                .is_none()
+        );
+        assert!(folded(&t, 0).units[0].block.is_none());
+        // 기준을 바꾸면 그대로 따른다.
+        assert!(
+            folded(&code_doc("```", 11, true), 10).units[0]
+                .block
+                .is_some()
+        );
+        // `~~~` 펜스도.
+        let f = folded(&code_doc("~~~", 40, true), 30);
+        assert_eq!(f.fold(&f.units[0]).map(|f| f.hidden), Some(35));
+    }
+
+    #[test]
+    fn code_fold_unclosed_and_indented() {
+        // 닫는 펜스가 없는 블록(문서 끝까지)도 같다. 숨은 줄은 내용 줄만 센다.
+        let t = code_doc("```", 40, false);
+        let a = folded(&t, 30);
+        let f = a.fold(&a.units[0]).unwrap();
+        assert_eq!((f.lines.clone(), f.hidden), (7..42, 35));
+        assert_eq!(a.line_count(), 43); // 마지막 빈 줄은 블록 밖
+        // 들여쓴 코드 블록은 접지 않는다.
+        let mut t = String::from("앞\n\n");
+        for i in 0..40 {
+            t.push_str(&format!("    code {i}\n"));
+        }
+        t.push_str("\n끝");
+        let a = folded(&t, 30);
+        assert_eq!(a.units[0].kind, UnitKind::CodeBlock);
+        assert!(a.units[0].block.is_none());
+        // 인용 안 블록도 접는다 (내용 줄만 센다).
+        let mut t = String::from("> ```\n");
+        for i in 0..40 {
+            t.push_str(&format!("> x{i}\n"));
+        }
+        t.push_str("> ```\n\n끝");
+        let a = folded(&t, 30);
+        assert_eq!(a.fold(&a.units[0]).map(|f| f.hidden), Some(35));
+    }
+
+    #[test]
+    fn code_fold_resolve() {
+        let t = code_doc("```", 40, true);
+        let a = folded(&t, 30);
+        // 커서 밖: 보이는 줄은 지금처럼, 접는 줄은 숨김 + 접기 + 배경, 받침 줄(7)에만 막대.
+        for l in 1..7 {
+            let r = a.resolve(l, false);
+            assert!(r.spans.iter().all(|s| s.style != Style::Hidden), "줄 {l}");
+            assert!(r.decos.contains(&Deco::CodeBg));
+        }
+        let key = a.fold(&a.units[0]).unwrap().key;
+        for l in 7..43 {
+            let r = a.resolve(l, false);
+            let all = (a.lines[l].next - a.lines[l].start) as u32;
+            // 받침 줄(7)과 마지막 줄(닫는 펜스 42)만 숨긴 글자로 높이가 남고, 가운데 줄은 `invisible`(높이 0).
+            let edge = l == 7 || l == 42;
+            let want = if edge {
+                vec![Style::Hidden, Style::Collapse]
+            } else {
+                vec![Style::Invisible]
+            };
+            let got: Vec<Style> = r.spans.iter().map(|s| s.style).collect();
+            assert_eq!(got, want, "줄 {l}");
+            assert!(r.spans.iter().all(|s| (s.start, s.end) == (0, all)));
+            assert_eq!(r.decos[0], Deco::CodeBg);
+            let block = r
+                .decos
+                .iter()
+                .any(|d| matches!(d, Deco::Block { key: k, .. } if *k == key));
+            assert_eq!(block, l == 7, "줄 {l}");
+            assert_eq!(a.fold_middle(l), (!edge).then_some(8..42), "줄 {l}");
+        }
+        assert_eq!(a.fold_middle(3), None);
+        // 커서·선택이 블록 어느 줄에 있든 블록 전체가 원문(펼침): 표와 같은 규칙 (MD-R2).
+        for l in [1, 3, 7, 30, 42] {
+            assert_eq!(a.raw_lines(l, l), 1..43, "줄 {l}");
+            let r = a.resolve(l, true);
+            assert!(
+                r.spans.iter().all(|s| !matches!(
+                    s.style,
+                    Style::Hidden | Style::Collapse | Style::Invisible
+                ))
+            );
+            assert!(r.decos.iter().all(|d| !matches!(d, Deco::Block { .. })));
+        }
+        assert_eq!(a.raw_lines(0, 0), 0..1);
+        assert_eq!(a.raw_lines(43, 43), 43..44);
+    }
+
+    #[test]
+    fn code_fold_key() {
+        // 열쇠는 접는 줄 글자로 정한다: 앞쪽(보이는 줄·블록 위)을 고쳐도 같고, 숨은 줄을 고치면 바뀐다.
+        let k = |t: &str| {
+            let a = folded(t, 30);
+            a.fold(&a.units[0]).unwrap().key
+        };
+        let t = code_doc("```", 40, true);
+        let k0 = k(&t);
+        assert_eq!(k(&format!("위\n\n{t}")), k0);
+        assert_eq!(k(&t.replacen("let v1 ", "let w1 ", 1)), k0);
+        assert_ne!(k(&t.replacen("let v20 ", "let w20 ", 1)), k0);
+        assert_ne!(k(&code_doc("```", 41, true)), k0);
+    }
+
+    #[test]
+    fn code_fold_keeps_syntax_cache() {
+        // 접기는 문법 강조 블록(열쇠·내용 줄·줄 안 내용 시작)을 바꾸지 않는다: 펼칠 때 토큰 캐시를 그대로 쓴다 (SYN-4).
+        let t = code_doc("```", 40, true);
+        let a = analyze(&t, FileMode::Markdown);
+        let b = folded(&t, 30);
+        assert_eq!(a.code, b.code);
+        for l in 0..a.line_count() {
+            assert_eq!(
+                a.code_line(l).map(|(c, i, s)| (c.key, i, s)),
+                b.code_line(l).map(|(c, i, s)| (c.key, i, s))
+            );
+        }
+        let texts: Vec<&str> = b.code_texts(&b.code[0], &t).collect();
+        assert_eq!(texts.len(), 40);
+        let toks = crate::syntax::highlight_lines(b.code[0].lang, texts.iter().copied());
+        assert_eq!(toks.len(), 40);
+        // 원문 줄 결과는 접지 않은 분석과 같다.
+        for l in 0..a.line_count() {
+            assert_eq!(a.resolve(l, true), b.resolve(l, true), "줄 {l}");
+        }
+    }
+
+    #[test]
+    fn code_fold_two_blocks_and_table() {
+        // 블록마다 따로 접고, 표·이미지 대체 단위는 그대로다.
+        let mut t = code_doc("```", 35, true);
+        t.push_str("\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n");
+        t.push_str(&code_doc("~~~", 8, true));
+        t.push_str("\n\n");
+        t.push_str(&code_doc("```", 50, false));
+        let a = folded(&t, 30);
+        let codes: Vec<_> = a
+            .units
+            .iter()
+            .filter(|u| u.kind == UnitKind::CodeBlock)
+            .collect();
+        assert_eq!(codes.len(), 3);
+        assert_eq!(a.fold(codes[0]).map(|f| f.hidden), Some(30));
+        assert!(a.fold(codes[1]).is_none());
+        assert_eq!(a.fold(codes[2]).map(|f| f.hidden), Some(45));
+        let tb = a.units.iter().find(|u| u.kind == UnitKind::Table).unwrap();
+        assert!(a.table(tb).is_some());
+        assert_eq!(a.block_lines(tb), tb.lines);
+        assert!(a.fold(tb).is_none());
     }
 
     /// 성능 참고치: `cargo test --release -- --ignored --nocapture preview::tests::bench`

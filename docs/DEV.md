@@ -199,7 +199,7 @@ src/
   ui/history_panel.rs 기록 패널 (HIST-3~6): 검색 창·목록(GtkListView)·읽기 전용 미리 보기·버튼
   ui/find.rs       찾기·바꾸기 상자 (EDIT-9): 칸·버튼·키, 지금 결과 고르기, 바꾸기, 가린 결과 밀기 (18절)
   ui/preview.rs    라이브 프리뷰 GTK 계층: 바뀐 줄만 태그 다시 칠하기, 장식·블록 그리기, 체크박스·블록 클릭, 화면 튐 보정
-  ui/blocks.rs     블록 대체 표시물(BlockView)과 캐시, 표 격자(Pango 측정·그리기·클릭 → 원문 위치)
+  ui/blocks.rs     블록 대체 표시물(BlockView)과 캐시, 표 격자(Pango 측정·그리기·클릭 → 원문 위치), 코드 접기 막대(FoldBar, 20절)
   ui/textview.rs   GtkTextView 하위 클래스 (snapshot_layer로 장식을 그림)
   ui/appearance.rs CSS 적용, 포털 color-scheme 조회·구독
   ui/icons.rs      시안 SVG를 cairo로 옮긴 아이콘
@@ -668,6 +668,8 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
 6. 원문이 바뀔 때마다 분석은 다시 하지만 표시물은 캐시에서 나오므로, 표 밖 편집은 표를 다시 재지 않는다.
 
 **이미지 썸네일(IMG-5)**도 같은 방법이다 (`UnitKind::Image`, `ui/image_thumbs.rs`의 `ImageBlock`). 15절.
+**긴 코드 블록 접기(MD-14)**도 같은 방법이다 (`UnitKind::CodeBlock`, `Analysis::fold_code`, `ui/blocks.rs`의 `FoldBar`). 단위 전체가 아니라
+뒷부분(`Analysis::block_lines`)만 접는다. 20절.
 
 장단점: 버퍼·저장·실행 취소·검색을 전혀 건드리지 않고 위젯 수명·위치 동기화가 없다. 대신 격자 안 글자는 선택·스크린 리더에 드러나지 않는다
 (복사는 원문으로 됨).
@@ -873,6 +875,7 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   mono_font = ""            # 고정폭. 비우면 theme::MONO_FONTS
   font_size = 14            # 10~28. 프리뷰 제목·코드는 비율 태그라 같이 커진다
   syntax_highlight = true   # 코드 블록 문법 강조 (SYN-3, 16절)
+  fold_code_lines = 30      # 긴 코드 블록 접기 기준 내용 줄 수. 0 끔, 10~1000 (MD-14, 20절)
   [window]
   width = 600               # 360~7680
   height = 320              # 200~4320
@@ -1624,6 +1627,52 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
 - 정규식·낱말 단위 찾기·선택 안에서만 찾기는 없다. 찾는 대상은 원문이라 렌더링된 글(기호를 숨긴 글)과 다르게 맞을 수 있다 (D55).
 - 상자는 지금 결과만 비켜 간다. 다른 결과나 보통 글은 상자 밑에 가릴 수 있다 (VS Code와 같음).
 - ibus-hangul 조합 중 Enter·단축키는 실기기에서 볼 것 (CHECKLIST).
+
+### 20. 긴 코드 블록 접기 (MD-14, D58)
+
+커서 밖에서 긴 펜스 코드 블록의 뒷부분을 접고 "⋯ N줄 더 보기" 막대 한 줄을 보인다. 9절 "블록 대체"를 그대로 쓴다 (버퍼는 원문 그대로).
+
+- **분석** (`preview.rs`, 순수): `analyze` 뒤 `Analysis::fold_code(원문, 기준)`. 내용 줄(펜스 줄 빼고)이 `기준`과 `FOLD_KEEP`(5)보다 많은
+  펜스 블록(` ``` `·`~~~`, 닫는 펜스 없는 것, 인용 안의 블록 포함)마다 `CodeFold { lines, hidden, key }`를 만들고 `Unit::block`에 번호를 둔다.
+  `lines` = 여섯째 내용 줄부터 단위 끝(닫는 펜스 포함), `hidden` = 숨은 내용 줄 수(닫는 펜스 빼고, 막대의 N), `key` = 접는 줄 원문 해시.
+  들여쓴 코드 블록은 접지 않는다. 기준 0이면 아무것도 하지 않는다.
+- **줄 모양** (`resolve`, 커서 밖): 받침 줄(`lines`의 첫 줄)과 마지막 줄은 `Hidden` + `Collapse`, 그 사이 줄은 `Style::Invisible`
+  (GTK `invisible`, 높이 0) 하나. `Hidden`만으로는 줄마다 약 2px이 남아 막대 아래가 길어졌다. 받침 줄·마지막 줄을 남기는 것은
+  ↑/↓로 블록에 들어올 수 있게 (GTK는 높이 0인 줄을 건너뜀). 모든 줄에 `Deco::CodeBg`, 받침 줄에 `Deco::Block`.
+  원문 규칙은 표와 같다: `raw_lines`가 블록 어느 줄에서든 단위 전체 (MD-R2).
+- **막대** (`ui/blocks.rs` `FoldBar`): 한 줄 높이(본문 글자 크기 × 26/14), 위에 1px 구분선(`border`), 흐린 글자(`muted`).
+  찾기 결과가 숨은 줄에 있으면 오른쪽에 찾기 색 알약 "찾은 결과 K개". `line_y(0)` = 0, 그 뒤 줄은 막대 아래 끝이라 화면 튐 보정(MD-R3)은
+  받침 줄을 막대 위에, 닫는 펜스를 막대 아래에 맞춘다. 자리는 받침 줄과 마지막 줄만 재고(`folded_heights`) 가운데 줄은 0.
+- **칠하기** (`ui/preview.rs`): 가운데 줄은 문법 강조를 붙이지 않고 `paint_hidden`이 덩어리째 한 번에 칠한다 (태그 범위째 떼기, 바탕 태그
+  하나, `invisible` 하나). 그래서 4,000줄 파일을 넣어도 지금 칠하는 줄 수 상한(D43 ②)을 지킨다. 덩어리 안 줄은 바탕 태그가 같아 줄
+  경계가 없으므로, 하나씩 다시 칠할 때는 `boundary_after`가 거짓이 되어 태그마다 찾아 뗀다 (`remove_all_tags`가 덩어리 끝까지 훑어
+  2,000줄 블록을 펼치는 데 160ms 걸렸다). 펼칠 때는 보이는 근처·커서 근처 밖 줄의 문법 강조(색만)를 유휴 시간에 미루고
+  (`syntax_only`), 그 줄들은 `paint_code_runs`가 `CodeBlock` 태그 덩어리로 칠한다. 이미 강조가 붙은 줄은 미루지 않는다.
+- **화면 튐**: 펼친 가운데 줄은 GTK가 아직 재지 않아 높이 0으로 남는다. `restore_line`은 접은 코드 블록이면 받침 줄이 화면 안이어도
+  `walk`로 재고, `walk`는 끝을 고정할 줄의 y가 아니라 화면 마지막 픽셀의 줄로 보며, 스크롤 범위(upper)가 묵은 높이로 짧으면 넓혀서 스크롤한다.
+- **클릭** (MD-R6): 막대의 `hit`은 (0, 0) = 첫 숨은 줄 맨 앞. 로그 "코드 접기 막대 클릭 → 줄:바이트".
+- **찾기** (EDIT-9): 개수·다음·이전은 원문 기준 그대로. 숨은 줄의 결과는 막대의 개수로만 보이고, 그 결과로 가면 선택이 블록에 들어가 펼쳐진다.
+  `find_lines`는 숨은 줄을 칠하지 않는다.
+- **로그**: "코드 접기: 줄 N 숨김 M줄 (접은 줄 a..b)"(받침 줄을 접힌 모양으로 칠함, N은 여는 펜스 줄), "코드 접기 막대: 줄 a 숨김 M줄 높이 h".
+- **설정**: `[appearance] fold_code_lines`(기본 `FOLD_CODE_DEFAULT` 30, 0 끔, 10~1000). 설정 창 일반 › 모양의 − / +는 10줄씩
+  (`config::fold_code_step`, 10에서 −면 끔). 기록 패널 미리 보기는 접지 않는다 (`fold_code: 0`).
+
+#### 테스트
+
+- 단위 (`preview::tests`): `code_fold_range`, `code_fold_unclosed_and_indented`, `code_fold_resolve`(줄마다 태그, `fold_middle`, 원문 범위),
+  `code_fold_key`, `code_fold_keeps_syntax_cache`, `code_fold_two_blocks_and_table`, `random_docs_both_modes`(접기 불변식). `config::tests::fold_code_lines_values`.
+- 통합 (`tests/integration.sh`): `code_fold_basic`(막대·클릭으로 펼침·나가면 접힘, 바이트 그대로), `code_fold_up_down`(↑로 닫는 펜스에 들어와도
+  커서 줄이 그 자리, ↓로 나가도 그 자리), `code_fold_limits`(30줄은 안 접히고 31줄은 접힘, 닫는 펜스 없는 블록, 설정 0), `code_fold_big_insert`(4,000줄 파일 넣기:
+  지금 칠한 줄 400 이하, 가운데 줄 한 덩어리), `code_fold_find`(숨은 줄 결과로 가면 펼침, 개수 그대로). 태그 기록은 바뀌는 곳만 남으므로
+  덩어리 안 줄은 `tags_over`로 본다. `syntax_long_block`·`syntax_big_insert`는 블록 끝 줄 강조를 보므로 접기를 끄고 돈다.
+  `settings_window`에 + 한 번 → `fold_code_lines = 40`.
+- 성능 (`PERF_CODE=1 tests/perf.sh`, 2,000줄 블록, Xvfb): 접힌 블록 밖 입력의 프리뷰 중앙 1.1ms(접기 전 빌드 5.7ms), 블록 드나들기 키→프레임 최대 약 44ms(접기 전 19ms), 블록 안 Page↓ 최대 34ms(접기 전 17ms). 뒤의 둘은 펼친 줄을 GTK가 재는 시간이 대부분.
+
+#### 알려진 한계
+
+- 2,000줄쯤 되는 블록에 처음 들어가면 GTK가 펼친 줄을 재는 동안 한두 프레임 커서 줄이 수십 px 어긋났다가 제자리로 온다 (`walk`가 프레임 예산을 넘겨 다음 프레임에 이어 감).
+- 숨은 줄의 찾기 결과 위치는 막대의 개수로만 알 수 있다.
+- 접은 상태를 블록마다 기억하거나 손으로 접고 펴는 기능은 없다 (D58).
 
 ## 설치·배포 (5단계: INS-1~6, D27)
 

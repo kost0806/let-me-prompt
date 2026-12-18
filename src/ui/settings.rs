@@ -616,9 +616,43 @@ impl SettingsWindow {
             &syntax,
         );
 
+        // 긴 코드 블록 접기 (MD-14)
+        let fold_text = |v: u32| {
+            if v == 0 {
+                "끔".to_string()
+            } else {
+                format!("{v}줄")
+            }
+        };
+        let (fst, fdec, fval, finc) = stepper(
+            &fold_text(cfg.fold_code_lines),
+            "접는 기준 줄이기",
+            "접는 기준 늘리기",
+        );
+        for (b, up) in [(&fdec, false), (&finc, true)] {
+            let w = Rc::downgrade(self);
+            let val = fval.clone();
+            b.connect_clicked(move |_| {
+                let Some(s) = w.upgrade() else { return };
+                let cur = s.cfg.borrow().fold_code_lines;
+                let n = config::fold_code_step(cur, up);
+                if n != cur {
+                    val.set_text(&fold_text(n));
+                    s.update(Field::FoldCodeLines, |c| c.fold_code_lines = n);
+                }
+            });
+        }
+        let fold_row = row(
+            "긴 코드 블록 접기",
+            Some(&sub("이보다 긴 블록은 커서 밖에서 앞 5줄만 보입니다")),
+            &fst,
+        );
+
         page.append(&section(
             "모양",
-            &[theme_row, body_row, mono_row, size_row, syntax_row],
+            &[
+                theme_row, body_row, mono_row, size_row, syntax_row, fold_row,
+            ],
         ));
 
         // 창 크기

@@ -14,6 +14,7 @@
 //! mono_font = ""          # 고정폭 글꼴 (비우면 monospace)
 //! font_size = 14          # 본문 px (제목·코드는 비율대로)
 //! syntax_highlight = true # 코드 블록 문법 강조 (SYN-3)
+//! fold_code_lines = 30    # 내용이 이보다 긴 코드 블록은 커서 밖에서 접음 (MD-14, 0이면 끔)
 //!
 //! [window]
 //! width = 600
@@ -66,6 +67,26 @@ pub const HISTORY_LIMIT_MIN: usize = 10;
 pub const HISTORY_LIMIT_MAX: usize = 10_000;
 pub const KEEP_DAYS_MIN: u32 = 1;
 pub const KEEP_DAYS_MAX: u32 = 365;
+/// 코드 블록 접기 기준 줄 수 (MD-14). 0은 끔, 그 밖에는 이 범위.
+pub const FOLD_CODE_MIN: u32 = 10;
+pub const FOLD_CODE_MAX: u32 = 1000;
+/// 설정 창 − / + 한 번에 바뀌는 줄 수.
+pub const FOLD_CODE_STEP: u32 = 10;
+
+/// 설정 창의 코드 블록 접기 − / +: 10줄씩, 10 아래는 0(끔), 0에서 +는 10 (MD-14).
+pub fn fold_code_step(v: u32, up: bool) -> u32 {
+    if up {
+        if v == 0 {
+            FOLD_CODE_MIN
+        } else {
+            (v / FOLD_CODE_STEP * FOLD_CODE_STEP + FOLD_CODE_STEP).min(FOLD_CODE_MAX)
+        }
+    } else if v <= FOLD_CODE_MIN {
+        0
+    } else {
+        (v.div_ceil(FOLD_CODE_STEP) * FOLD_CODE_STEP - FOLD_CODE_STEP).max(FOLD_CODE_MIN)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Indent {
@@ -125,6 +146,8 @@ pub struct Config {
     pub font_size: u32,
     /// 코드 블록 문법 강조 (SYN-3, `[appearance] syntax_highlight`).
     pub syntax_highlight: bool,
+    /// 내용 줄이 이보다 많은 코드 블록을 커서 밖에서 접는다 (MD-14, `[appearance] fold_code_lines`). 0 = 끔.
+    pub fold_code_lines: u32,
     pub width: i32,
     pub height: i32,
     pub remember_size: bool,
@@ -152,6 +175,7 @@ impl Default for Config {
             mono_font: None,
             font_size: 14,
             syntax_highlight: true,
+            fold_code_lines: crate::preview::FOLD_CODE_DEFAULT as u32,
             width: 600,
             height: 320,
             remember_size: true,
@@ -177,6 +201,7 @@ pub enum Field {
     MonoFont,
     FontSize,
     SyntaxHighlight,
+    FoldCodeLines,
     Width,
     Height,
     RememberSize,
@@ -200,6 +225,7 @@ impl Field {
             Field::MonoFont => ("appearance", "mono_font"),
             Field::FontSize => ("appearance", "font_size"),
             Field::SyntaxHighlight => ("appearance", "syntax_highlight"),
+            Field::FoldCodeLines => ("appearance", "fold_code_lines"),
             Field::Width => ("window", "width"),
             Field::Height => ("window", "height"),
             Field::RememberSize => ("window", "remember_size"),
@@ -324,6 +350,15 @@ pub fn parse(src: &str) -> Loaded {
             d.syntax_highlight,
             "true 또는 false",
             |v| v.as_bool(),
+        ),
+        fold_code_lines: r.get(
+            Field::FoldCodeLines,
+            d.fold_code_lines,
+            &format!("0(끔) 또는 {FOLD_CODE_MIN}~{FOLD_CODE_MAX} 사이 정수"),
+            |v| match v.as_integer() {
+                Some(0) => Some(0),
+                _ => int_in(v, FOLD_CODE_MIN as i64, FOLD_CODE_MAX as i64).map(|i| i as u32),
+            },
         ),
         width: r.get(
             Field::Width,
@@ -520,6 +555,7 @@ impl Config {
             Field::MonoFont => Value::from(self.mono_font.clone().unwrap_or_default()),
             Field::FontSize => Value::from(self.font_size as i64),
             Field::SyntaxHighlight => Value::from(self.syntax_highlight),
+            Field::FoldCodeLines => Value::from(self.fold_code_lines as i64),
             Field::Width => Value::from(self.width as i64),
             Field::Height => Value::from(self.height as i64),
             Field::RememberSize => Value::from(self.remember_size),
@@ -671,6 +707,7 @@ font = "NanumGothic"
 mono_font = " JetBrains Mono "
 font_size = 16
 syntax_highlight = false
+fold_code_lines = 0
 [window]
 width = 800
 height = 400
@@ -703,6 +740,7 @@ check = false
         assert_eq!((c.font_size, c.width, c.height), (16, 800, 400));
         assert!(!c.remember_size && !c.list_continuation && !c.history_enabled);
         assert!(!c.syntax_highlight);
+        assert_eq!(c.fold_code_lines, 0);
         assert_eq!(c.indent, Indent::Tab);
         assert_eq!(c.shortcuts.save_close.to_string(), "Ctrl+S");
         assert_eq!(c.shortcuts.discard_close.to_string(), "Ctrl+Shift+Q");
@@ -711,6 +749,36 @@ check = false
         assert_eq!(c.file_insert, InsertMode::Path);
         assert_eq!((c.file_max_bytes, c.file_max_lines), (4096, 100));
         assert!(!c.update_check);
+    }
+
+    #[test]
+    fn fold_code_lines_values() {
+        // MD-14: 기본 30, 0은 끔, 범위 밖·문자열은 기본값 + 경고.
+        assert_eq!(Config::default().fold_code_lines, 30);
+        for (src, want, warn) in [
+            ("0", 0, false),
+            ("10", 10, false),
+            ("1000", 1000, false),
+            ("9", 30, true),
+            ("1001", 30, true),
+            ("-1", 30, true),
+            ("\"30\"", 30, true),
+        ] {
+            let l = parse(&format!("[appearance]\nfold_code_lines = {src}\n"));
+            assert_eq!(l.config.fold_code_lines, want, "{src}");
+            assert_eq!(l.warnings.is_empty(), !warn, "{src}");
+        }
+        // 설정 창 − / +
+        assert_eq!(fold_code_step(30, true), 40);
+        assert_eq!(fold_code_step(30, false), 20);
+        assert_eq!(fold_code_step(20, false), 10);
+        assert_eq!(fold_code_step(10, false), 0);
+        assert_eq!(fold_code_step(0, false), 0);
+        assert_eq!(fold_code_step(0, true), 10);
+        assert_eq!(fold_code_step(35, true), 40);
+        assert_eq!(fold_code_step(35, false), 30);
+        assert_eq!(fold_code_step(1000, true), 1000);
+        assert_eq!(fold_code_step(15, false), 10);
     }
 
     #[test]
@@ -743,6 +811,7 @@ check = false
 theme = "purple"
 font_size = 300
 syntax_highlight = "yes"
+fold_code_lines = 5
 [window]
 width = "wide"
 [editing]
@@ -765,6 +834,7 @@ open_history = "Ctrl+Banana"
                 "appearance.theme",
                 "appearance.font_size",
                 "appearance.syntax_highlight",
+                "appearance.fold_code_lines",
                 "window.width",
                 "editing.indent",
                 "shortcuts.save_and_close",
@@ -772,9 +842,15 @@ open_history = "Ctrl+Banana"
             ]
         );
         assert!(l.config.syntax_highlight);
-        assert!(l.warnings[5].reason.contains("입력기"));
+        assert_eq!(l.config.fold_code_lines, d.fold_code_lines);
+        assert!(
+            l.warnings[3].reason.contains("0(끔)"),
+            "{:?}",
+            l.warnings[3]
+        );
+        assert!(l.warnings[6].reason.contains("입력기"));
         let n = l.notice().unwrap();
-        assert!(n.contains("7개"), "{n}");
+        assert!(n.contains("8개"), "{n}");
     }
 
     #[test]
@@ -865,6 +941,7 @@ open_history = "Ctrl+Banana"
             indent: Indent::Spaces4,
             history_limit: 300,
             syntax_highlight: false,
+            fold_code_lines: 120,
             file_insert: InsertMode::Path,
             file_max_bytes: 65536,
             file_max_lines: 1000,
@@ -879,6 +956,7 @@ open_history = "Ctrl+Banana"
             Field::MonoFont,
             Field::FontSize,
             Field::SyntaxHighlight,
+            Field::FoldCodeLines,
             Field::Width,
             Field::Height,
             Field::RememberSize,
