@@ -208,6 +208,9 @@ lmp update --skip-attestation  # 빌드 출처 증명이 실패해도 바꾼다 
   실행합니다. `<폴더>`는 lmp를 설치해 둔 cargo 폴더(`.crates.toml`로 찾음)이고, 못 찾으면 `$CARGO_INSTALL_ROOT`·`$CARGO_HOME`·`~/.cargo` 순서입니다.
   `lmp --install`이 `~/.local/share/lmp/install.toml`에 설치 방식을 남겨 둡니다 (없으면 실행 파일 위치로 짐작하고 근거를 알려 줌).
 - `curl`(없으면 `wget`)이 필요합니다. 받는 곳은 `api.github.com`·`github.com`·GitHub 파일 서버뿐이고 HTTPS만 씁니다.
+  GitHub API는 인증 없는 요청을 IP마다 시간당 60번까지 받아서, 프록시·회사망처럼 여럿이 한 IP를 쓰면 403으로 거절할 수 있습니다.
+  그러면 API 대신 `https://github.com/kost0806/let-me-prompt/releases/latest`가 넘겨 주는 태그로 최신 버전을 확인하고 그렇게 알려 줍니다
+  (토큰은 필요 없고 보내지도 않습니다).
   실행 파일 주소는 `https://github.com/kost0806/let-me-prompt/releases/download/<태그>/…`여야 하고, 릴리스가 알린 크기보다
   많이 오면 받는 도중에 끊습니다.
 - 받은 파일은 같은 릴리스의 sha256(전송 중 손상 확인)과 맞춰 보고, `--version`으로 한 번 실행해 본 뒤에만 바꿉니다.

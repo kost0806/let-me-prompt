@@ -1889,7 +1889,7 @@ PR을 합치면 릴리스한다 (D51). PR마다 릴리스 종류 라벨 `release
   configure-pages v6.0.0, upload-pages-artifact v5.0.1, deploy-pages v5.0.1 (세 Pages 액션은 가벼운 태그라 태그가 곧 커밋).
 - 받는 사람 확인: `gh attestation verify lmp-x86_64-linux --repo <owner>/<repo>`. sha256 파일은 같은 곳에서 받으므로 전송 중 손상 확인용이다 (README).
 
-## 업데이트 (M4-C: UPD-1~6, D37·D38, 리뷰 보강 D42·D44)
+## 업데이트 (M4-C: UPD-1~6, D37·D38, 리뷰 보강 D42·D44, 요청 한도 D56)
 
 사용자용 설명은 README "업데이트". 여기는 구현과 검증 방법.
 
@@ -1898,11 +1898,13 @@ PR을 합치면 릴리스한다 (D51). PR마다 릴리스 종류 라벨 `release
 ```
 src/update.rs      공통: semver(Version), releases/latest 응답(parse_release), .sha256 읽기, 받는 곳 검사(check_url),
                    설치 기록 install.toml(InstallRecord), 자동 확인 상태 update-check.toml(CheckState, check_due·should_notify),
-                   HTTP(Client: 시스템 curl/wget 실행, 리다이렉트를 한 단계씩 검사), 편집 창 확인(background_check)
+                   HTTP(Client: 시스템 curl/wget 실행, 리다이렉트를 한 단계씩 검사), 편집 창 확인(background_check),
+                   API 요청 한도 때 github.com 주소로 다시 확인(fetch_latest_web, D56)
 src/update_cli.rs  lmp update / --check / --rollback 흐름 (방식 고르기, 받기·확인·교체, cargo 경로, 되돌리기)
 src/sha256.rs      SHA-256 (의존성 없이, FIPS 시험 벡터로 단위 테스트)
 tests/fake_releases.py  가짜 GitHub Releases 서버 (127.0.0.1, routes.json, 요청 기록, 지연 응답)
-tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립트 lmp)를 만드는 도우미 (install.sh·integration.sh가 source)
+tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립트 lmp)를 만드는 도우미 (install.sh·integration.sh가 source).
+                        github.com 주소(FR_WEB)의 302와 API 요청 한도 응답(fr_rate_limit)도
 ```
 
 ### 명령 (UPD-1, D37)
@@ -1967,6 +1969,21 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
   (릴리스 노트에 알림). 이름을 또 바꾸면 같은 일이 생기므로 `REPO`를 고친 릴리스와 안내를 함께 낸다.
 - `GET https://api.github.com/repos/kost0806/let-me-prompt/releases/latest`, `Accept: application/vnd.github+json`,
   `User-Agent: lmp/<버전>`. 그 밖의 정보(토큰·사용자 정보)는 보내지 않는다. 404 = 공개 릴리스 없음. 응답에 `draft`·`prerelease`가 참이면 거절.
+- **API 요청 한도 (D56)**: 인증 없는 API 요청은 IP마다 시간당 60번이라 프록시·회사망에서는 금방 넘고, GitHub은 403(`x-ratelimit-remaining: 0`)
+  또는 429로 답한다. `update::fetch_latest`는 API가 오류 상태 코드(2xx·3xx·404가 아닌 것, `GetError::Status`)로 답하면
+  `update::fetch_latest_web`으로 다시 확인한다: `GET https://github.com/kost0806/let-me-prompt/releases/latest`(`Accept: text/html`, API가 아니라
+  요청 한도를 받지 않음)를 리다이렉트를 따라가지 않고 한 번 받아(`Client::redirect_location`, 본문 64KiB 한도) `Location`만 읽는다.
+  GitHub은 최신 공개 릴리스(초안·사전 릴리스 제외, API의 `releases/latest`와 같은 것)의 `…/releases/tag/<태그>`로, 공개 릴리스가 없으면 `…/releases`로
+  넘겨 준다 (2026-12에 확인: `302 …/releases/tag/v0.2.0`). `update::tag_from_location`이 정확히 `<origin>/kost0806/let-me-prompt/releases/tag/<태그>`인지와
+  태그 모양(`check_tag`: `parse_release`와 같음)을 보고, 아니면 거절한다 (다른 저장소·호스트·대소문자, 뒤에 붙은 경로·`?`·`#`·`%`).
+  자산 주소는 `expected_asset_url`로 만들고 크기는 모른다(아래 "크기 한도"). 둘을 합친 시간 한도는 그대로 (`lmp update` 20초, 편집 창 3초).
+  다시 확인하지 않는 것: 주소 검사·연결·시간 초과·크기 한도·잘린 응답(서버가 답한 상태가 아님. 시험 주소가 진짜 github.com으로 새지 않게),
+  404(공개 릴리스 없음), 2xx 응답 내용의 오류. 둘 다 실패하면 API 오류(403·429면 요청 한도 안내)와 github.com 오류를 함께 알린다.
+  `lmp update`는 다시 확인했으면 "GitHub API로 확인하지 못했습니다: 서버 응답 403 (…)", 403·429면 `update::RATE_LIMIT_HINT`,
+  "API 대신 github.com의 최신 릴리스 주소로 확인했습니다."를 출력하고, 편집 창 확인은 같은 내용(`update::fallback_note`)을 로그에만 남긴다.
+  시험 모드(`LMP_UPDATE_URL`이 loopback)에서는 앞부분이 그 시험 주소의 `http://127.0.0.1:<포트>`다 (`download_origin`).
+  참고한 것: Codex CLI의 설치 스크립트(`scripts/install/install.sh`)는 요청 한도가 없는 자체 정적 출처(`releases.openai.com/codex/channels/latest`)를
+  먼저 읽고 실패하면 GitHub API로 넘어간다 ("GitHub API may be unavailable or rate limited"). lmp는 따로 둔 출처가 없어 github.com 주소가 그 역할을 한다.
 - 버전은 semver 2.0 우선순위 (`update::Version`, 사전 릴리스 < 정식, 앞 `v`·뒤 `+빌드` 무시). 지금 버전은 바꿀 파일
   (`~/.local/bin/lmp`)의 것: 이 프로그램이 그 파일이면 내 버전, 아니면 그 파일을 `--version`으로 실행해서.
 - 받는 곳: `https` + `api.github.com`·`github.com`·`objects.githubusercontent.com`·`release-assets.githubusercontent.com`(정확히 이
@@ -1981,6 +1998,7 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
   curl·wget이 같고, 메모리에는 한도 + 읽기 한 번(64KiB)까지만. 한도: 확인 응답 2MiB, `.sha256` 4KiB, 실행 파일은 API가 알린
   `size`(256MiB를 넘으면 받기 전에 거절, `size`가 없으면 256MiB). curl에는 `--max-filesize`도 준다 (Content-Length가 크면 받기 전에
   끝남, 종료 코드 63 → 같은 "응답이 너무 큽니다" 문구). 다 받은 뒤 크기가 알린 것과 다르면(작으면) 거절.
+  github.com 주소로 확인했으면(D56) 알린 크기가 없어 실행 파일 한도는 256MiB이고 크기 비교는 하지 않는다 (sha256은 그대로).
 - 받은 실행 파일: 크기 → `.sha256`(`sha256sum` 형식, 이름이 있으면 `lmp-x86_64-linux`)과 `sha256::hex` 비교 → lmp 표식(D29의
   `StartupWMClass=lmp`) → 빌드 출처 증명 → 교체 절차의 `--version`.
 - **빌드 출처 증명 (D35, D42 ⑤, D44 ①②, 리뷰 L4)**: 임시 폴더(0700)에 쓴 파일로
@@ -2104,7 +2122,10 @@ Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시�
   lmp.prev 그대로·써 둔 임시 이름만 남고 1시간 뒤 다음 실행이 지움, 성공하면 교체 직전에 옮김),
   `update_asset_url`(다른 저장소·태그·이름·호스트의 실행 파일 주소, 다른 sha256 주소: 받지 않음), `update_size`(curl·wget 각각: 끝없는 확인 응답·
   알린 크기보다 큰 실행 파일을 받는 도중에 끊음(서버가 보낸 양 < 32MiB, 끝까지 받으면 200MiB), Content-Length가 한도보다 큼, 알린 크기보다 작음),
-  `update_truncated`(curl·wget 각각: 잘려도 올바른 JSON, 잘린 실행 파일), `update_readonly`(설치 폴더 쓰기 불가, root면 nobody로: 그대로·lmp.prev 없음,
+  `update_truncated`(curl·wget 각각: 잘려도 올바른 JSON, 잘린 실행 파일), `update_rate_limit`(D56, curl·wget 각각: API 403(GitHub 요청 한도 응답 본문) →
+  안내 세 줄과 github.com 주소 확인(`Accept: text/html`, 요청 수)·`--check`는 받지 않음·`--yes`로 교체, 429와 sha256 다름 → 그대로,
+  github.com이 릴리스 목록으로 넘김 → 공개 릴리스 없음, 다른 저장소의 태그로 넘김 → 받지 않음, github.com도 404 → 두 오류,
+  잘린 API 응답·API 404 → github.com으로 가지 않음), `update_readonly`(설치 폴더 쓰기 불가, root면 nobody로: 그대로·lmp.prev 없음,
   cargo 방식은 "바뀌었고 … 그대로" 안내), `update_symlink`(stow 링크: release·되돌리기·cargo 모두 건드리지 않음, 확인·받기·묻기 전에 거절,
   `--check`는 바꿀 수 없다고 알림, cargo 설치를 가리키는 링크는 cargo로 바꾸고 `--rollback`도 대상 자리에서·링크 그대로),
   `update_keep_method`(새 실행 파일이 방식 cargo를 적어도 release 유지, 되돌린 뒤에도), `update_interrupted`(`--version` 단계에서 신호로 끝냄:
@@ -2120,7 +2141,8 @@ Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시�
   배치 로그의 첫 줄에서 구한 버튼 자리(한 줄 배치)와 두 줄 배치의 자리 (553, 281)를 눌러도 버튼이 눌리지 않고 클립보드 그대로.
   cargo 설치를 가리키는 링크와 일반 파일은 예전 문구, 같은 방법으로 구한 자리를 누르면 "lmp update"가 복사됨.
   버튼을 늘 보이게 바꾼 빌드에서는 로그 검사에서, 로그까지 "숨김"으로 속인 빌드에서는 클릭 검사에서 실패하는 것을 확인함).
-- 단위 테스트: semver, 응답 파싱, sha256 파일, 호스트·리다이렉트, 자산 주소, wget 머리글, 설치 기록, 상태·일정, 상태 파일 권한, 옵션, D37 모드,
+- 단위 테스트: semver, 응답 파싱, sha256 파일, 호스트·리다이렉트, 자산 주소, github.com 리다이렉트의 태그(`web_latest_location`)·
+  API 오류 종류와 요청 한도 판정(`get_errors`), wget 머리글, 설치 기록, 상태·일정, 상태 파일 권한, 옵션, D37 모드,
   cargo 폴더·설치 폴더 찾기·외부 링크(`is_foreign_link`, 없는 곳을 가리키는 링크 포함)·cargo 링크의 바꿀 자리, 알림 문구(`update::notice`)와 설치 모양별 판단(`update::notice_for`: 일반 파일, cargo 링크 절대·상대·사슬·`.crates2.json`만,
   외부 링크 절대·상대·사슬·없는 곳·끝이 없는 사슬, 설치 자리 없음, HOME 없음), 남은 임시 파일 정리(이름 모양·종류·나이), `gh --version`·cobra 오류 판별,
   `run_capture`(한도·시간·손자), `PR_SET_PDEATHSIG`, SHA-256 벡터(블록 경계 55·56·63·64·65바이트).
