@@ -4201,7 +4201,7 @@ t_find_preedit_open() {   # EDIT-9: 편집 영역에서 조합 중 Ctrl+F는 조
   expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'ab´'
 }
 
-# --- 긴 코드 블록 접기 (MD-14, D58) ------------------------------------------------
+# --- 긴 코드 블록 접기 (MD-14, D59) ------------------------------------------------
 
 # fold_doc <내용 줄 수>: 첫 줄, ```rust 블록(내용 N줄), 닫는 펜스, 끝 줄 (끝 줄바꿈 없음). 내용 줄마다 고유 낱말 needleK.
 fold_doc() { local i; printf '로그를 보고 고쳐 줘\n```rust\n'; for i in $(seq "$1"); do printf 'let v%d = %d; // needle%d 줄\n' "$i" "$i" "$i"; done; printf '```\n이 부분을 먼저 봐 줘'; }

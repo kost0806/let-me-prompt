@@ -266,7 +266,7 @@ pub struct ImageRef {
     pub key: u64,
 }
 
-/// 긴 코드 블록 접기 (MD-14, D58): 내용 줄이 기준보다 많은 펜스 코드 블록은 커서 밖에서 앞 [`FOLD_KEEP`]줄만 보이고
+/// 긴 코드 블록 접기 (MD-14, D59): 내용 줄이 기준보다 많은 펜스 코드 블록은 커서 밖에서 앞 [`FOLD_KEEP`]줄만 보이고
 /// 나머지 내용 줄과 닫는 펜스 줄을 접어 그 자리에 막대 하나를 그린다. 표시만 바꾼다 (INT-5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeFold {
@@ -965,7 +965,7 @@ impl Analysis {
         self.block_lines(u).contains(&line).then_some(id)
     }
 
-    /// 긴 코드 블록 접기 (MD-14, D58): 내용 줄(펜스 줄 빼고)이 `min`줄보다 많은 펜스 코드 블록(``` ` ``` `` · `~~~`,
+    /// 긴 코드 블록 접기 (MD-14, D59): 내용 줄(펜스 줄 빼고)이 `min`줄보다 많은 펜스 코드 블록(``` ` ``` `` · `~~~`,
     /// 닫는 펜스 없이 문서·바깥 블록 끝까지 가는 것 포함)의 뒷부분을 접을 단위로 정한다. `min`이 0이면 끈다.
     /// 들여쓴 코드 블록은 접지 않는다. `text`는 분석한 원문 (캐시 열쇠). 분석([`analyze`]) 뒤 한 번 부른다.
     pub fn fold_code(&mut self, text: &str, min: usize) {
