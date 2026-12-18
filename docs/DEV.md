@@ -174,6 +174,7 @@ src/
   preview.rs     라이브 프리뷰 분석: 원문 → 줄별 스타일 구간 목록 (MD-*, MD-R2·R4)
   images.rs      이미지 순수 로직: 파일 이름·링크·넣을 글·경로 풀기·저장·정리, 저장 위치 고르기 (IMG-1~7·9, 15절)
   files.rs       파일 넣기 순수 로직: 읽기·제한·UTF-8 판정, 경로 줄·펜스·`@/경로`, 줄 끝, 조각 잇기 (FILE-1~5, 17절)
+  mention.rs     `@` 경로 자동 완성 순수 로직: 질의 뽑기·코드 안 판단, 목록 모으기(git ls-files·직접 훑기), 맞추기·순위, 넣을 글 (EDIT-10, 19절)
   find.rs        찾기 순수 로직: 원문에서 찾기(대소문자 접기), 다음·이전, 개수 문구, 선택으로 검색어, 상자에 가린 만큼 (EDIT-9, 18절)
   lang.rs        코드 블록 언어 표 (확장자·펜스 이름. 지금은 파일 넣기용 최소판, SYN-* 때 바뀜)
   table.rs       표 모델(셀 글자·원문 위치·정렬), 열 너비 맞추기, 격자 기하·클릭 판정, 원문 칸 맞춤 계산 (TBL-1~3)
@@ -198,6 +199,7 @@ src/
   ui/x11.rs        X11 배치 (포인터 모니터 작업 영역 가운데, 최소 Xlib)
   ui/behavior.rs   TextView 보조 동작 (리스트 이어쓰기, Tab), 조합 문자열 추적
   ui/history_panel.rs 기록 패널 (HIST-3~6): 검색 창·목록(GtkListView)·읽기 전용 미리 보기·버튼
+  ui/path_complete.rs `@` 경로 자동 완성 목록 (EDIT-10): 겹친 상자, 키·클릭으로 넣기, 작업 스레드 모으기 (19절)
   ui/find.rs       찾기·바꾸기 상자 (EDIT-9): 칸·버튼·키, 지금 결과 고르기, 바꾸기, 가린 결과 밀기 (18절)
   ui/preview.rs    라이브 프리뷰 GTK 계층: 바뀐 줄만 태그 다시 칠하기, 장식·블록 그리기, 체크박스·블록 클릭, 화면 튐 보정
   ui/blocks.rs     블록 대체 표시물(BlockView)과 캐시, 표 격자(Pango 측정·그리기·클릭 → 원문 위치)
@@ -880,6 +882,7 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   remember_size = true      # WIN-9
   [editing]
   list_continuation = true
+  path_complete = true      # `@` 경로 자동 완성 (EDIT-10, 19절)
   indent = "spaces-2"       # spaces-2 | spaces-4 | tab  (정수 2·4도 받음)
   [shortcuts]
   save_and_close = "Ctrl+Enter"
@@ -1573,7 +1576,7 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
   `file_crlf`(CRLF 문서·LF 문서), `file_undo`, `file_panel_defer`(시험용 지연 600ms, 패널에서 Ctrl+O 막음), `file_close_wait`(저장 닫기·SIGTERM 기다림,
   3초 지연이면 머물고 알림, Shift+Esc는 원본 그대로), `file_settings`(설정 창 단축키 줄 캡처·겹침 거부·주석 보존 → 편집 창 반영).
   기존 `image_paste_uri_list`·`image_drop`은 텍스트 파일이 이제 들어가므로 거절 예를 NUL 파일로 바꾸고, 이미지 + 텍스트 차례대로를 더했다.
-  설정 창 좌표: 파일 넣기 [변경] (533, 423) (단축키 줄 간격 51px), "파일 넣기" 절은 편집 페이지 맨 아래(스크롤).
+  설정 창 좌표: 파일 넣기 [변경] (533, 474) (단축키 줄 간격 51px, 편집 절에 경로 자동 완성 줄이 들어와 51px 내려감), "파일 넣기" 절은 편집 페이지 맨 아래(스크롤).
 - M4 리뷰 수정 (D43 ③~⑪) 통합 7개: `file_preedit_insert`(조합 중 Ctrl+O·파일 버튼·이미지 버튼·Ctrl+Shift+V → "ab´" 뒤에 넣음),
   `file_lone_cr`(단독 CR 파일 → LF·CRLF 문서, 뒤 글 태그가 코드 아님), `file_unreadable`(경로만 넣기 = `chmod 000`도 경로, 내용 넣기 = 읽은 것만 + 실패 수),
   `file_drop_url`(http URI 놓기 → URL 글자), `file_replace_selection`(파일·이미지가 선택을 바꿈, Ctrl+Z 한 번), `file_in_code_block`(바깥 백틱 블록 안 → 물결 펜스, 바깥 블록 끝 그대로).
@@ -1679,6 +1682,67 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
 - 정규식·낱말 단위 찾기·선택 안에서만 찾기는 없다. 찾는 대상은 원문이라 렌더링된 글(기호를 숨긴 글)과 다르게 맞을 수 있다 (D55).
 - 상자는 지금 결과만 비켜 간다. 다른 결과나 보통 글은 상자 밑에 가릴 수 있다 (VS Code와 같음).
 - ibus-hangul 조합 중 Enter·단축키는 실기기에서 볼 것 (CHECKLIST).
+
+### 19. 경로 자동 완성 (EDIT-10, D56)
+
+Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다. 기준 폴더는 lmp 프로세스의 작업 폴더(CLI가 물려줌).
+
+#### 파일
+
+- `src/mention.rs` (순수, 단위 시험):
+  - `token_before(줄 처음~커서)`: 끝의 공백 없는 낱말에서 맨 처음이거나 `(` 바로 뒤인 마지막 `@`. 질의에 `@`·`` ` ``가 있으면 아님.
+  - `in_code(문서 처음~줄 처음, 줄 처음~@)`: `markdown::in_fenced_code` 또는 같은 줄의 닫히지 않은 백틱 묶음(`in_inline_code`, 같은 길이 묶음이 닫음).
+    인라인 코드를 쓰는 중(닫는 백틱이 아직 없음)이어도 코드로 본다. 여러 줄에 걸친 인라인 코드와 들여쓴 코드 블록은 보지 않는다.
+  - `base_ok`: 절대 경로이고 `/`·홈 폴더 그 자체가 아님.
+  - `collect`: `git_list`(`git ls-files -co --exclude-standard -z`, stdin·stderr /dev/null, `GIT_OPTIONAL_LOCKS=0`, `update::die_with_parent`,
+    읽기 스레드 + `recv_timeout(2초)` 넘으면 kill, 출력 8MiB에서 끊음) → `from_git_output`(UTF-8 아닌 경로 빼기, 경로에서 폴더 뽑기, 2만 개).
+    git이 실패하거나(작업 트리 아님·git 없음) 빈 목록이면 `walk`(너비 우선, 숨은 이름·`.git`·`node_modules`·`target` 빼기, `file_type`로 링크 안 따라감,
+    깊이 12·2만 개·2초).
+  - `Entry`: 상대 경로(폴더는 끝 `/`), 소문자 사본·이름 자리·글자 수를 미리 둔다. `filter`: 순위(이름 시작 0 · 이름에 있음 1 · 경로에 있음 2 · 흩어짐 3,
+    질의에 `/`가 있으면 경로로 0·2·3, 질의와 같은 폴더 빼기) → (순위, 글자 수, 경로) 순, `select_nth_unstable`로 50개만 정렬.
+  - `Entry::insertion`: 파일 `경로 `, 폴더 `폴더/`.
+- `src/ui/path_complete.rs` (`PathComplete`): `ui/mod.rs`가 찾기 상자와 같은 `edit_area`(`gtk::Overlay`)에 올린다. 설정이 꺼져 있거나 git 메시지 모드(INT-11)면 만들지 않는다.
+  상자(`lmp-pathc`)는 포커스를 받지 않는 `Label` 8줄 + "찾는 중…" 한 줄. 폴더 부분은 테마 `muted` 색(Pango 글자 속성), 고른 줄은 선택 색(`theme::path_css`).
+- `src/config.rs`: `[editing] path_complete`(기본 true, `Field::PathComplete`). `src/ui/settings.rs`: 편집 절 셋째 줄 스위치.
+
+#### 동작
+
+- **언제 보나**: 버퍼 `changed`, 커서 마크 `mark-set`, 조합 끝(`preedit-changed` 빈 글)마다 `HIGH_IDLE` 유휴 하나로 묶어 `update`(그 프레임을 그리기 전).
+  줄 처음~커서만 읽는다(키마다 문서 전체를 읽지 않음). `@` 낱말이 있을 때만 코드 안인지 본다: 문서 처음~줄 처음을 읽으므로 `@` 자리마다 한 번만 보고 기억한다
+  (`code_cache`, `@`를 치는 동안 그 앞은 바뀌지 않는다). 조합 중이면 아무것도 바꾸지 않는다(버퍼에 조합 글자가 없으니 확정된 글자로만 거른다).
+  선택이 있거나, 편집 영역에 포커스가 없거나(찾기 칸·기록 검색 창), 편집할 수 없으면 닫는다. 포커스가 나가면(`EventControllerFocus::leave`) 닫는다.
+- **모으기**: 처음 `@` 낱말이 나올 때 `gio::spawn_blocking`으로 한 번. 그동안 "찾는 중…"을 보이고, 끝나면 다시 `update`. 창이 떠 있는 동안 다시 모으지 않는다.
+  창을 닫으면 프로세스가 끝나며 스레드도 끝나고 git은 `PR_SET_PDEATHSIG`로 함께 끝난다 (INT-2).
+- **자리**: `@` 글자의 `iter_location` → 위젯 좌표 → `compute_point`로 겹침 좌표. 아래 공간이 모자라면 위. 너비 380px(창이 좁으면 줄임), 왼쪽은 `@`에서 8px 앞, 겹침 안으로 자름.
+  스크롤하면 다시 놓는다.
+- **키**: 창의 캡처 단계 처리기(`attach_shortcuts`)가 사용자 단축키·찾기 단축키를 본 다음 `PathComplete::key`를 부른다(기록 패널이 열린 동안은 안 부름).
+  목록이 떠 있고 조합 중이 아니고 수식키가 없을 때만 `↑`/`↓`(끝에서 돎)·`Enter`·`Tab`(넣기)·`Esc`(닫기)를 먹는다. 그래서 behavior의 `Tab` 들여쓰기와
+  리스트 이어쓰기보다 먼저다. 결과가 아직 없으면(찾는 중) `Enter`·`Tab`은 그대로 간다. `Esc`로 닫은 `(@ 자리, 질의)`는 질의가 바뀔 때까지 다시 띄우지 않는다.
+- **넣기**: `@` 뒤~커서를 지우고 `Entry::insertion`을 넣는다. `begin_user_action`으로 묶어 실행 취소 한 번, `suppress`로 리스트 이어쓰기·확정 횟수에서 뺀다.
+  파일이면 닫고, 폴더면 바뀐 버퍼로 다시 `update`해서 `폴더/` 질의로 그 안을 거른다. 마우스는 단추를 뗀 뒤 유휴 시간에 넣는다
+  (누른 채 상자를 숨기면 "Broken accounting of active state" 경고).
+- **닫기**: 기록 패널 열기(`open_history_now`), 찾기 상자 열기(`set_on_toggle`), 포커스 나감, 낱말이 깨짐(공백·커서 이동·`@` 지움), 맞는 것 없음.
+- **로그**: `경로 완성: 모음 git|walk N개 (Mms)`, `경로 완성: 열기 "질의" N개`(찾는 중이면 `(찾는 중)`), `경로 완성: 거르기 "질의" N개`, `경로 완성: 넣기 경로`,
+  `경로 완성: 닫기`, `경로 완성: 작업 폴더가 없거나 너무 넓어(/, 홈) 끔`.
+
+#### 테스트
+
+- 단위: `mention::tests` 9개 (낱말 규칙, 인라인 코드·펜스, 기준 폴더, 순위, 한글·나누기·넣을 글, git 출력, 직접 훑기 제외·상한, 실제 git 저장소(하위 폴더 기준 포함),
+  2만 개 거르기 시간: 디버그 250ms·릴리스 16ms 안. 이 기계 릴리스 약 3ms), `config::tests`(`path_complete`).
+- 통합 5개: `path_complete_git`(`@ma` → `Enter` = `@src/main.rs `, 실행 취소 두 번으로 `@ma`, 기록 패널이 닫음, `Esc` 뒤 `Enter`는 줄바꿈),
+  `path_complete_dir`(직접 훑기, `- (@sr` → `Tab`으로 `src/`, 그 안 2개, `↓`로 돎, 마우스로 `src/util.rs`, 닫힌 뒤 `Enter`는 리스트 이어쓰기),
+  `path_complete_code`(펜스·인라인 코드·이메일·`` `@sr` ``에서는 안 뜨고 모으지도 않음), `path_complete_preedit`(데드 키 조합 중 `Enter`는 입력기 몫, 확정한 글자로 다시 거름),
+  `path_complete_off`(설정 끔, `COMMIT_EDITMSG`, 작업 폴더 = 홈). 작업 폴더는 `pc_start`가 `pushd`로 정한다(다른 테스트는 테스트를 돌린 폴더 그대로).
+- 좌표: `path_complete_dir`의 둘째 줄 (100, 120) (600px 창, 첫 줄에 커서). 설정 창 편집 페이지는 이 스위치 (531, 225)가 들어와 단축키 줄이 51px 내려갔다
+  (버리고 닫기 [변경] (533, 372), 기록 열기 (533, 423), 파일 넣기 (533, 474)).
+
+#### 알려진 한계
+
+- 경로에 공백이 있으면 그대로 넣는다 (에이전트가 공백에서 끊을 수 있음, README). 따옴표 규칙이 CLI마다 달라 감싸지 않는다.
+- 목록은 창을 연 뒤 처음 한 번 모은다: 그 뒤 만든 파일은 다음 창부터. 2만 개를 넘는 저장소는 얕은 것·앞의 것만.
+- 유니코드 정규화(NFC/NFD)는 맞추지 않는다 (macOS에서 만든 NFD 이름은 한글 질의에 안 맞을 수 있음). 대소문자 무시는 글자마다 소문자.
+- 목록은 편집 영역 밖으로 나가지 못한다 (겹친 상자, D56). 아주 낮은 창에서는 8줄이 다 안 보일 수 있다.
+- ibus-hangul 조합 중 `Enter`·`↑↓`와 GNOME Wayland에서의 자리는 실기기에서 볼 것.
 
 ## 설치·배포 (5단계: INS-1~6, D27)
 

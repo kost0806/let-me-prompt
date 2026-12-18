@@ -921,7 +921,24 @@ impl SettingsWindow {
             Some(&sub("Tab을 누를 때 넣을 문자")),
             &indent,
         );
-        page.append(&section("편집", &[list_row, indent_row]));
+        // EDIT-10: `@` 뒤 파일 경로 자동 완성.
+        let path = switch(cfg.path_complete);
+        path.update_property(&[gtk::accessible::Property::Label("@ 파일 경로 자동 완성")]);
+        {
+            let w = Rc::downgrade(self);
+            path.connect_active_notify(move |sw| {
+                if let Some(s) = w.upgrade() {
+                    let on = sw.is_active();
+                    s.update(Field::PathComplete, |c| c.path_complete = on);
+                }
+            });
+        }
+        let path_row = row(
+            "@ 파일 경로 자동 완성",
+            Some(&sub("@ 뒤에 글자를 치면 작업 폴더의 파일 목록을 띄웁니다")),
+            &path,
+        );
+        page.append(&section("편집", &[list_row, indent_row, path_row]));
 
         // 단축키 (SET-5)
         let mut rows = Vec::new();

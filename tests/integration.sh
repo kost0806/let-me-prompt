@@ -1115,7 +1115,9 @@ EOF
   shot settings_edit
   sclick 531 123                       # 리스트 자동 이어쓰기 끄기
   cfg_has 'list_continuation = false' || return 1
-  sclick 533 321                       # 버리고 닫기 [변경]
+  sclick 531 225                       # @ 파일 경로 자동 완성 끄기 (EDIT-10)
+  cfg_has 'path_complete = false' || return 1
+  sclick 533 372                       # 버리고 닫기 [변경]
   grep -q '단축키 캡처 시작: DiscardClose' "$T/slog" || { echo "  캡처 상태가 아님"; return 1; }
   shot settings_capture
   key Escape
@@ -1127,11 +1129,11 @@ EOF
   shot settings_capture_rejected
   key ctrl+shift+q
   cfg_has 'discard_and_close = "Ctrl+Shift+Q"' || return 1
-  sclick 533 372; key ctrl+h           # 기록 열기 [변경] → Ctrl+H는 찾아 바꾸기라 거부 (D55), 이어서 Ctrl+J
+  sclick 533 423; key ctrl+h           # 기록 열기 [변경] → Ctrl+H는 찾아 바꾸기라 거부 (D55), 이어서 Ctrl+J
   grep -qF '단축키 거부: Ctrl+H은(는) 찾아 바꾸기와(과) 겹쳐요' "$T/slog" || { echo "  Ctrl+H를 거부하지 않음 (찾아 바꾸기)"; return 1; }
   key ctrl+j
   cfg_has 'open_history = "Ctrl+J"' || return 1
-  sclick 533 372; sclick 533 372       # 다시 [변경] → [취소]
+  sclick 533 423; sclick 533 423       # 다시 [변경] → [취소]
   grep -q '단축키 캡처 끝: OpenHistory' "$T/slog" || { echo "  [취소]"; return 1; }
   sclick 360 27                        # 보관 페이지
   sclick 531 123                       # 기록 남기기 끄기
@@ -3736,7 +3738,7 @@ max_bytes = 262144
 EOF2
   EXTRA_ENV="LMP_SETTINGS_PAGE=edit" start_settings || return 1
   shot file_settings_edit
-  sclick 533 423                       # 파일 넣기 [변경]
+  sclick 533 474                       # 파일 넣기 [변경]
   grep -q '단축키 캡처 시작: InsertFile' "$T/slog" || { echo "  캡처 상태가 아님"; return 1; }
   key ctrl+r
   grep -qF "단축키 거부: Ctrl+R은(는) 이미 '기록 열기'" "$T/slog" || { echo "  겹치는 조합을 거부하지 않음"; return 1; }
@@ -4546,6 +4548,137 @@ t_find_preedit_open() {   # EDIT-9: 편집 영역에서 조합 중 Ctrl+F는 조
   expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'ab´'
 }
 
+# --- @ 파일 경로 자동 완성 (EDIT-10, D56) ----------------------------------------
+
+# pc_proj <폴더> <파일...>: 빈 파일들로 작업 폴더를 만든다.
+pc_proj() { local d="$1" f; shift; for f in "$@"; do mkdir -p "$d/$(dirname "$f")"; : >"$d/$f"; done; }
+# pc_start <작업 폴더> <인자...>: 그 폴더를 작업 폴더로 lmp를 띄운다 (CLI가 프로젝트 루트에서 띄우는 것과 같음).
+pc_start() { local d="$1"; shift; pushd "$d" >/dev/null || return 1; start "$@"; local r=$?; popd >/dev/null; return $r; }
+log_count() { grep -ac -- "$1" "$T/log" 2>/dev/null; }
+
+t_path_complete_git() {   # EDIT-10: git 저장소에서 @ma → Enter = @src/main.rs + 공백, 실행 취소 한 번, 기록 패널이 닫음, Esc 뒤 Enter는 줄바꿈
+  new_case path_complete_git
+  pc_proj "$T/proj" src/main.rs src/lib.rs docs/guide.md README.md build/out.o
+  printf 'build/\n' >"$T/proj/.gitignore"
+  git -C "$T/proj" init -q && git -C "$T/proj" add src/lib.rs || { echo "  git init 실패"; return 1; }
+  : >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  typ 'see @ma'
+  wait_log '경로 완성: 모음 git 7개' || return 1   # src/ main.rs lib.rs docs/ guide.md README.md .gitignore (build/는 무시됨)
+  wait_log '"ma" 1개' || return 1
+  key Return
+  wait_log '경로 완성: 넣기 src/main.rs' || return 1
+  typ 'x'
+  key ctrl+z; key ctrl+z                 # x, 넣기를 차례로 되돌림 → "see @ma"에서 목록이 다시 뜬다
+  for _ in $(seq 40); do [[ "$(log_count '경로 완성: 열기 "ma" 1개')" -ge 1 ]] && break; sleep 0.05; done
+  [[ "$(log_count '경로 완성: 열기 "ma" 1개')" -ge 1 ]] || { echo "  되돌린 뒤 목록이 다시 뜨지 않음"; return 1; }
+  local closed; closed=$(log_count '경로 완성: 닫기')
+  key ctrl+r                             # 기록 패널이 목록을 닫는다
+  wait_log '기록 패널 만듦' || return 1
+  [[ "$(log_count '경로 완성: 닫기')" -gt "$closed" ]] || { echo "  기록 패널이 목록을 닫지 않음"; return 1; }
+  key ctrl+r
+  typ 'i'                                # 다시 뜬다
+  wait_log '경로 완성: 열기 "mai" 1개' || return 1
+  key Escape                             # 목록만 닫고(EXIT-3) 같은 낱말에서는 다시 뜨지 않음
+  sleep 0.2
+  alive || { echo "  Esc로 창이 닫힘"; return 1; }
+  key Return; typ 'y'
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'see @mai\ny'
+}
+
+t_path_complete_dir() {   # EDIT-10: git이 아닌 폴더(직접 훑기)에서 Tab으로 폴더를 넣으면 목록이 열린 채 그 안을 거르고, ↓(돎)·마우스로 고른다
+  new_case path_complete_dir
+  pc_proj "$T/proj" src/main.rs src/util.rs notes.md node_modules/x/y.js .hidden/z.md
+  : >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  typ '- (@sr'
+  wait_log '경로 완성: 모음 walk 4개' || return 1
+  wait_log '"sr" 3개' || return 1
+  key Tab                                # 들여쓰기가 아니라 넣기
+  wait_log '경로 완성: 넣기 src/' || return 1
+  wait_log '경로 완성: 거르기 "src/" 2개' || return 1
+  shot path_complete_dir
+  key Down; key Down                     # 끝에서 처음으로 돈다
+  # 둘째 줄(src/util.rs)을 누른다 (창 기준 좌표, 600px 창: 목록은 커서 줄 아래, 줄 높이 24px. 배치를 바꾸면 다시 잴 것).
+  xdotool mousemove --window "$WID" 100 120 click 1; sleep 0.3
+  wait_log '경로 완성: 넣기 src/util.rs' || return 1
+  typ ')'
+  key Return; typ 'b'                    # 목록이 닫혔으니 Enter는 리스트 이어쓰기
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '- (@src/util.rs )\n- b'
+}
+
+t_path_complete_code() {   # EDIT-10: 코드 블록(펜스)·인라인 코드 안과 이메일에서는 뜨지 않는다
+  new_case path_complete_code
+  pc_proj "$T/proj" src/main.rs
+  printf '```\n' >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  typ '@sr'; key Return
+  typ 'a `@sr'; key Return
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '```\n@sr\na `@sr\n' || return 1
+  printf 'x\n' >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  typ 'mail a@sr b `@sr`'; key Return
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'x\nmail a@sr b `@sr`\n' || return 1
+  ! grep -aq '경로 완성: 열기' "$T/log" || { echo "  코드 안에서 목록이 뜸"; return 1; }
+  ! grep -aq '경로 완성: 모음' "$T/log" || { echo "  쓰지 않는데 목록을 모음"; return 1; }
+}
+
+t_path_complete_preedit() {   # EDIT-10: 조합 중에는 목록이 키를 받지 않는다 (Enter는 입력기 먼저, 확정한 글자로 다시 거름)
+  # GTK 기본 입력기의 데드 키(´) 조합 (find_preedit_open과 같은 방법).
+  new_case path_complete_preedit
+  pc_proj "$T/proj" src/main.rs
+  : >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  typ '@sr'
+  wait_log '"sr" 2개' || return 1
+  key dead_acute
+  sleep 0.2
+  key Return
+  sleep 0.3
+  ! grep -aq '경로 완성: 넣기' "$T/log" || { echo "  조합 중 Enter로 넣음"; return 1; }
+  key space                              # 이 입력기는 조합 중 Enter를 먹고 조합을 이어 간다. Space로 ´ 확정
+  wait_log '경로 완성: 닫기' || return 1     # 확정한 글자로 다시 거름: "sr´"에 맞는 것 없음
+  key BackSpace
+  wait_log '경로 완성: 열기 "sr" 2개' || return 1
+  key Return; key Return                 # src/ → 그 안의 main.rs
+  wait_log '경로 완성: 넣기 src/main.rs' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '@src/main.rs '
+}
+
+t_path_complete_off() {   # EDIT-10: 설정으로 끔, git 커밋 메시지(INT-11), 작업 폴더가 홈이면 뜨지 않는다
+  new_case path_complete_off
+  pc_proj "$T/proj" src/main.rs
+  write_config <<'EOF2'
+[editing]
+path_complete = false
+EOF2
+  : >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  typ '@sr'; key Return; typ 'a'
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '@sr\na' || return 1
+  rm -f "$(config_file)"
+  : >"$T/COMMIT_EDITMSG"
+  pc_start "$T/proj" "$T/COMMIT_EDITMSG" || return 1
+  typ '@sr'; key Return; typ 'a'
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/COMMIT_EDITMSG" '@sr\na' || return 1
+  ! grep -aq '경로 완성' "$T/log" || { echo "  꺼졌는데 경로 완성이 돎"; return 1; }
+  pc_proj "$T/home" a.md
+  : >"$T/p.md"
+  pc_start "$T/home" "$T/p.md" || return 1
+  typ '@a'; key Return
+  wait_log '경로 완성: 작업 폴더가 없거나 너무 넓어' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '@a\n' || return 1
+  ! grep -aq '경로 완성: 열기' "$T/log" || { echo "  홈 폴더에서 목록이 뜸"; return 1; }
+}
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
@@ -4579,7 +4712,8 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   update_notice update_notice_foreign_link update_notice_rate_limit update_check_off update_no_notice update_state_corrupt
   char_count char_count_crlf char_count_narrow char_count_states char_count_indent char_count_edits
   char_count_first_frame char_count_narrow_big char_count_tooltip char_count_tooltip_widen
-  find_basic find_replace find_covered find_panel find_preedit_enter find_preedit_open find_preedit_close)
+  find_basic find_replace find_covered find_panel find_preedit_enter find_preedit_open find_preedit_close
+  path_complete_git path_complete_dir path_complete_code path_complete_preedit path_complete_off)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")

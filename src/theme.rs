@@ -459,6 +459,7 @@ pub fn css(p: &Palette) -> String {
     let mut out = editor_css(p, &f);
     out.push_str(&history_css(p, &f));
     out.push_str(&find_css(p));
+    out.push_str(&path_css(p));
     out.push_str(&settings_css(p, &f));
     out
 }
@@ -787,6 +788,41 @@ button.lmp-find-act:disabled {{
         error_fg = p.error_fg,
         hint_sep = p.hint_sep,
         find_btn_bg = p.find_btn_bg,
+    )
+}
+
+/// `@` 경로 자동 완성 목록 CSS (EDIT-10): 커서 아래(또는 위)에 뜨는 작은 목록. 고른 줄은 편집 영역 선택 색.
+fn path_css(p: &Palette) -> String {
+    format!(
+        r#"
+.lmp-pathc {{
+  padding: 4px;
+  background-color: {bar_bg};
+  border: 1px solid {find_border};
+  border-radius: 8px;
+  box-shadow: {find_shadow};
+}}
+.lmp-pathc-row {{
+  padding: 2px 8px;
+  border-radius: 5px;
+  font-size: 13px;
+  color: {text};
+}}
+.lmp-pathc-row.lmp-sel {{
+  background-color: alpha({accent}, 0.25);
+}}
+.lmp-pathc-note {{
+  padding: 2px 8px;
+  font-size: 13px;
+  color: {muted};
+}}
+"#,
+        bar_bg = p.bar_bg,
+        find_border = p.find_border,
+        find_shadow = p.find_shadow,
+        text = p.text,
+        accent = p.accent,
+        muted = p.muted,
     )
 }
 

@@ -20,6 +20,7 @@ pub mod install;
 pub mod lang;
 pub mod logging;
 pub mod markdown;
+pub mod mention;
 pub mod paths;
 pub mod preview;
 pub mod session;

@@ -20,6 +20,7 @@ mod image_input;
 mod image_thumbs;
 mod keys;
 mod launch;
+mod path_complete;
 mod preview;
 pub mod settings;
 mod textview;
@@ -180,6 +181,8 @@ struct Editor {
     /// 찾기·바꾸기 상자 (EDIT-9, D55): 편집 영역 오른쪽 위에 뜬다.
     find: Rc<find::FindBar>,
     find_btn: gtk::Button,
+    /// `@` 파일 경로 자동 완성 (EDIT-10). 설정에서 껐거나 git 커밋 메시지 모드(INT-11)면 없음.
+    path: Option<Rc<path_complete::PathComplete>>,
     /// 기록 패널. 처음 열 때 만든다 (HIST-8: 시작 시간에 영향 없게 위젯도 미리 만들지 않음).
     panel: RefCell<Option<Rc<HistoryPanel>>>,
     panel_open: Cell<bool>,
@@ -385,6 +388,10 @@ impl Editor {
         );
         let find = find::FindBar::new(&view, &state, preview.clone());
         edit_area.add_overlay(&find.root);
+        // EDIT-10: 목록도 편집 영역 위에 겹쳐 뜬다 (포커스를 받지 않음).
+        let path = (cfg.path_complete && mode == crate::markdown::FileMode::Markdown).then(|| {
+            path_complete::PathComplete::attach(&view, &edit_area, &state, appearance.palette())
+        });
 
         let ed = Rc::new(Editor {
             app: app.clone(),
@@ -407,6 +414,7 @@ impl Editor {
             history_btn: buttons.history.clone(),
             find,
             find_btn: buttons.find.clone(),
+            path,
             panel: RefCell::new(None),
             panel_open: Cell::new(false),
             nav: RefCell::new(None),
@@ -427,6 +435,9 @@ impl Editor {
                         p.set_palette(ed.appearance.palette());
                     }
                     if let Some(p) = ed.panel.borrow().as_ref() {
+                        p.set_palette(ed.appearance.palette());
+                    }
+                    if let Some(p) = &ed.path {
                         p.set_palette(ed.appearance.palette());
                     }
                     ed.window.queue_draw();
@@ -765,6 +776,15 @@ impl Editor {
                     ed.find_key(mode);
                     glib::Propagation::Stop
                 }
+                None if !ed.panel_open.get()
+                    && ed
+                        .path
+                        .as_ref()
+                        .is_some_and(|p| p.key(keyval, mods) == glib::Propagation::Stop) =>
+                {
+                    // EDIT-10: 경로 목록이 떠 있을 때 ↑·↓·Enter·Tab·Esc (사용자 단축키 다음, 들여쓰기·리스트 이어쓰기보다 먼저).
+                    glib::Propagation::Stop
+                }
                 None => ed.panel_or_nav_key(keyval, mods),
             }
         });
@@ -897,8 +917,11 @@ impl Editor {
             let s = self.session.borrow();
             (s.history().cloned(), s.history_enabled())
         };
-        // EDIT-9: 찾기 상자는 닫는다 (패널이 편집 영역 자리를 덮는다).
+        // EDIT-9: 찾기 상자는 닫는다 (패널이 편집 영역 자리를 덮는다). 경로 목록도 (EDIT-10).
         self.find.close();
+        if let Some(p) = &self.path {
+            p.close();
+        }
         self.panel_open.set(true);
         // 패널이 열린 동안 끝난 이미지 작업은 패널이 닫힐 때 넣는다 (D33: 숨은 문서에 몰래 넣지 않음).
         self.image_input.set_hold(true);
@@ -1196,6 +1219,9 @@ impl Editor {
         let w = Rc::downgrade(self);
         self.find.set_on_toggle(Box::new(move |open| {
             let Some(ed) = w.upgrade() else { return };
+            if open && let Some(p) = &ed.path {
+                p.close(); // EDIT-10
+            }
             let tip = find_tip(open);
             if open {
                 ed.find_btn.add_css_class("lmp-active");

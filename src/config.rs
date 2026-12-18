@@ -22,6 +22,7 @@
 //!
 //! [editing]
 //! list_continuation = true
+//! path_complete = true   # `@` 뒤 파일 경로 자동 완성 (EDIT-10)
 //! indent = "spaces-2"     # spaces-2 | spaces-4 | tab
 //!
 //! [shortcuts]
@@ -131,6 +132,8 @@ pub struct Config {
     pub height: i32,
     pub remember_size: bool,
     pub list_continuation: bool,
+    /// `@` 뒤 파일 경로 자동 완성 (EDIT-10, `[editing] path_complete`). 기본 켬.
+    pub path_complete: bool,
     pub indent: Indent,
     pub shortcuts: Shortcuts,
     pub history_enabled: bool,
@@ -160,6 +163,7 @@ impl Default for Config {
             height: 320,
             remember_size: true,
             list_continuation: true,
+            path_complete: true,
             indent: Indent::Spaces2,
             shortcuts: Shortcuts::default(),
             history_enabled: true,
@@ -186,6 +190,7 @@ pub enum Field {
     Height,
     RememberSize,
     ListContinuation,
+    PathComplete,
     Indent,
     Shortcut(Action),
     HistoryEnabled,
@@ -210,6 +215,7 @@ impl Field {
             Field::Height => ("window", "height"),
             Field::RememberSize => ("window", "remember_size"),
             Field::ListContinuation => ("editing", "list_continuation"),
+            Field::PathComplete => ("editing", "path_complete"),
             Field::Indent => ("editing", "indent"),
             Field::Shortcut(a) => ("shortcuts", a.config_key()),
             Field::HistoryEnabled => ("history", "enabled"),
@@ -353,6 +359,12 @@ pub fn parse(src: &str) -> Loaded {
         list_continuation: r.get(
             Field::ListContinuation,
             d.list_continuation,
+            "true 또는 false",
+            |v| v.as_bool(),
+        ),
+        path_complete: r.get(
+            Field::PathComplete,
+            d.path_complete,
             "true 또는 false",
             |v| v.as_bool(),
         ),
@@ -537,6 +549,7 @@ impl Config {
             Field::Height => Value::from(self.height as i64),
             Field::RememberSize => Value::from(self.remember_size),
             Field::ListContinuation => Value::from(self.list_continuation),
+            Field::PathComplete => Value::from(self.path_complete),
             Field::Indent => Value::from(self.indent.as_str()),
             Field::Shortcut(a) => Value::from(self.shortcuts.get(a).to_string()),
             Field::HistoryEnabled => Value::from(self.history_enabled),
@@ -691,6 +704,7 @@ height = 400
 remember_size = false
 [editing]
 list_continuation = false
+path_complete = false
 indent = "tab"
 [shortcuts]
 save_and_close = "Ctrl+S"
@@ -717,7 +731,7 @@ check = false
         assert_eq!(c.mono_font.as_deref(), Some("JetBrains Mono"));
         assert_eq!((c.font_size, c.width, c.height), (16, 800, 400));
         assert!(!c.remember_size && !c.list_continuation && !c.history_enabled);
-        assert!(!c.syntax_highlight);
+        assert!(!c.syntax_highlight && !c.path_complete);
         assert_eq!(c.indent, Indent::Tab);
         assert_eq!(c.shortcuts.save_close.to_string(), "Ctrl+S");
         assert_eq!(c.shortcuts.discard_close.to_string(), "Ctrl+Shift+Q");
@@ -913,6 +927,7 @@ open_history = "Ctrl+Banana"
             file_max_bytes: 65536,
             file_max_lines: 1000,
             update_check: false,
+            path_complete: false,
             ..Config::default()
         };
         c.shortcuts.insert_file = Shortcut::parse("Alt+O").unwrap();
@@ -927,6 +942,7 @@ open_history = "Ctrl+Banana"
             Field::Height,
             Field::RememberSize,
             Field::ListContinuation,
+            Field::PathComplete,
             Field::Indent,
             Field::Shortcut(Action::SaveClose),
             Field::Shortcut(Action::DiscardClose),
