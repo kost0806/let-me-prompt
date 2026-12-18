@@ -212,7 +212,7 @@ impl Breaks {
         let lf = text.bytes().filter(|&b| b == b'\n').count();
         Self {
             lf,
-            cr: hintbar::break_chars(text) - lf,
+            cr: crate::counts::break_chars(text) - lf,
         }
     }
 }
@@ -437,7 +437,7 @@ impl Editor {
             .set(Breaks::of(ed.session.borrow().initial_text()));
         ed.attach_counts(&buffer);
         // 좁은 창에서는 글자 수 칸의 문구를 줄인다 (D59). 배치가 끝난 뒤의 너비로 고르므로
-        // 창이 뜬 뒤와 창 너비가 바뀐 뒤(크기 조절, 최대화)에 한 번씩 다시 고른다.
+        // 창이 뜬 뒤와 창 크기가 바뀐 뒤(크기 조절, 최대화, 타일)에 한 번씩 다시 고른다.
         {
             let refit = {
                 let w = Rc::downgrade(&ed);
@@ -450,11 +450,16 @@ impl Editor {
                     });
                 }
             };
+            // 창 크기는 표면(surface)의 `layout`으로 본다. `default-width`는 최대화·가장자리 붙이기(타일)에서
+            // 바뀌지 않기 때문이다. 고르기는 칸 글만 바꾸고 칸의 최소 너비는 그대로라 창 크기를 다시 바꾸지 않는다 (되풀이 없음).
             let r = refit.clone();
             ed.window.connect_map(move |_| r());
-            let r = refit.clone();
-            ed.window.connect_default_width_notify(move |_| r());
-            ed.window.connect_maximized_notify(move |_| refit());
+            ed.window.connect_realize(move |win| {
+                if let Some(surface) = win.surface() {
+                    let r = refit.clone();
+                    surface.connect_layout(move |_, _, _| r());
+                }
+            });
         }
         {
             let w = Rc::downgrade(&ed);
@@ -550,7 +555,7 @@ impl Editor {
         if !b.has_selection() {
             self.sel_chars.set(None);
         }
-        self.hint.set_counts(hintbar::Counts {
+        self.hint.set_counts(crate::counts::Counts {
             lines,
             chars,
             selected: self.sel_chars.get(),
@@ -599,6 +604,15 @@ impl Editor {
                 ed.schedule_selection_count();
             }
         });
+        // 선택이 있는 채 글이 바뀌면(여러 줄 Tab·Shift+Tab 들여쓰기는 선택 표지를 그대로 둔다) 다시 센다.
+        let w = Rc::downgrade(self);
+        buffer.connect_changed(move |b| {
+            if let Some(ed) = w.upgrade()
+                && b.has_selection()
+            {
+                ed.schedule_selection_count();
+            }
+        });
         let w = Rc::downgrade(self);
         buffer.connect_has_selection_notify(move |_| {
             if let Some(ed) = w.upgrade() {
@@ -633,7 +647,7 @@ impl Editor {
             let lines = (e.line() - s.line()).max(0) as usize;
             Some(span.saturating_sub(lines))
         } else {
-            Some(hintbar::text_chars(&b.slice(&s, &e, true)))
+            Some(crate::counts::text_chars(&b.slice(&s, &e, true)))
         }
     }
 

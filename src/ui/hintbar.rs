@@ -13,6 +13,7 @@ use std::cell::{Cell, RefCell};
 use gtk::prelude::*;
 
 use super::icons::{self, Icon};
+use crate::counts::{Counts, count_variants};
 
 pub struct HintBar {
     pub root: gtk::Box,
@@ -331,32 +332,38 @@ impl HintBar {
 
     /// 지금 칸 너비에 들어가는 가장 긴 문구를 고른다 ([`count_variants`]).
     /// 창 너비가 바뀔 때도 부른다. 안내 줄 위젯만 재므로 짧다 (NFR-3).
+    /// 줄인 문구를 보일 때는 툴팁에 전체 문구를 둔다.
     pub fn fit_counts(&self) {
         let Some(c) = self.counts.get() else { return };
-        if !self.default_box.is_visible() {
-            // 다른 상태가 보이는 중: 기본 상태로 돌아올 때 고른다 (refresh).
-            return;
-        }
         let variants = count_variants(c);
+        // 안내 줄의 내용 너비(여백 뺌). 늘 보이는 `root`를 본다: 방금 다시 보인 `default_box`는 아직 배치 전일 수 있다.
+        // `is_visible`은 부모까지 보므로 창을 띄우기 전에도 거짓이다. 자기 표시 여부만 본다.
         let width = self.root.width();
-        let level = if width <= 0 {
-            // 아직 배치 전: 긴 문구로 두고, 창이 뜬 뒤 다시 고른다.
+        let mut cut = false;
+        let level = if !self.default_box.get_visible() || width <= 0 {
+            // 다른 상태가 보이는 중이거나 배치 전: 긴 문구를 넣어 두고, 기본 상태로 돌아올 때(refresh)·창이 뜬 뒤 다시 고른다.
             0
         } else {
-            // 칸 말고 나머지(칩, 여백)가 차지하는 너비를 빼면 칸에 줄 수 있는 너비.
-            let (_, root_nat, _, _) = self.root.measure(gtk::Orientation::Horizontal, -1);
+            // 칸 말고 나머지(칩, 간격)가 차지하는 너비를 빼면 칸에 줄 수 있는 너비. 여백(padding)이 없는 상자를 잰다.
+            let (_, box_nat, _, _) = self.default_box.measure(gtk::Orientation::Horizontal, -1);
             let (_, count_nat, _, _) = self.count.measure(gtk::Orientation::Horizontal, -1);
-            let avail = width - (root_nat - count_nat);
+            let avail = width - (box_nat - count_nat);
             variants
                 .iter()
                 .position(|v| self.count.create_pango_layout(Some(v)).pixel_size().0 <= avail)
-                .unwrap_or(variants.len() - 1)
+                .unwrap_or_else(|| {
+                    cut = true;
+                    variants.len() - 1
+                })
         };
         self.count.set_text(&variants[level]);
-        if self.count_level.replace(Some(level)) != Some(level) {
+        self.count
+            .set_tooltip_text((level > 0).then_some(variants[0].as_str()));
+        if self.count_level.replace(Some(level)) != Some(level) || cut {
             crate::logging::log(&format!(
-                "안내 줄 글자 수 칸: {level} ({})",
-                variants[level]
+                "안내 줄 글자 수 칸: {level} ({}){}",
+                variants[level],
+                if cut { " 말줄임" } else { "" }
             ));
         }
     }
@@ -549,14 +556,15 @@ impl HintBar {
             f(done);
         }
         self.default_box.set_visible(state == "default");
-        if state == "default" {
-            self.fit_counts();
-        }
         self.panel_box.set_visible(state == "panel");
         self.find_box.set_visible(state == "find");
         self.error_box.set_visible(state == "error");
         self.warn_box.set_visible(state == "warning");
         self.info_box.set_visible(state == "info");
+        if state == "default" {
+            // 상자 표시를 다 바꾼 뒤에 고른다.
+            self.fit_counts();
+        }
         match state {
             "error" => self.root.add_css_class("lmp-error"),
             "warning" => {
@@ -606,66 +614,8 @@ impl HintBar {
     }
 }
 
-/// 안내 줄 왼쪽 칸에 보일 값 (WIN-7, D59).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Counts {
-    /// 줄 수 ([`crate::markdown::line_count`]와 같은 규칙).
-    pub lines: usize,
-    /// 글자 수 ([`text_chars`] 규칙).
-    pub chars: usize,
-    /// 선택한 글자 수. 선택이 없으면 `None`.
-    pub selected: Option<usize>,
-}
-
-/// 줄바꿈 글자(`\n`, `\r`) 수. 글자 수는 전체 글자에서 이것을 뺀다.
-pub fn break_chars(text: &str) -> usize {
-    text.bytes().filter(|&b| b == b'\n' || b == b'\r').count()
-}
-
-/// 글자 수 규칙: 유니코드 글자(char) 수에서 줄바꿈 글자(`\n`, `\r`)를 뺀다. 공백은 센다.
-pub fn text_chars(text: &str) -> usize {
-    text.chars().count() - break_chars(text)
-}
-
-/// 천 단위 쉼표 (`1234` → `1,234`).
-pub fn group_thousands(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
-
 /// 글자 수 칸의 최소 너비 (글자 수 단위, 말줄임할 때). 이 칸이 가장 작은 창을 예전보다 넓히지 않을 만큼.
 const COUNT_MIN_CHARS: i32 = 11;
-
-/// 안내 줄 왼쪽 문구들, 긴 것부터. 칸에 들어가는 가장 긴 것을 보인다 (좁은 창, D59).
-/// 0: `마크다운 · 12줄 · 340자 (선택 25자)` → 1: `12줄 · 340자 (선택 25자)` →
-/// 선택이 있으면 2: `340자 (선택 25자)` → 3: `선택 25자`, 없으면 2: `340자`.
-pub fn count_variants(c: Counts) -> Vec<String> {
-    let lines = format!("{}줄", group_thousands(c.lines));
-    let chars = format!("{}자", group_thousands(c.chars));
-    match c.selected {
-        Some(k) => {
-            let sel = format!("선택 {}자", group_thousands(k));
-            vec![
-                format!("마크다운 · {lines} · {chars} ({sel})"),
-                format!("{lines} · {chars} ({sel})"),
-                format!("{chars} ({sel})"),
-                sel,
-            ]
-        }
-        None => vec![
-            format!("마크다운 · {lines} · {chars}"),
-            format!("{lines} · {chars}"),
-            chars,
-        ],
-    }
-}
 
 /// 보이는 상태 (D36, D55): 잠깐 알림 > 오류 > 기록 패널 > 찾기 > 경고 > 정보 > 기본.
 pub fn pick_state(
@@ -695,57 +645,7 @@ pub fn pick_state(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn counts_text() {
-        let c = Counts {
-            lines: 12,
-            chars: 340,
-            selected: None,
-        };
-        assert_eq!(
-            count_variants(c),
-            ["마크다운 · 12줄 · 340자", "12줄 · 340자", "340자"]
-        );
-        let c = Counts {
-            lines: 1234,
-            chars: 1_234_567,
-            selected: Some(25),
-        };
-        assert_eq!(
-            count_variants(c),
-            [
-                "마크다운 · 1,234줄 · 1,234,567자 (선택 25자)",
-                "1,234줄 · 1,234,567자 (선택 25자)",
-                "1,234,567자 (선택 25자)",
-                "선택 25자"
-            ]
-        );
-        assert_eq!(count_variants(Counts::default())[0], "마크다운 · 0줄 · 0자");
-    }
-
-    #[test]
-    fn thousands() {
-        assert_eq!(group_thousands(0), "0");
-        assert_eq!(group_thousands(999), "999");
-        assert_eq!(group_thousands(1000), "1,000");
-        assert_eq!(group_thousands(12345), "12,345");
-        assert_eq!(group_thousands(123456), "123,456");
-        assert_eq!(group_thousands(1234567), "1,234,567");
-    }
-
-    #[test]
-    fn chars_rule() {
-        // 한글 음절 하나 = 1자, 공백은 센다, 줄바꿈(\n, CRLF의 \r)은 세지 않는다.
-        assert_eq!(text_chars(""), 0);
-        assert_eq!(text_chars("한글 abc"), 6);
-        assert_eq!(text_chars("가\n나\n"), 2);
-        assert_eq!(text_chars("a\r\nb\r\n"), 2);
-        assert_eq!(text_chars("a\rb"), 2);
-        assert_eq!(text_chars("  \t"), 3);
-        assert_eq!(break_chars("a\r\nb\nc\r"), 4);
-    }
+    use super::pick_state;
 
     #[test]
     fn priority() {

@@ -6,6 +6,7 @@
 pub mod args;
 pub mod cli;
 pub mod config;
+pub mod counts;
 pub mod document;
 pub mod draft;
 pub mod editing;

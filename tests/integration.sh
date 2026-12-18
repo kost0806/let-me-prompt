@@ -4217,6 +4217,99 @@ t_char_count_crlf() {   # WIN-7, D59: CRLF 문서는 \r도 세지 않는다. 지
   expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'a\r\nb\r\nc'
 }
 
+last_level() { grep -a '안내 줄 글자 수 칸: ' "$T/log" | tail -1 | sed 's/.*안내 줄 글자 수 칸: //'; }
+# expect_level '0 (마크다운 · 60줄 · 1,320자)': 마지막 칸 줄이 그것이 될 때까지 기다린다.
+expect_level() {
+  local i; for i in $(seq 40); do [[ "$(last_level)" = "$1" ]] && return 0; sleep 0.05; done
+  echo "  칸 기대 '$1', 실제 '$(last_level)'"; return 1
+}
+# 마지막 글자 수가 저장된 파일 기준 글자 수(BOM·줄바꿈 뺌)와 같은지. 저장한 뒤 부른다.
+expect_count_file() {
+  local want got
+  want=$(python3 -I -c 'import sys;t=open(sys.argv[1],encoding="utf-8-sig").read();print(len(t)-t.count("\r")-t.count("\n"))' "$T/p.md")
+  got=$(last_count | sed -n 's/.*· \([0-9,]*\)자.*/\1/p' | tr -d ,)
+  [[ "$want" = "$got" ]] || { echo "  마지막 글자 수 $got, 파일 기준 $want ($(last_count))"; return 1; }
+}
+
+t_char_count_states() {   # WIN-7, D59: 찾기·기록 패널을 닫고 기본 상태로 돌아오면 600px 창에서 다시 다 보인다
+  new_case char_count_states
+  { for _ in $(seq 60); do printf '가나다라마바사아자차카타파하 가나다라마바사\n'; done; } >"$T/p.md"
+  start "$T/p.md" || return 1
+  expect_level '0 (마크다운 · 60줄 · 1,320자)' || return 1
+  key ctrl+f; wait_log '안내 줄 상태: find' || return 1
+  key ctrl+f; wait_log '찾기 닫기' || return 1
+  sleep 0.3; expect_level '0 (마크다운 · 60줄 · 1,320자)' || return 1
+  key ctrl+r; wait_log '안내 줄 상태: panel' || return 1
+  key ctrl+r; sleep 0.3
+  grep -a '안내 줄 상태' "$T/log" | tail -1 | grep -q default || { echo "  기본 상태로 돌아오지 않음"; return 1; }
+  expect_level '0 (마크다운 · 60줄 · 1,320자)' || return 1
+  key shift+Escape; wait_exit; expect_rc 0 && expect_quiet
+}
+
+t_char_count_indent() {   # WIN-7, D59: 여러 줄을 선택한 채 Tab·Shift+Tab으로 들여쓰면 선택 글자 수도 바뀐다
+  new_case char_count_indent
+  printf 'a\nb\nc' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+a
+  expect_count '3줄 · 3자 (선택 3자)' || return 1
+  key Tab
+  # 줄마다 공백 2개 (spaces-2). 선택 시작 자리에 넣은 첫 줄 공백은 선택 밖에 남는다 (GTK 표지 자리) → 실제 선택 7자.
+  expect_count '3줄 · 9자 (선택 7자)' || return 1
+  key shift+Tab
+  expect_count '3줄 · 3자 (선택 3자)' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_count_file
+}
+
+t_char_count_edits() {   # WIN-7, D59: 실행 취소·다시 실행·모두 바꾸기·붙여넣기 뒤에도 글자 수 = 저장된 파일의 글자 수
+  new_case char_count_edits
+  printf -- '- 하나\r\n- 둘 cat\r\ncat cat\r\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home End Return; typ 'abc'
+  key ctrl+z ctrl+z ctrl+shift+z
+  key ctrl+h; wait_log '찾기 열기: 바꾸기' || return 1
+  typ 'cat'; key Tab; typ 'dog x'
+  click_at "$REPL_ALL_X" "$REPL_ROW_Y"
+  wait_log '찾기: 모두 바꾸기' || return 1
+  key ctrl+h; sleep 0.2
+  key ctrl+End shift+Up ctrl+c End ctrl+v
+  key ctrl+Home Delete BackSpace
+  sleep 0.3
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_count_file
+}
+
+t_char_count_first_frame() {   # WIN-7, D59: 첫 프레임부터 맞는 줄 수·글자 수 (창을 띄우기 전에 문구를 넣는다)
+  new_case char_count_first_frame
+  printf '# 제목\n한글 abc\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  local before; before=$(sed -n '1,/첫 프레임/p' "$T/log")
+  grep -aqF '안내 줄 글자 수 칸: 0 (마크다운 · 2줄 · 10자)' <<<"$before" ||
+    { echo "  첫 프레임 전에 글자 수 문구가 없음: $(grep -a '안내 줄 글자 수 칸' "$T/log" | head -2)"; return 1; }
+  key shift+Escape; wait_exit; expect_rc 0
+}
+
+t_char_count_narrow_big() {   # WIN-7, D59: 가장 좁은 창에서 1만 자가 넘는 선택도 숫자가 잘리지 않는다 (만 단위로 줄임)
+  new_case char_count_narrow_big
+  write_config <<'EOF'
+[window]
+width = 360
+height = 300
+remember_size = false
+EOF
+  python3 -I -c 'import sys
+open(sys.argv[1],"w").write(("가"*200+"\n")*600)' "$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+a
+  expect_count '600줄 · 120,000자 (선택 120,000자)' || return 1
+  sleep 0.3
+  shot char_count_narrow_big
+  grep -aq '안내 줄 글자 수 칸: .*말줄임' "$T/log" && { echo "  말줄임: $(grep -a '말줄임' "$T/log" | tail -1)"; return 1; }
+  [[ "$(last_level)" == *'선택 12'* ]] ||
+    { echo "  선택 수가 보이지 않음: $(last_level)"; return 1; }
+  key shift+Escape; wait_exit 10; expect_rc 0
+}
+
 t_char_count_narrow() {   # WIN-7, D59: 좁은 창에서는 글자 수 칸의 문구를 줄여 단축키 칩과 겹치거나 잘리지 않고, 창을 넓히지 않는다
   new_case char_count_narrow
   write_config <<'EOF'
@@ -4434,7 +4527,8 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep table_click_big table_click_tall table_grid_gap table_grid_scale_live table_grid_scale_keys table_grid_plain_keys table_grid_startup_scrollbar table_grid_resize
 
   update_notice update_notice_foreign_link update_notice_rate_limit update_check_off update_no_notice update_state_corrupt
-  char_count char_count_crlf char_count_narrow
+  char_count char_count_crlf char_count_narrow char_count_states char_count_indent char_count_edits
+  char_count_first_frame char_count_narrow_big
   find_basic find_replace find_covered find_panel find_preedit_enter find_preedit_open find_preedit_close)
 
 CASES=("$@")

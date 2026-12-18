@@ -174,18 +174,7 @@ fn group_u64(n: u64) -> String {
     group(n as usize)
 }
 
-/// 천 단위 쉼표.
-fn group(n: usize) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
+use crate::counts::group_thousands as group;
 
 /// 너무 커서 넣지 않은 파일 (FILE-4).
 #[derive(Debug, Clone, PartialEq, Eq)]
