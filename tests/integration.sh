@@ -4380,13 +4380,25 @@ t_code_fold_word() {   # MD-14 리뷰 1-3: 접힌 블록 아래 줄 맨 앞에�
   key ctrl+End Up Up Home; sleep 0.4
   key ctrl+Left; sleep 0.4
   typ '@@'; sleep 0.3
-  key ctrl+Home Down Down Down Down Down Down End; sleep 0.4   # 줄 6 (보이는 마지막 내용 줄) 끝
+  # 선택이 있을 때 Shift 없는 Ctrl+←는 선택 앞끝에서 센다 (리뷰 2-1): 블록 아래 줄 맨 앞에서 Shift+End 뒤.
+  key ctrl+End Up Up Home shift+End; sleep 0.4
+  key ctrl+Left; sleep 0.4
+  typ '%%'
+  key ctrl+Return; wait_exit
+  local a c; a=$(grep -n '@@' "$T/p.md" | cut -d: -f1); c=$(grep -n '%%' "$T/p.md" | cut -d: -f1)
+  [[ "$a" == 102 ]] || { echo "  Ctrl+← 뒤 @@가 $a번째 줄 (102여야)"; return 1; }
+  [[ "$c" == 102 ]] || { echo "  선택 뒤 Ctrl+← 뒤 %%가 $c번째 줄 (102여야)"; return 1; }
+  # 접힌 채 Ctrl+→: 여는 펜스와 앞 내용 줄·받침 줄에 낱말이 없으면 GTK는 숨은 가운데 줄을 건너 블록 뒤로 갔다.
+  # 모든 낱말로 세면 첫 가운데 줄(파일 9번째 줄)의 `let` 끝.
+  { printf '앞 글\n```\n'; local i; for i in $(seq 6); do printf '// ----\n'; done
+    for i in $(seq 7 100); do printf 'let v%d = %d;\n' "$i" "$i"; done; printf '```\n뒤 글\n'; } >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home End; sleep 0.4
   key ctrl+Right; sleep 0.4
   typ '##'
   key ctrl+Return; wait_exit
-  local a b; a=$(grep -n '@@' "$T/p.md" | cut -d: -f1); b=$(grep -n '##' "$T/p.md" | cut -d: -f1)
-  [[ "$a" == 102 ]] || { echo "  Ctrl+← 뒤 @@가 $a번째 줄 (102여야)"; return 1; }
-  [[ "$b" == 8 ]] || { echo "  Ctrl+→ 뒤 ##가 $b번째 줄 (8이어야)"; return 1; }
+  local b; b=$(grep -n '##' "$T/p.md" | cut -d: -f1)
+  [[ "$b" == 9 ]] || { echo "  접힌 채 Ctrl+→ 뒤 ##가 $b번째 줄 (9여야): $(grep '##' "$T/p.md")"; return 1; }
 }
 
 t_code_fold_copy() {   # MD-14 리뷰 1-7: Ctrl+A 바로 뒤 Ctrl+C·Ctrl+X도 접힌 줄까지 원문 그대로

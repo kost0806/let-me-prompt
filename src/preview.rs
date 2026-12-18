@@ -638,9 +638,11 @@ pub fn analyze_with_lines(text: &str, mode: FileMode, lines: Vec<Line>) -> Analy
                             b.info[lines.start].block = Some(LineBlock::CodeFence);
                             let last = lines.end - 1;
                             if last > lines.start {
-                                let l = b.lines[last];
-                                let t = src[l.start..l.end].trim_start();
-                                if t.starts_with("```") || t.starts_with("~~~") {
+                                let (o, l) = (b.lines[lines.start], b.lines[last]);
+                                // 여는 펜스와 같은 글자·그 길이 이상이어야 닫는 펜스다 (```` 블록 안의 ``` 줄은 내용).
+                                if fence_open(&src[o.start..o.end])
+                                    .is_some_and(|f| fence_closes(f, &src[l.start..l.end], false))
+                                {
                                     b.info[last].block = Some(LineBlock::CodeFence);
                                 }
                             }
@@ -982,17 +984,13 @@ impl Analysis {
             let last = u.lines.end - 1;
             // 닫는 펜스: 분석이 펜스 줄로 본 줄, 또는 인용·목록 안이라 접두(`> `)가 붙은 펜스 줄. 여는 펜스와 같은 글자로
             // 그 길이 이상이고 뒤에 공백만 있어야 한다 (백틱 4개로 연 블록 안의 백틱 3개 줄, ``` 블록 안의 ~~~ 줄은 내용).
-            let fence = |li: usize| {
+            let line_text = |li: usize| {
                 let l = self.lines[li];
-                let t = text.get(l.start..l.end).unwrap_or("");
-                let t = t.trim_start_matches([' ', '\t', '>']);
-                let c = t.chars().next().filter(|c| *c == '`' || *c == '~')?;
-                let n = t.chars().take_while(|x| *x == c).count();
-                (n >= 3).then_some((c, n, t[n..].trim().is_empty()))
+                text.get(l.start..l.end).unwrap_or("")
             };
-            let fence_like = || match (fence(first), fence(last)) {
-                (Some((c, n, _)), Some((d, m, bare))) => c == d && m >= n && bare,
-                _ => false,
+            let fence_like = || {
+                fence_open(line_text(first))
+                    .is_some_and(|open| fence_closes(open, line_text(last), true))
             };
             let closed = last > first
                 && (self.info[last].block == Some(LineBlock::CodeFence) || fence_like());
@@ -1293,6 +1291,48 @@ pub fn bench_doc_tables(lines: usize, tables: usize) -> String {
         }
     }
     s
+}
+
+/// 여는 펜스 줄이면 (펜스 글자, 길이): 앞의 공백·인용 `>`·목록 표지(`- `, `* `, `+ `, `1. `, `1) `)를 떼고 본다.
+fn fence_open(line: &str) -> Option<(char, usize)> {
+    let mut t = line;
+    loop {
+        let s = t.trim_start_matches([' ', '\t']);
+        if let Some(r) = s.strip_prefix('>') {
+            t = r;
+            continue;
+        }
+        if let Some(r) = s.strip_prefix(['-', '*', '+'])
+            && r.starts_with([' ', '\t'])
+        {
+            t = r;
+            continue;
+        }
+        let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+        if (1..=9).contains(&digits)
+            && let Some(r) = s[digits..].strip_prefix(['.', ')'])
+            && r.starts_with([' ', '\t'])
+        {
+            t = r;
+            continue;
+        }
+        t = s;
+        break;
+    }
+    let c = t.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let n = t.chars().take_while(|x| *x == c).count();
+    (n >= 3).then_some((c, n))
+}
+
+/// 닫는 펜스 줄인가: 여는 펜스 `open`과 같은 글자로 그 길이 이상이고 뒤에 공백만. 앞 공백은 떼고, `quoted`면 인용 `>`도 뗀다.
+fn fence_closes(open: (char, usize), line: &str, quoted: bool) -> bool {
+    let t = if quoted {
+        line.trim_start_matches([' ', '\t', '>'])
+    } else {
+        line.trim_start_matches([' ', '\t'])
+    };
+    let m = t.chars().take_while(|x| *x == open.0).count();
+    m >= open.1 && m >= 3 && t[m * open.0.len_utf8()..].trim().is_empty()
 }
 
 #[cfg(test)]
@@ -2425,6 +2465,36 @@ mod tests {
         t.push_str("> `````\n\n끝");
         let a = folded(&t, 30);
         assert_eq!(a.fold(&a.units[0]).map(|f| f.hidden), Some(35));
+        // 인용 + 목록, 목록 + 인용 안의 블록: 여는 줄의 목록 표지도 떼고 펜스를 본다 (리뷰 2-2).
+        for (open, body, close) in [
+            ("> - ```rust", ">   ", ">   ```"),
+            ("> 1. ````", ">    ", ">    ````"),
+            ("- > ```", "  > ", "  > ```"),
+        ] {
+            for (n, want) in [(40, Some(35)), (30, None)] {
+                let mut t = format!("{open}\n");
+                for i in 0..n {
+                    t.push_str(&format!("{body}let v{i} = {i};\n"));
+                }
+                t.push_str(&format!("{close}\n\n끝"));
+                let a = folded(&t, 30);
+                let u = a
+                    .units
+                    .iter()
+                    .find(|u| u.kind == UnitKind::CodeBlock)
+                    .unwrap();
+                assert_eq!(a.fold(u).map(|f| f.hidden), want, "{open} {n}줄");
+            }
+        }
+        // 인용 밖 닫지 않은 ```` 블록의 마지막 ``` 줄도 내용 (분석도 펜스 줄로 보지 않음, 리뷰 2-5).
+        let mut t = String::from("````\n");
+        for i in 0..40 {
+            t.push_str(&format!("x{i}\n"));
+        }
+        t.push_str("```");
+        let a = folded(&t, 30);
+        assert_eq!(a.fold(&a.units[0]).map(|f| f.hidden), Some(36));
+        assert_ne!(a.info[41].block, Some(LineBlock::CodeFence));
     }
 
     #[test]

@@ -561,13 +561,11 @@ impl Preview {
         this
     }
 
-    /// 원문 줄 범위 끝이 접는 코드 블록(MD-14)이다: 커서 밖이면 접혀 있던 줄이 원문으로 펼쳐진다.
+    /// 원문 줄 범위에 접는 코드 블록(MD-14)이 있다: 커서 밖이면 접혀 있던 줄이 원문으로 펼쳐진다.
     fn raw_folds(analysis: &Analysis, raw: &Range<usize>) -> bool {
-        !raw.is_empty()
-            && analysis
-                .block_unit_of(raw.end - 1)
-                .and_then(|u| analysis.unit(u))
-                .is_some_and(|u| analysis.fold(u).is_some())
+        analysis.units.iter().any(|u| {
+            u.lines.start < raw.end && raw.start < u.lines.end && analysis.fold(u).is_some()
+        })
     }
 
     /// 낱말 단위 커서 이동 (`Ctrl+←/→`): 접은 코드 블록(MD-14) 가운데 줄은 `invisible`이라 GTK의 이동(보이는 낱말만 셈)이
@@ -578,7 +576,11 @@ impl Preview {
             return false;
         }
         let b = v.buffer();
-        let start = b.iter_at_mark(&b.get_insert());
+        let mut start = b.iter_at_mark(&b.get_insert());
+        // Shift 없이 움직일 때 선택이 있으면 GTK처럼 방향 쪽 선택 끝에서 센다 (`gtk_text_view_move_cursor`).
+        if !extend && let Some((a, z)) = b.selection_bounds() {
+            start = if count < 0 { a } else { z };
+        }
         let (mut seen, mut all) = (start, start);
         if count > 0 {
             seen.forward_visible_word_ends(count);
@@ -1215,8 +1217,24 @@ impl Preview {
             // 바뀌었으면 보이는 곳 아래 줄은 유휴 시간에 칠한다 (위 줄은 화면 위치에 영향이 있어 지금).
             // 긴 코드 블록 안 입력·펜스 치기마다 블록 전체의 강조 태그를 다시 붙이지 않게.
             if raw != old_raw {
+                // 접는 코드 블록이 펼쳐지면(MD-14) 보이는 곳 위 원문 줄은 높이만 지금 바꾸고 문법 강조(색)는 미룬다: 줄마다
+                // 강조까지 칠하면 2,000줄 블록에 실행 취소로 들어갈 때 100ms가 넘었다. 남은 줄은 아래 줄마다 칠하기가 맡는다.
+                let mut up = raw.start..near.start.min(raw.end);
+                if mapped && up.len() > 1 && Self::raw_folds(&inner.analysis, &raw) {
+                    self.syntax_only.set(Some([near.clone(), cursor.clone()]));
+                    painted += self.paint_code_runs(&buffer, &mut inner, up.clone(), &raw);
+                    for line in up.clone() {
+                        if !cursor.contains(&line) {
+                            painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
+                        }
+                    }
+                    self.syntax_only.set(None);
+                    self.syntax_deferred.set(false);
+                } else {
+                    up = 0..0;
+                }
                 for line in raw.clone().chain(old_raw.start.min(n)..old_raw.end.min(n)) {
-                    if line < near.start && !cursor.contains(&line) {
+                    if line < near.start && !cursor.contains(&line) && !up.contains(&line) {
                         painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
                     }
                 }
@@ -1520,7 +1538,7 @@ impl Preview {
             .clone()
             .map(|l| self.compute(inner, l, false))
             .collect();
-        self.paint_run(buffer, inner, lines, Style::Invisible, ps);
+        self.paint_run(buffer, inner, lines, &[Style::Invisible], ps);
     }
 
     /// 줄마다 태그가 `style` 하나(줄 전체)뿐인 연속한 줄 `lines`를 한꺼번에 칠한다: 태그를 범위째 떼고 바탕 태그 하나와
@@ -1531,7 +1549,7 @@ impl Preview {
         buffer: &gtk::TextBuffer,
         inner: &mut Inner,
         lines: Range<usize>,
-        style: Style,
+        styles: &[Style],
         ps: Vec<Painted>,
     ) {
         let Some(start) = buffer.iter_at_line(lines.start as i32) else {
@@ -1552,10 +1570,23 @@ impl Preview {
         let next_painted = boundary_after(inner, lines.end - 1);
         self.clear_tags(buffer, &start, &end, next_painted);
         buffer.apply_tag(&self.base_tags[base as usize], &start, &end);
-        if let Some(tag) = self.tags.get(&style) {
-            buffer.apply_tag(tag, &start, &end);
+        for style in styles {
+            if let Some(tag) = self.tags.get(style) {
+                buffer.apply_tag(tag, &start, &end);
+            }
         }
         for (l, p) in lines.zip(ps) {
+            // 줄 일부 구간(인용 줄의 `> ` 기호 등)은 줄마다 붙인다.
+            if p.r.spans.iter().any(|sp| !styles.contains(&sp.style))
+                && let Some(lt) = LineText::get(buffer, l as i32)
+            {
+                for sp in p.r.spans.iter().filter(|sp| !styles.contains(&sp.style)) {
+                    if let Some(tag) = self.tags.get(&sp.style) {
+                        let at = |off: u32| lt.iter(buffer, off, lt.text.len(), "칠하기");
+                        buffer.apply_tag(tag, &at(sp.start), &at(sp.end));
+                    }
+                }
+            }
             inner.applied[l] = Some(p);
             inner.bases[l] = base;
         }
@@ -1570,27 +1601,38 @@ impl Preview {
         lines: Range<usize>,
         raw: &Range<usize>,
     ) -> usize {
-        let plain = |p: &Painted, len: usize| {
-            p.r.spans.len() == 1
-                && p.r.spans[0].style == Style::CodeBlock
-                && p.r.spans[0].start == 0
-                && p.r.spans[0].end as usize == len
-                && p.block_h == 0
-                && p.fold_h == 0
-                && p.pads.is_empty()
-                && !p.note
+        // 덩어리로 칠할 수 있는 줄: 모든 구간이 줄 전체를 덮고(`CodeBlock`, 인용 안이면 `Quote`도) 블록 자리·여백·안내가 없다.
+        // 덩어리로 칠할 수 있는 줄: `CodeBlock`이 줄 전체를 덮고 블록 자리·여백·안내가 없다. 줄 전체 구간(`CodeBlock`, 인용
+        // 안이면 `Quote`)은 덩어리째, 나머지 줄 일부 구간(`> ` 기호)은 줄마다 붙인다 (`paint_run`). 줄 전체 구간이 같은 줄끼리 묶는다.
+        let whole = |p: &Painted, len: usize| -> Option<Vec<Style>> {
+            let full = |sp: &&crate::preview::Span| sp.start == 0 && sp.end as usize == len;
+            let ok =
+                p.r.spans
+                    .iter()
+                    .filter(full)
+                    .any(|sp| sp.style == Style::CodeBlock)
+                    && p.block_h == 0
+                    && p.fold_h == 0
+                    && p.pads.is_empty()
+                    && !p.note;
+            ok.then(|| p.r.spans.iter().filter(full).map(|sp| sp.style).collect())
         };
         let mut painted = 0;
         let mut run: Vec<Painted> = Vec::new();
+        let mut run_styles: Vec<Style> = Vec::new();
         let mut run_start = lines.start;
-        let flush = |inner: &mut Inner, run: &mut Vec<Painted>, at: usize, painted: &mut usize| {
+        let flush = |inner: &mut Inner,
+                     run: &mut Vec<Painted>,
+                     styles: &[Style],
+                     at: usize,
+                     painted: &mut usize| {
             if run.len() > 1 {
                 *painted += run.len();
                 self.paint_run(
                     buffer,
                     inner,
                     at..at + run.len(),
-                    Style::CodeBlock,
+                    styles,
                     std::mem::take(run),
                 );
             }
@@ -1599,16 +1641,19 @@ impl Preview {
         for l in lines {
             let p = self.compute(inner, l, raw.contains(&l));
             let len = inner.analysis.line_len(l);
-            if plain(&p, len) && inner.applied[l].as_ref() != Some(&p) {
-                if run.is_empty() {
-                    run_start = l;
+            match whole(&p, len).filter(|_| inner.applied[l].as_ref() != Some(&p)) {
+                Some(st) => {
+                    if run.is_empty() || st != run_styles {
+                        flush(inner, &mut run, &run_styles, run_start, &mut painted);
+                        run_start = l;
+                        run_styles = st;
+                    }
+                    run.push(p);
                 }
-                run.push(p);
-            } else {
-                flush(inner, &mut run, run_start, &mut painted);
+                None => flush(inner, &mut run, &run_styles, run_start, &mut painted),
             }
         }
-        flush(inner, &mut run, run_start, &mut painted);
+        flush(inner, &mut run, &run_styles, run_start, &mut painted);
         painted
     }
 
