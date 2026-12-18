@@ -1,7 +1,8 @@
 //! 하단 안내 줄 (WIN-7, EXIT-8, EXIT-10, CFG-4, WIN-11, §4.7 안내 줄 상태).
 //!
 //! 상태는 여럿이 동시에 걸릴 수 있다. 보이는 것은 우선순위가 가장 높은 하나 (D36, [`pick_state`]):
-//! 잠깐 알림(IMG-6 "이미지를 저장했어요" 등, 몇 초 뒤 사라짐) > 오류(빨강) > 기록 패널(회색, HIST-5) > 경고(노랑) > 정보(파랑) > 기본(회색).
+//! 잠깐 알림(IMG-6 "이미지를 저장했어요" 등, 몇 초 뒤 사라짐) > 오류(빨강) > 기록 패널(회색, HIST-5) >
+//! 찾기(회색, EDIT-9: 찾기 상자의 입력 칸에 포커스가 있을 때) > 경고(노랑) > 정보(파랑) > 기본(회색).
 //! 잠깐 알림은 방금 한 동작의 결과라 오류 위에도 잠깐 보이고, 사라지면 그 아래 상태(오류가 걸려 있으면 오류)로 돌아간다.
 //! 저장 실패 오류([다시 시도])는 패널 위에서도 보여야 해서 패널보다 위다. 저장 실패 오류는 다시 시도나 닫기 저장이
 //! 성공하면 내린다 ([`HintBar::clear_error`]).
@@ -35,6 +36,13 @@ pub struct HintBar {
     panel_close_chip: gtk::Label,
     /// 기록 패널이 열려 있음 (보관 한도 값).
     panel: RefCell<Option<usize>>,
+    find_box: gtk::Box,
+    find_enter: gtk::Label,
+    /// `Shift+Enter 이전` (찾을 글 칸에서만).
+    find_prev: Vec<gtk::Widget>,
+    find_close: gtk::Label,
+    /// 찾기 상자의 입력 칸에 포커스가 있음 (EDIT-9).
+    find: RefCell<Option<FindHint>>,
     flash_box: gtk::Box,
     flash_ok: gtk::DrawingArea,
     flash_warn: gtk::DrawingArea,
@@ -55,11 +63,22 @@ pub struct HintBar {
 /// [`HintBar::set_done_watch`]에 넘기는 것.
 type DoneWatch = Box<dyn Fn(bool)>;
 
+/// 찾기 상태 (EDIT-9, 시안 Find): 어느 칸에 포커스가 있고 상자를 무엇으로 닫는가.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FindHint {
+    /// 바꿀 글 칸 (`Enter` = 바꾸고 다음). 아니면 찾을 글 칸 (`Enter` = 다음, `Shift+Enter` = 이전).
+    pub replace_field: bool,
+    /// 닫는 단축키 표기 (찾기 `Ctrl+F`, 바꾸기 `Ctrl+H`).
+    pub close: &'static str,
+}
+
 /// 잠깐 알림의 종류.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlashKind {
-    /// 파란색 + 체크 (이미지 저장, IMG-6).
+    /// 파란색 + 체크 (이미지 저장, IMG-6). 보이는 동안 상단 바의 이미지·파일 버튼을 강조한다.
     Done,
+    /// 파란색 + 체크, 버튼 강조 없음 (찾아 바꾸기 "N곳을 바꿨어요", EDIT-9).
+    Changed,
     /// 노란색 + 경고 (이미지가 아닌 파일 거절 등).
     Warn,
 }
@@ -198,6 +217,33 @@ impl HintBar {
         }
         panel_box.set_visible(false);
         root.append(&panel_box);
+        // 찾기 (EDIT-9, 시안 Find): "찾기 · 마크다운 원문에서" + Enter 다음 · Shift+Enter 이전 · Ctrl+F 닫기.
+        let find_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        find_box.set_hexpand(true);
+        let find_label = gtk::Label::new(Some("찾기 · 마크다운 원문에서"));
+        find_label.add_css_class("lmp-hist-hint");
+        find_box.append(&find_label);
+        find_box.append(&spacer());
+        find_box.append(&kbd("Enter"));
+        let find_enter = gtk::Label::new(Some("다음"));
+        find_box.append(&find_enter);
+        let sep = gtk::Label::new(Some("·"));
+        sep.add_css_class("lmp-sep");
+        let prev_chip = kbd("Shift+Enter");
+        let prev_label = gtk::Label::new(Some("이전"));
+        let find_prev: Vec<gtk::Widget> =
+            vec![sep.upcast(), prev_chip.upcast(), prev_label.upcast()];
+        for w in &find_prev {
+            find_box.append(w);
+        }
+        let sep = gtk::Label::new(Some("·"));
+        sep.add_css_class("lmp-sep");
+        find_box.append(&sep);
+        let find_close = kbd("Ctrl+F");
+        find_box.append(&find_close);
+        find_box.append(&gtk::Label::new(Some("닫기")));
+        find_box.set_visible(false);
+        root.append(&find_box);
         // 잠깐 알림 (IMG-6, 시안 ImagePaste): 아이콘 + 문장 + [Ctrl+Z 되돌리기].
         let flash_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         flash_box.set_hexpand(true);
@@ -230,6 +276,11 @@ impl HintBar {
             panel_label,
             panel_close_chip,
             panel: RefCell::new(None),
+            find_box,
+            find_enter,
+            find_prev,
+            find_close,
+            find: RefCell::new(None),
             default_box,
             count,
             chips: vec![(save_chip, discard_chip), (warn_save, warn_discard)],
@@ -278,6 +329,26 @@ impl HintBar {
             self.panel_close_chip.set_text(close);
         }
         *self.panel.borrow_mut() = limit;
+        self.refresh();
+    }
+
+    /// 찾기 상태 (EDIT-9): 찾기 상자의 입력 칸에 포커스가 있는 동안. `None`이면 끈다.
+    pub fn set_find(&self, find: Option<FindHint>) {
+        if *self.find.borrow() == find {
+            return;
+        }
+        if let Some(f) = find {
+            self.find_enter.set_text(if f.replace_field {
+                "바꾸고 다음"
+            } else {
+                "다음"
+            });
+            for w in &self.find_prev {
+                w.set_visible(!f.replace_field);
+            }
+            self.find_close.set_text(f.close);
+        }
+        *self.find.borrow_mut() = find;
         self.refresh();
     }
 
@@ -374,6 +445,7 @@ impl HintBar {
             self.flash.borrow().is_some(),
             self.error.borrow().is_some(),
             self.panel.borrow().is_some(),
+            self.find.borrow().is_some(),
             !self.warnings.borrow().is_empty(),
             self.info.borrow().is_some(),
         )
@@ -429,6 +501,7 @@ impl HintBar {
         }
         self.default_box.set_visible(state == "default");
         self.panel_box.set_visible(state == "panel");
+        self.find_box.set_visible(state == "find");
         self.error_box.set_visible(state == "error");
         self.warn_box.set_visible(state == "warning");
         self.info_box.set_visible(state == "info");
@@ -455,7 +528,7 @@ impl HintBar {
             }
             "notice" => {
                 if let Some(f) = self.flash.borrow().as_ref() {
-                    let done = f.kind == FlashKind::Done;
+                    let done = f.kind != FlashKind::Warn;
                     self.root.add_css_class("lmp-notice");
                     self.root
                         .add_css_class(if done { "lmp-info" } else { "lmp-warn" });
@@ -481,11 +554,12 @@ impl HintBar {
     }
 }
 
-/// 보이는 상태 (D36): 잠깐 알림 > 오류 > 기록 패널 > 경고 > 정보 > 기본.
+/// 보이는 상태 (D36, D55): 잠깐 알림 > 오류 > 기록 패널 > 찾기 > 경고 > 정보 > 기본.
 pub fn pick_state(
     flash: bool,
     error: bool,
     panel: bool,
+    find: bool,
     warning: bool,
     info: bool,
 ) -> &'static str {
@@ -495,6 +569,8 @@ pub fn pick_state(
         "error"
     } else if panel {
         "panel"
+    } else if find {
+        "find"
     } else if warning {
         "warning"
     } else if info {
@@ -511,14 +587,27 @@ mod tests {
     #[test]
     fn priority() {
         // 잠깐 알림은 오류 위에 잠깐 보이고 (L4), 사라지면 오류로 돌아간다.
-        assert_eq!(pick_state(true, true, true, true, true), "notice");
-        assert_eq!(pick_state(false, true, true, true, true), "error");
-        assert_eq!(pick_state(false, false, true, true, true), "panel");
-        assert_eq!(pick_state(false, false, false, true, true), "warning");
-        assert_eq!(pick_state(false, false, false, false, true), "info");
-        assert_eq!(pick_state(false, false, false, false, false), "default");
+        assert_eq!(pick_state(true, true, true, true, true, true), "notice");
+        assert_eq!(pick_state(false, true, true, true, true, true), "error");
+        assert_eq!(pick_state(false, false, true, true, true, true), "panel");
+        assert_eq!(pick_state(false, false, false, true, true, true), "find");
+        assert_eq!(
+            pick_state(false, false, false, false, true, true),
+            "warning"
+        );
+        assert_eq!(pick_state(false, false, false, false, false, true), "info");
+        assert_eq!(
+            pick_state(false, false, false, false, false, false),
+            "default"
+        );
         // 오류를 내리면 그 아래 상태.
-        assert_eq!(pick_state(false, false, false, true, false), "warning");
-        assert_eq!(pick_state(true, false, true, false, false), "notice");
+        assert_eq!(
+            pick_state(false, false, false, false, true, false),
+            "warning"
+        );
+        assert_eq!(pick_state(true, false, true, false, false, false), "notice");
+        // 찾기 칸에 포커스가 있어도 "N곳을 바꿨어요" 알림과 저장 실패 오류는 보인다.
+        assert_eq!(pick_state(true, false, false, true, false, false), "notice");
+        assert_eq!(pick_state(false, true, false, true, false, false), "error");
     }
 }

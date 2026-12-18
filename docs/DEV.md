@@ -36,6 +36,8 @@ M1 MVP 중 1a(창·종료·저장·기록)와 1b(라이브 프리뷰, 이미지 
 - 업데이트 (M4-C): `lmp update`·`--check`·`--rollback`, 편집 창 하루 한 번 새 버전 알림 (UPD-1~6, D37·D38). 리뷰 보강 D42. "업데이트" 절.
 - M4 리뷰 수정, 문법 강조 쪽 (D43 ①②): 커밋 메시지 모드 코드 블록 패닉(16절), 한 번에 동기로 칠하는 줄 수 상한과 줄 태그 떼기의 제곱 비용(9절),
   첫 칠하기 맨 위 강조, 훑기 끝 캐시 정리, 설정 창 파일 넣기 한도 상한 512KB·20,000줄(17절).
+- 찾기·바꾸기 (EDIT-9, D55): 편집 영역 오른쪽 위 상자, `Ctrl+F`·`Ctrl+H`·상단 바 찾기 버튼, 원문에서 찾기, 결과 칠하기(표 격자 칸 포함),
+  모두 바꾸기 알림. 18절.
 
 아직 없는 것: TBL-4(표 정렬 명령, P2), IMG-8(P2),
 강조색 따라가기(CFG-5), 초성 검색(HIST-9 일부, P2).
@@ -88,13 +90,13 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (278개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (295개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 python3 -I tests/release_version_test.py   # 릴리스 버전 계산(tools/release_version.py, D48·D51). cargo 빌드·시험 뒤에 (오프라인 cargo metadata, 리눅스 crate만: --filter-platform)
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (154개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (161개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개·찾기·바꾸기 7개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -171,6 +173,7 @@ src/
   preview.rs     라이브 프리뷰 분석: 원문 → 줄별 스타일 구간 목록 (MD-*, MD-R2·R4)
   images.rs      이미지 순수 로직: 파일 이름·링크·넣을 글·경로 풀기·저장·정리 (IMG-1~7, 15절)
   files.rs       파일 넣기 순수 로직: 읽기·제한·UTF-8 판정, 경로 줄·펜스·`@/경로`, 줄 끝, 조각 잇기 (FILE-1~5, 17절)
+  find.rs        찾기 순수 로직: 원문에서 찾기(대소문자 접기), 다음·이전, 개수 문구, 선택으로 검색어, 상자에 가린 만큼 (EDIT-9, 18절)
   lang.rs        코드 블록 언어 표 (확장자·펜스 이름. 지금은 파일 넣기용 최소판, SYN-* 때 바뀜)
   table.rs       표 모델(셀 글자·원문 위치·정렬), 열 너비 맞추기, 격자 기하·클릭 판정, 원문 칸 맞춤 계산 (TBL-1~3)
   single.rs      설정 창 하나만: 잠금 파일 + unix 소켓 (SET-1)
@@ -194,6 +197,7 @@ src/
   ui/x11.rs        X11 배치 (포인터 모니터 작업 영역 가운데, 최소 Xlib)
   ui/behavior.rs   TextView 보조 동작 (리스트 이어쓰기, Tab), 조합 문자열 추적
   ui/history_panel.rs 기록 패널 (HIST-3~6): 검색 창·목록(GtkListView)·읽기 전용 미리 보기·버튼
+  ui/find.rs       찾기·바꾸기 상자 (EDIT-9): 칸·버튼·키, 지금 결과 고르기, 바꾸기, 가린 결과 밀기 (18절)
   ui/preview.rs    라이브 프리뷰 GTK 계층: 바뀐 줄만 태그 다시 칠하기, 장식·블록 그리기, 체크박스·블록 클릭, 화면 튐 보정
   ui/blocks.rs     블록 대체 표시물(BlockView)과 캐시, 표 격자(Pango 측정·그리기·클릭 → 원문 위치)
   ui/textview.rs   GtkTextView 하위 클래스 (snapshot_layer로 장식을 그림)
@@ -936,9 +940,9 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
 
 ### 12. 안내 줄 상태와 시작 뒤 확인 (CFG-4, WIN-11)
 
-- `ui/hintbar.rs`: 우선순위 **잠깐 알림(IMG-6, 15절) > 오류 > 기록 패널(HIST-5, 14절) > 경고(노랑) > 정보(파랑, 두 줄: 문구 + 명령 + [명령 복사], 명령이 없으면 문구만, D47) > 기본(단축키 칩)**
+- `ui/hintbar.rs`: 우선순위 **잠깐 알림(IMG-6, 15절) > 오류 > 기록 패널(HIST-5, 14절) > 찾기(EDIT-9, 18절) > 경고(노랑) > 정보(파랑, 두 줄: 문구 + 명령 + [명령 복사], 명령이 없으면 문구만, D47) > 기본(단축키 칩)**
   (D36, 순수 함수 `hintbar::pick_state`, 단위 테스트 `hintbar::tests::priority`).
-  칩 글자는 설정의 단축키. 상태 이름(로그 "안내 줄 상태: …")은 `notice`/`error`/`panel`/`warning`/`info`/`default`.
+  칩 글자는 설정의 단축키. 상태 이름(로그 "안내 줄 상태: …")은 `notice`/`error`/`panel`/`find`/`warning`/`info`/`default`.
   잠깐 알림은 방금 한 동작의 결과라 몇 초 동안 오류 위에도 보이고, 사라지면 그 아래 상태(오류가 걸려 있으면 오류, 패널이 열려 있으면 패널 안내)로 돌아간다.
   예전에는 오류가 맨 위라 저장 실패가 한 번 뜨면 그 뒤 모든 알림이 가려졌다 (G2, L4). 저장 실패 오류는 패널보다 위(패널 위에서도 [다시 시도]가 보이게).
   오류는 닫기 저장(다시 시도 포함)이 성공하면 `HintBar::clear_error`로 내린다 (D36).
@@ -1539,6 +1543,87 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
   넣은 코드 블록은 펜스 언어가 붙으므로 문법 강조가 그대로 칠한다 (`syntax_inserted_file` 통합 테스트).
 - 합치기(M4) 설정 창 일반 페이지: 모양(문법 강조 스위치 포함) → 창 → 업데이트 차례. 업데이트 절은 창 절 아래라 처음 화면에서는
   스크롤해야 보이고, 위쪽 좌표는 그대로다 (마지막 크기 기억 스위치 (531, 475)). 맨 아래로 스크롤하면 새 버전 확인 스위치는 (531, 503).
+
+### 18. 찾기·바꾸기 (EDIT-9, D55)
+
+시안: UI 시안 캔버스의 찾기·바꾸기 **안 B** (오른쪽 위 상자, `Find.dc.html`). 안 A(상단 바 아래 막대)와 견줘 B로 정했다 (D55).
+
+#### 파일
+
+- `src/find.rs` (순수, 단위 시험): 위치는 모두 **글자(char) 단위**다 (GtkTextBuffer 오프셋과 같음).
+  - `find_all(text, query, case_sensitive)`: 겹치지 않게 앞에서부터. 대소문자 무시는 글자 하나가 소문자 **한 글자**로 바뀔 때만 접는다
+    (`İ`처럼 두 글자가 되는 것은 그대로): 접은 글과 원문의 위치가 1:1이어야 결과 자리가 원문 자리다. 개수 한도 없이 모두 센다
+    (다음·이전·바꾸기가 문서 끝까지 닿게. 처음에는 9,999개에서 멈췄는데 그 뒤 결과로 갈 수 없었다: 리뷰 3).
+  - `first_from(hits, at)`(at 이후 첫 결과, 없으면 처음으로), `step(hits, sel, forward)`(돈다), `index_of(hits, sel)`(선택이 결과인가).
+  - `count_label`: `""`(검색어 없음) · "결과 없음" · `2/5` · `5개`(선택이 결과가 아님). 칸이 좁으면 끝이 `…`로 줄어든다.
+  - `seed_from_selection`: 한 줄이고 1~200글자인 선택만 검색어로. `after_replace`: 바꾼 뒤 다음 결과를 찾을 자리(바꾼 글 끝).
+  - `cover_shift(runs, box, gap)`: 지금 결과의 글자 띠들이 상자와 겹치면 내려야 할 px.
+- `src/ui/find.rs` (`FindBar`): 상자 위젯과 동작. `src/ui/mod.rs`가 `gtk::Overlay`(`edit_area`)로 스크롤 창 위에 올리고
+  (`halign End`, `valign Start`, 오른쪽 14px = 스크롤 막대 자리), 단축키·상단 바 버튼·안내 줄·잠깐 알림·기록 패널과 잇는다 (`Editor::attach_find`).
+- `src/ui/preview.rs`: `set_find_marks(Some(FindMarks { hits, current }))`로 결과를 받아 BelowText 층에 칠한다.
+  원문 줄과 렌더링된 줄은 결과 글자마다 `iter_location`으로 띠를 만들어 칠하고(지금 결과는 선택 색이라 건너뜀),
+  격자로 접은 블록(표)은 `BlockView::draw_marked`에 (블록 안 줄 번호, 줄 안 바이트 범위)를 넘겨 셀 글자 아래에 칠한다
+  (`table::Cell::display_range`가 원문 바이트 → 셀 표시 글자 바이트). 코드 블록 등 접히지 않은 블록은 보통 줄과 같다.
+  인라인 코드 배경은 글자 태그(`Style::Code`)라 GTK가 BelowText 층 **위에** 그린다. 불투명하면 인라인 코드 안의 결과가 가려지므로
+  `theme::code_tag_bg`가 편집 영역 배경 위에서 `code_bg`가 되는 반투명 색을 만든다 (원문 줄 배경 위에서는 그 색이 살짝 비침).
+- `src/ui/hintbar.rs`: 찾기 상태(`set_find(Some(FindHint))`)와 잠깐 알림 `FlashKind::Changed`(모두 바꾸기, 파란색 + 체크).
+- `src/theme.rs`: `find_match`·`find_border`·`find_shadow`·`find_btn_bg`와 `find_css`. 단위 시험 `find_match_contrast`:
+  결과 배경 위 본문 글자 7:1 이상, 다른 글자 색은 선택 색 위에서보다 덜 읽히지 않게.
+
+#### 동작
+
+- **열기**: `Ctrl+F` = 찾기, `Ctrl+H` = 찾아 바꾸기, 상단 바 찾기 버튼(열려 있으면 닫기). 창의 캡처 단계 단축키(`attach_shortcuts`의
+  `find_mode`)가 받는다. 기록 패널이 열려 있거나 닫는 중(조합 확정·이미지 저장 대기 포함)이면 아무 일도 없다.
+  편집 영역에서 한글을 조합하는 중이면 `image_input.settle_then("찾기 열기", …)`로 먼저 확정한다 (D43 ③과 같은 길).
+  선택이 한 줄·200글자 이하이면 그 글로 연다(로그 "찾기 열기: 찾기 (선택한 글)"). 바꾸기 모드에서 찾을 글이 있으면 바꿀 글 칸으로 간다.
+- **칸에서 단축키**: 같은 모드의 단축키 = 닫기, 다른 쪽 = 모드 바꾸기. 상자의 칸에 포커스가 있으면 `Alt+↑↓`(HIST-9)는 칸 몫이다.
+  예전 설정 파일이 `Ctrl+H`를 다른 동작에 지정했으면 그 동작이 먼저다 (`action_for`가 먼저 돈다). 설정 창은 새로 지정하지 못하게 막는다
+  (`Shortcuts::check`, "Ctrl+H은(는) 찾아 바꾸기와(과) 겹쳐요"). `Ctrl+F`는 원래 예약 키다.
+- **지금 결과 = 버퍼 선택** (`select_range(끝, 처음)`): 선택 색으로 보이고, 그 줄은 커서가 있는 줄처럼 원문으로 펼쳐진다.
+  열린 동안은 버퍼를 PRIMARY 선택 클립보드에서 떼어 둔다(`remove_selection_clipboard`, 닫을 때 `add_selection_clipboard`):
+  칸이 글을 고르면(포커스·모두 고르기) PRIMARY를 가져가고, 그러면 GtkTextBuffer가 자기 선택을 풀어 지금 결과가 사라진다
+  (선택한 글로 다시 열기·칸 사이 `Tab`에서 "2/5"가 "5개"로 바뀌던 문제). 그동안 문서에서 고른 글은 가운데 클릭 붙여넣기에 쓰이지 않는다.
+  고른 뒤 `Preview::follow_selection`(키로 옮긴 것처럼 따라가기)과, 보이지 않으면 `scroll_to_mark(…, 0.5)`로 가운데에.
+  사용자가 편집 영역에서 커서를 옮기면 그 자리가 다음 찾기의 기준(`anchor`)이 되고 개수는 `5개`로.
+- **가린 결과**: 고른 뒤 틱 콜백(`watch_cover`)이 스크롤이 2프레임 멈추기를(최대 90프레임) 기다렸다가 상자 영역(`compute_bounds`)과
+  결과 띠를 견준다. 겹치면 그만큼 위로 스크롤하고, 문서 맨 위라 모자라면 `Preview::add_top_room`으로 위 여백을 더한다
+  (로그 "찾기: 상자에 가린 결과를 Npx 내림 (위 여백 +M)"). 더한 여백은 스크롤하면 접히고(`fold_extras`, 9절) 닫을 때 `release_top_room`이 되돌린다.
+- **새로 세기**: 검색어·대소문자 구분이 바뀌면 바로, 문서가 바뀌면(`changed`) 유휴 시간에 한 번. 같은 (검색어, 구분)이고 문서가 그대로면
+  다시 찾지 않는다. 상태가 바뀔 때마다 로그 `찾기: "검색어" 2/5`.
+- **바꾸기**: [바꾸기]·바꿀 글 칸 `Enter`는 선택이 결과일 때만 바꾸고(아니면 다음 결과로 가기만) `after_replace` 자리에서 다음 결과를 고른다.
+  [모두 바꾸기]는 끝까지 찾아 뒤에서부터 바꾸고 한 사용자 동작으로 묶는다(실행 취소 한 번). 바꾼 수만큼 `doc_undo`를 세어 두고,
+  칸에서 `Ctrl+Z`는 그동안 문서를 되돌린다(로그 "찾기: 칸에서 Ctrl+Z → 문서 되돌리기"). 칸 글을 고치면 칸의 되돌리기로 돌아간다.
+  모두 바꾸기 뒤 잠깐 알림 "N곳을 바꿨어요" + `Ctrl+Z` 되돌리기. 문서를 바꿀 수 없을 때(닫는 중·넣기의 조합 확정 대기)는 바꾸지 않는다 (상태를 다시 보일 때 버튼도 끈다).
+- **키**: 칸에서 `Enter` = 다음, `Shift+Enter` = 이전(바꿀 글 칸에서는 `Enter` = 바꾸고 다음), 조합 중이면 `Enter`는 입력기로
+  (로그 "찾기: 조합 중 Enter → 입력기", 기록 검색과 같음). 바꾸기 모드의 `Tab`/`Shift+Tab`은 두 칸 사이. `Esc` 단독은 아무 일도 없다 (EXIT-3).
+  `Ctrl+Enter`·`Shift+Esc`는 칸에서도 저장·버리고 닫기.
+- **붙여넣기**: 칸에 글자 없는 클립보드(그림·파일만)는 넣지 않고 경고 알림 "찾기 칸에는 글자만 붙여 넣을 수 있어요.".
+- **칸에서 조합 중 닫기·모드 바꾸기** (`FindBar::settle_then`): 포커스를 옮기기 전에 칸의 조합을 칸에 확정한다. GNOME Wayland text-input은
+  늦게 온 확정을 그때 포커스가 있는 위젯에 넣으므로(D43 ⑪) 그냥 닫으면 선택된 지금 결과를 조합 글자로 덮어쓴다. GtkText는 공개 reset이 없어
+  커서 자리를 다시 고르는 것(`select_region(pos, pos)`)으로 입력기를 reset하고, `PREEDIT_COMMIT_WAIT`(150ms)까지 칸 글이 바뀌기를 기다린다.
+  안 바뀌면(확정하지 않고 지우는 입력기) 조합 문자열을 칸에 직접 넣는다(유니코드 입력 문자열은 빼기, D32). 기다리는 동안 다른 닫기·모드 요청은 버리고,
+  기록 열기는 이것과 편집 영역 확정(`image_input.settle_then`)을 차례로 기다린다. 버튼([바꾸기]·[모두 바꾸기])은 포커스를 가져가지 않으므로
+  바꿀 글에 조합 중인 글자를 넣어 쓴다(찾을 글도 같음). 문서를 바꿀 수 없을 때 칸의 `Ctrl+Z`는 아무 일도 하지 않는다.
+- **닫기**: 칠한 결과와 더한 위 여백을 거두고 편집 영역으로 포커스를 돌린다(선택은 지금 결과에 남음). 검색어는 다음에 열 때 그대로.
+  기록 패널을 열면 먼저 닫는다 (`open_history_now`).
+
+#### 테스트
+
+- 단위: `find::tests` 10개, `table::tests::display_range_for_find_marks`, `theme::tests::find_match_contrast`·`code_tag_bg_matches_over_editor`, `shortcut::tests::conflicts_between_actions`(Ctrl+H),
+  `hintbar::tests::priority`(찾기 자리).
+- 통합 6개 (`tests/integration.sh`): `find_basic`(Enter·Shift+Enter 돌기, Esc 무시, Aa, 닫은 뒤 선택 덮어쓰기),
+  `find_replace`(Tab, 바꾸고 다음, 모두 바꾸기 알림, 칸에서 Ctrl+Z), `find_covered`(첫 줄 오른쪽 결과 → 위 여백, 닫으면 되돌림),
+  `find_panel`(상단 바 버튼, 기록 패널이 닫음, 패널 동안 Ctrl+F 무시), `find_preedit_enter`(칸에서 `Ctrl+Shift+U` 조합 중 Enter),
+  `find_preedit_open`(편집 영역에서 데드 키 조합 중 Ctrl+F → 먼저 확정), `find_preedit_close`(칸에서 데드 키 조합 중 모드 바꾸기·닫기 → 칸에 확정, 문서 그대로).
+- 좌표 (창 기준, 600px 창): 찾기 버튼 (396, 21) — 파일 넣기 버튼 왼쪽에 넣어 다른 버튼 좌표는 그대로. 상자 첫 줄 y 57(`Aa` x 426),
+  둘째 줄 y 86([모두 바꾸기] x 540). 상자 배치를 바꾸면 `FIND_*`·`REPL_*` 상수를 다시 잴 것.
+- 상자 높이가 바뀌면(열기·모드 바꾸기, `set_mode`) 지금 결과가 가리는지 다시 본다 (`watch_cover`).
+
+#### 알려진 한계
+
+- 정규식·낱말 단위 찾기·선택 안에서만 찾기는 없다. 찾는 대상은 원문이라 렌더링된 글(기호를 숨긴 글)과 다르게 맞을 수 있다 (D55).
+- 상자는 지금 결과만 비켜 간다. 다른 결과나 보통 글은 상자 밑에 가릴 수 있다 (VS Code와 같음).
+- ibus-hangul 조합 중 Enter·단축키는 실기기에서 볼 것 (CHECKLIST).
 
 ## 설치·배포 (5단계: INS-1~6, D27)
 

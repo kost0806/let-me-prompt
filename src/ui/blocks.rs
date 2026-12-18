@@ -29,7 +29,12 @@ pub struct BlockColors {
     pub head_bg: gdk::RGBA,
     /// 보조 글자 (이미지 설명).
     pub muted: gdk::RGBA,
+    /// 찾기 결과 바탕 (EDIT-9).
+    pub find: gdk::RGBA,
 }
+
+/// 블록에 칠할 찾기 결과 (EDIT-9): (단위 첫 줄부터 센 줄, 줄 안 원문 바이트 범위).
+pub type Marks = [(usize, std::ops::Range<u32>)];
 
 /// 블록 대체 표시물 하나. 좌표는 블록 왼쪽 위 기준 px.
 pub trait BlockView {
@@ -37,6 +42,11 @@ pub trait BlockView {
     fn height(&self) -> i32;
     /// 그리기. `(x, y)`는 블록 왼쪽 위 (버퍼 좌표).
     fn draw(&self, snap: &gtk::Snapshot, x: f32, y: f32, c: &BlockColors);
+    /// 찾기 결과(`marks`)를 글자 아래에 칠하며 그리기 (EDIT-9). 결과를 보일 수 없는 블록(이미지)은 그냥 그린다.
+    fn draw_marked(&self, snap: &gtk::Snapshot, x: f32, y: f32, c: &BlockColors, marks: &Marks) {
+        let _ = marks;
+        self.draw(snap, x, y, c);
+    }
     /// 블록 안 좌표 → 원문 위치 `(단위 첫 줄부터 센 줄, 줄 안 바이트)` (MD-R6).
     fn hit(&self, x: f64, y: f64) -> (usize, u32);
     /// 단위 안 줄(단위 첫 줄부터 센 번호)이 블록 안에서 보이는 y. 커서 줄 위치 고정에 쓴다.
@@ -303,12 +313,9 @@ fn cell_attrs(cell: &Cell, mono: &str, accent: &gdk::RGBA) -> pango::AttrList {
     attrs
 }
 
-impl BlockView for TableBlock {
-    fn height(&self) -> i32 {
-        (self.margin_top + self.grid.height() + self.margin_bottom).ceil() as i32
-    }
-
-    fn draw(&self, snap: &gtk::Snapshot, x: f32, y: f32, c: &BlockColors) {
+impl TableBlock {
+    /// 격자 그리기: 머리글 배경 → 찾기 결과 바탕 → 글자 → 테두리.
+    fn paint(&self, snap: &gtk::Snapshot, x: f32, y: f32, c: &BlockColors, marks: &Marks) {
         let g = &self.grid;
         let (x0, y0) = (x as f64, y as f64 + self.margin_top);
         let w = g.width() as f32;
@@ -320,6 +327,29 @@ impl BlockView for TableBlock {
         if g.row_y.len() > 1 {
             snap.append_color(&c.head_bg, &rect(0.0, 0.0, w as f64, g.row_y[1] + 1.0));
         }
+        // 찾기 결과 (EDIT-9): 셀 글자 아래에.
+        for (rel, src) in marks {
+            let Some(ri) = self.row_lines.iter().position(|(l, _)| l == rel) else {
+                continue;
+            };
+            for (ci, v) in self.rows[ri].iter().enumerate() {
+                let Some(r) = v.cell.display_range(src.clone()) else {
+                    continue;
+                };
+                let (cx, cy, _, _) = g.content(ri, ci);
+                for (lx, ly, lw, lh) in text_segments(&v.layout, r) {
+                    let rr = graphene::Rect::new(
+                        (x0 + cx + lx) as f32 - 1.0,
+                        (y0 + cy + ly) as f32,
+                        lw as f32 + 2.0,
+                        lh as f32,
+                    );
+                    snap.push_rounded_clip(&gtk::gsk::RoundedRect::from_rect(rr, 2.0));
+                    snap.append_color(&c.find, &rr);
+                    snap.pop();
+                }
+            }
+        }
         // 글자.
         for (ri, views) in self.rows.iter().enumerate() {
             for (ci, v) in views.iter().enumerate() {
@@ -329,7 +359,7 @@ impl BlockView for TableBlock {
                 snap.translate(&graphene::Point::new((x0 + cx) as f32, (y0 + cy) as f32));
                 snap.append_layout(&v.layout, &c.text);
                 for s in &v.strikes {
-                    for (lx, ly, lw) in strike_segments(&v.layout, s.clone()) {
+                    for (lx, ly, lw, _) in text_segments(&v.layout, s.clone()) {
                         snap.append_color(
                             &c.text,
                             &graphene::Rect::new(
@@ -353,6 +383,20 @@ impl BlockView for TableBlock {
             snap.append_color(&c.border, &rect(0.0, *ry, w as f64, 1.0));
         }
         snap.append_color(&c.border, &rect(0.0, g.height() - 1.0, w as f64, 1.0));
+    }
+}
+
+impl BlockView for TableBlock {
+    fn height(&self) -> i32 {
+        (self.margin_top + self.grid.height() + self.margin_bottom).ceil() as i32
+    }
+
+    fn draw(&self, snap: &gtk::Snapshot, x: f32, y: f32, c: &BlockColors) {
+        self.paint(snap, x, y, c, &[]);
+    }
+
+    fn draw_marked(&self, snap: &gtk::Snapshot, x: f32, y: f32, c: &BlockColors, marks: &Marks) {
+        self.paint(snap, x, y, c, marks);
     }
 
     fn hit(&self, x: f64, y: f64) -> (usize, u32) {
@@ -402,8 +446,8 @@ impl BlockView for TableBlock {
     }
 }
 
-/// 레이아웃 안 바이트 범위의 화면 줄별 (x, 그 줄 위 y, 너비) (레이아웃 기준 px).
-fn strike_segments(layout: &pango::Layout, r: std::ops::Range<usize>) -> Vec<(f64, f64, f64)> {
+/// 레이아웃 안 바이트 범위의 화면 줄별 (x, 그 줄 위 y, 너비, 줄 높이) (레이아웃 기준 px). 취소선과 찾기 결과.
+fn text_segments(layout: &pango::Layout, r: std::ops::Range<usize>) -> Vec<(f64, f64, f64, f64)> {
     let mut out = Vec::new();
     let mut it = layout.iter();
     loop {
@@ -416,7 +460,7 @@ fn strike_segments(layout: &pango::Layout, r: std::ops::Range<usize>) -> Vec<(f6
                 let xa = line.index_to_x(a as i32, false);
                 let xb = line.index_to_x(b as i32, false);
                 let (x0, x1) = (xa.min(xb), xa.max(xb));
-                out.push((px(lr.x() + x0), px(lr.y()), px(x1 - x0)));
+                out.push((px(lr.x() + x0), px(lr.y()), px(x1 - x0), px(lr.height())));
             }
         }
         if !it.next_line() {

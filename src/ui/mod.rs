@@ -11,6 +11,7 @@ mod appearance;
 mod behavior;
 mod blocks;
 mod checks;
+mod find;
 mod hintbar;
 mod history_panel;
 mod icons;
@@ -173,6 +174,9 @@ struct Editor {
     /// 편집 영역 / 기록 패널을 바꿔 끼우는 자리 (HIST-3).
     stack: gtk::Stack,
     history_btn: gtk::Button,
+    /// 찾기·바꾸기 상자 (EDIT-9, D55): 편집 영역 오른쪽 위에 뜬다.
+    find: Rc<find::FindBar>,
+    find_btn: gtk::Button,
     /// 기록 패널. 처음 열 때 만든다 (HIST-8: 시작 시간에 영향 없게 위젯도 미리 만들지 않음).
     panel: RefCell<Option<Rc<HistoryPanel>>>,
     panel_open: Cell<bool>,
@@ -281,6 +285,9 @@ impl Editor {
             .child(&view)
             .build();
         scroll.add_css_class("lmp-scroll");
+        // EDIT-9: 찾기 상자는 편집 영역 위에 겹쳐 뜬다 (오른쪽 위, 위 가장자리에 붙음). 상자는 프리뷰를 붙인 뒤 만든다.
+        let edit_area = gtk::Overlay::new();
+        edit_area.set_child(Some(&scroll));
 
         let hint = HintBar::new();
         hint.set_shortcuts(&sc.save_close.to_string(), &sc.discard_close.to_string());
@@ -288,7 +295,7 @@ impl Editor {
         let stack = gtk::Stack::new();
         stack.set_transition_type(gtk::StackTransitionType::None);
         stack.set_vexpand(true);
-        stack.add_named(&scroll, Some("edit"));
+        stack.add_named(&edit_area, Some("edit"));
         stack.set_visible_child_name("edit");
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.append(&stack);
@@ -345,6 +352,8 @@ impl Editor {
             &state,
             file_opts,
         );
+        let find = find::FindBar::new(&view, &state, preview.clone());
+        edit_area.add_overlay(&find.root);
 
         let ed = Rc::new(Editor {
             app: app.clone(),
@@ -365,6 +374,8 @@ impl Editor {
             opened_size: size,
             stack,
             history_btn: buttons.history.clone(),
+            find,
+            find_btn: buttons.find.clone(),
             panel: RefCell::new(None),
             panel_open: Cell::new(false),
             nav: RefCell::new(None),
@@ -435,6 +446,7 @@ impl Editor {
         }
         // IMG-4: 이미지 버튼 = 파일 선택. 붙여넣기·끌어다 놓기는 ImageInput이 스스로 붙인다.
         ed.attach_images(&buttons.image, &buttons.file);
+        ed.attach_find();
 
         // [명령 복사] (WIN-11).
         buttons_copy(&ed);
@@ -565,6 +577,11 @@ impl Editor {
                     ed.image_input.paste_flipped();
                     glib::Propagation::Stop
                 }
+                None if let Some(mode) = find_mode(&pressed) => {
+                    // EDIT-9: Ctrl+F = 찾기, Ctrl+H = 찾아 바꾸기 (기록 패널이 열린 동안은 아무 일도 없음).
+                    ed.find_key(mode);
+                    glib::Propagation::Stop
+                }
                 None => ed.panel_or_nav_key(keyval, mods),
             }
         });
@@ -604,7 +621,11 @@ impl Editor {
             }
             return glib::Propagation::Proceed;
         }
-        if m == gdk::ModifierType::ALT_MASK && (up || down) && !self.state.composing() {
+        if m == gdk::ModifierType::ALT_MASK
+            && (up || down)
+            && !self.state.composing()
+            && !self.find.focused()
+        {
             self.nav_history(up);
             return glib::Propagation::Stop;
         }
@@ -672,11 +693,16 @@ impl Editor {
         // 편집 영역에서 조합 중이었으면 먼저 확정하고, 확정이 들어온 뒤에 패널을 열어 검색 창에 포커스를 준다 (D43 ⑪, D45 ③).
         // GNOME Wayland text-input은 늦게 온 확정을 그때 포커스가 있는 위젯에 넣으므로, 먼저 검색 창에 포커스를 주면 확정이 검색 창으로 샌다.
         // 그래서 조합 중일 때만 패널이 최대 PREEDIT_COMMIT_WAIT(150ms) 늦게 열린다. 기다리는 동안 패널이 없으므로 패널의 넣기·바꾸기도 없다.
+        // 찾기 상자 칸에서 조합 중이면 그것도 먼저 칸에 확정한다 (패널 검색 창으로 새지 않게, EDIT-9).
         let w = Rc::downgrade(self);
-        self.image_input.settle_then("기록 열기", move |_| {
-            if let Some(ed) = w.upgrade() {
-                ed.open_history_now();
-            }
+        self.find.settle_then("기록 열기", move |_| {
+            let Some(ed) = w.upgrade() else { return };
+            let w = Rc::downgrade(&ed);
+            ed.image_input.settle_then("기록 열기", move |_| {
+                if let Some(ed) = w.upgrade() {
+                    ed.open_history_now();
+                }
+            });
         });
     }
 
@@ -688,6 +714,8 @@ impl Editor {
             let s = self.session.borrow();
             (s.history().cloned(), s.history_enabled())
         };
+        // EDIT-9: 찾기 상자는 닫는다 (패널이 편집 영역 자리를 덮는다).
+        self.find.close();
         self.panel_open.set(true);
         // 패널이 열린 동안 끝난 이미지 작업은 패널이 닫힐 때 넣는다 (D33: 숨은 문서에 몰래 넣지 않음).
         self.image_input.set_hold(true);
@@ -946,6 +974,81 @@ impl Editor {
                     cmd.unwrap_or("없음")
                 ));
                 ed.hint.show_info(&msg, cmd);
+            }
+        });
+    }
+
+    /// 찾기 상자 (EDIT-9): 상단 바 찾기 버튼, 안내 줄, 잠깐 알림, 문서를 바꿔도 되는지.
+    fn attach_find(self: &Rc<Self>) {
+        let w = Rc::downgrade(self);
+        self.find_btn.connect_clicked(move |_| {
+            let Some(ed) = w.upgrade() else { return };
+            if ed.find.is_open() {
+                ed.find.close();
+            } else {
+                ed.find_key(find::Mode::Find);
+            }
+        });
+        let w = Rc::downgrade(self);
+        self.find.set_on_hint(Box::new(move |h| {
+            if let Some(ed) = w.upgrade() {
+                ed.hint.set_find(h);
+            }
+        }));
+        let w = Rc::downgrade(self);
+        self.find.set_on_flash(Box::new(move |changed, msg| {
+            let Some(ed) = w.upgrade() else { return };
+            if !changed {
+                ed.flash_warning(msg);
+                return;
+            }
+            let g = ed.hint.flash(hintbar::FlashKind::Changed, msg, true);
+            let w = Rc::downgrade(&ed);
+            glib::timeout_add_local_once(IMAGE_NOTICE_TIME, move || {
+                if let Some(ed) = w.upgrade() {
+                    ed.hint.end_flash(Some(g));
+                }
+            });
+        }));
+        let w = Rc::downgrade(self);
+        self.find.set_on_toggle(Box::new(move |open| {
+            let Some(ed) = w.upgrade() else { return };
+            let tip = find_tip(open);
+            if open {
+                ed.find_btn.add_css_class("lmp-active");
+            } else {
+                ed.find_btn.remove_css_class("lmp-active");
+            }
+            ed.find_btn.set_tooltip_text(Some(tip));
+            ed.find_btn
+                .update_property(&[gtk::accessible::Property::Label(tip)]);
+        }));
+        let w = Rc::downgrade(self);
+        self.find.set_can_edit(Box::new(move || {
+            w.upgrade().is_some_and(|ed| {
+                !ed.finished.get() && !ed.busy.get() && !ed.image_input.settling()
+            })
+        }));
+    }
+
+    /// `Ctrl+F`·`Ctrl+H`·찾기 버튼 (EDIT-9). 찾기 상자 칸에 포커스가 있으면 상자가 정한다 (같은 모드면 닫기, 다른 모드면 바꾸기).
+    /// 아니면 편집 영역의 조합을 먼저 확정한 뒤 연다 (기록 패널과 같은 까닭: 늦게 온 확정이 찾기 칸으로 새지 않게).
+    fn find_key(self: &Rc<Self>, mode: find::Mode) {
+        if self.panel_open.get() || self.finished.get() || self.busy.get() {
+            return;
+        }
+        if self.find.focused() {
+            self.find.shortcut_in_box(mode);
+            return;
+        }
+        let w = Rc::downgrade(self);
+        self.image_input.settle_then("찾기 열기", move |_| {
+            if let Some(ed) = w.upgrade()
+                && !ed.panel_open.get()
+                && !ed.finished.get()
+                && !ed.busy.get()
+            {
+                ed.find.open(mode);
             }
         });
     }
@@ -1393,11 +1496,33 @@ impl Editor {
 }
 
 struct TopbarButtons {
+    find: gtk::Button,
     close: gtk::Button,
     settings: gtk::Button,
     history: gtk::Button,
     image: gtk::Button,
     file: gtk::Button,
+}
+
+/// 찾기 버튼 툴팁 (EDIT-9): 열려 있으면 "찾기 닫기".
+fn find_tip(open: bool) -> &'static str {
+    if open {
+        "찾기 닫기 (Ctrl+F)"
+    } else {
+        "찾기 (Ctrl+F)"
+    }
+}
+
+/// `Ctrl+F`(찾기)·`Ctrl+H`(찾아 바꾸기)이면 그 모드 (EDIT-9). 설정의 동작 단축키가 먼저다 (D55).
+fn find_mode(pressed: &crate::shortcut::Shortcut) -> Option<find::Mode> {
+    use crate::shortcut::{FIND, REPLACE, Shortcut};
+    if Shortcut::parse(FIND).is_ok_and(|s| &s == pressed) {
+        Some(find::Mode::Find)
+    } else if Shortcut::parse(REPLACE).is_ok_and(|s| &s == pressed) {
+        Some(find::Mode::Replace)
+    } else {
+        None
+    }
 }
 
 /// 기록 버튼 툴팁 (WIN-7): 열려 있으면 "기록 닫기".
@@ -1448,8 +1573,8 @@ fn bar_button(icon: Icon, tooltip: &str) -> gtk::Button {
     b
 }
 
-/// 상단 바 (WIN-7): 앱 아이콘 · "Let Me Prompt" · 파일 이름 · 파일/이미지/기록/설정 · ✕.
-/// 파일 넣기 버튼(FILE-1)은 이미지 버튼 왼쪽에 둔다 (오른쪽 버튼들의 자리가 그대로).
+/// 상단 바 (WIN-7): 앱 아이콘 · "Let Me Prompt" · 파일 이름 · 찾기/파일/이미지/기록/설정 · ✕.
+/// 파일 넣기 버튼(FILE-1)은 이미지 버튼 왼쪽에, 찾기 버튼(EDIT-9)은 그 왼쪽에 둔다 (오른쪽 버튼들의 자리가 그대로).
 /// `GtkWindowHandle`로 감싸 드래그 이동을 GTK에 맡긴다 (WIN-6).
 fn build_topbar(
     file_name: &str,
@@ -1471,6 +1596,8 @@ fn build_topbar(
     file.set_tooltip_text(Some(file_name));
     bar.append(&file);
 
+    let find = bar_button(Icon::Find, find_tip(false));
+    bar.append(&find);
     let file = bar_button(Icon::File, file_tip);
     bar.append(&file);
     let image = bar_button(Icon::Image, "이미지 넣기 (붙여넣기·끌어다 놓기도 됩니다)");
@@ -1491,6 +1618,7 @@ fn build_topbar(
     (
         handle,
         TopbarButtons {
+            find,
             close,
             settings,
             history,

@@ -1111,8 +1111,10 @@ EOF
   shot settings_capture_rejected
   key ctrl+shift+q
   cfg_has 'discard_and_close = "Ctrl+Shift+Q"' || return 1
-  sclick 533 372; key ctrl+h           # 기록 열기 [변경] → Ctrl+H
-  cfg_has 'open_history = "Ctrl+H"' || return 1
+  sclick 533 372; key ctrl+h           # 기록 열기 [변경] → Ctrl+H는 찾아 바꾸기라 거부 (D55), 이어서 Ctrl+J
+  grep -qF '단축키 거부: Ctrl+H은(는) 찾아 바꾸기와(과) 겹쳐요' "$T/slog" || { echo "  Ctrl+H를 거부하지 않음 (찾아 바꾸기)"; return 1; }
+  key ctrl+j
+  cfg_has 'open_history = "Ctrl+J"' || return 1
   sclick 533 372; sclick 533 372       # 다시 [변경] → [취소]
   grep -q '단축키 캡처 끝: OpenHistory' "$T/slog" || { echo "  [취소]"; return 1; }
   sclick 360 27                        # 보관 페이지
@@ -4020,6 +4022,160 @@ t_syntax_cache_partial_sweep() {   # 리뷰 12c: 중간부터 시작한 훑기�
   expect_rc 0
 }
 
+# --- 찾기·바꾸기 상자 (EDIT-9, D55) ---------------------------------------------
+# 상자 좌표 (창 기준, 600px 창, 상단 바 버튼과 같은 조건에서 잰 값). 상자는 편집 영역 오른쪽 위에 뜬다. 배치를 바꾸면 다시 잴 것.
+FIND_BTN_X=396     # 상단 바 찾기 버튼 (BAR_Y)
+FIND_ROW_Y=57      # 첫 줄: 찾을 글 · Aa · 개수 · ↑ ↓ ×
+FIND_AA_X=426
+REPL_ROW_Y=86      # 둘째 줄(바꾸기 모드): 바꿀 글 · [바꾸기] · [모두 바꾸기]
+REPL_ALL_X=540
+last_find() { grep -a '찾기: "' "$T/log" | tail -1; }
+# expect_find '"q" 1/3': 마지막 찾기 상태 줄이 그것이 될 때까지 기다린다.
+expect_find() {
+  local i; for i in $(seq 40); do last_find | grep -qF -- "찾기: $1" && return 0; sleep 0.05; done
+  echo "  찾기 상태 기대 '$1', 실제: $(last_find)"; return 1
+}
+
+t_find_basic() {   # EDIT-9: Ctrl+F, 대소문자 무시, Enter·Shift+Enter(돌아감), Esc는 아무 일도 없음, Aa, 닫으면 지금 결과가 선택
+  new_case find_basic
+  printf 'token one\nToken two\nthe token\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home ctrl+f
+  wait_log '찾기 열기: 찾기' || return 1
+  wait_log '안내 줄 상태: find' || return 1
+  typ 'token'
+  expect_find '"token" 1/3' || return 1
+  key Return;        expect_find '"token" 2/3' || return 1
+  key Return Return; expect_find '"token" 1/3' || return 1   # 끝에서 처음으로
+  key shift+Return;  expect_find '"token" 3/3' || return 1   # 처음에서 끝으로
+  key Escape; sleep 0.2
+  grep -aq '찾기 닫기' "$T/log" && { echo "  Esc에 닫힘 (Esc 단독은 입력기 몫, EXIT-3)"; return 1; }
+  click_at "$FIND_AA_X" "$FIND_ROW_Y"   # 대소문자 구분: Token은 빠지고 지금 결과는 그대로
+  wait_log '찾기: 대소문자 구분 켬' || return 1
+  expect_find '"token" 2/2' || return 1
+  key ctrl+f                            # 칸에서 같은 단축키 = 닫기
+  wait_log '찾기 닫기' || return 1
+  wait_log '안내 줄 상태: default' || return 1
+  key ctrl+f                            # 선택(지금 결과)으로 다시 열어도 지금 결과는 그대로 (칸이 PRIMARY를 가져가도)
+  wait_log '찾기 열기: 찾기 (선택한 글)' || return 1
+  sleep 0.3
+  expect_find '"token" 2/2' || return 1
+  key ctrl+f; sleep 0.2
+  typ 'X'                               # 닫은 뒤 지금 결과가 선택돼 있어 그 자리를 덮어쓴다
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'token one\nToken two\nthe X\n'
+}
+
+t_find_replace() {   # EDIT-9: Ctrl+H, Tab = 바꿀 글 칸, Enter = 바꾸고 다음, 모두 바꾸기(알림), 칸에서 Ctrl+Z = 문서 되돌리기
+  new_case find_replace
+  printf 'a cat and a cat\ncat\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home ctrl+h
+  wait_log '찾기 열기: 바꾸기' || return 1
+  typ 'cat'; expect_find '"cat" 1/3' || return 1
+  key Tab; typ 'dog'
+  key shift+Tab Tab                     # 칸을 오가며 글을 모두 골라도(PRIMARY 선택) 문서의 지금 결과는 그대로
+  key Return
+  wait_log '찾기: 바꾸기 1곳' || return 1
+  expect_find '"cat" 1/2' || return 1
+  click_at "$REPL_ALL_X" "$REPL_ROW_Y"
+  wait_log '찾기: 모두 바꾸기 2곳' || return 1
+  wait_log '안내 줄 알림: 2곳을 바꿨어요' || return 1
+  expect_find '"cat" 결과 없음' || return 1
+  key ctrl+z                            # 모두 바꾸기는 한 번에 되돌린다 (바꾸기 1곳은 남음)
+  wait_log '찾기: 칸에서 Ctrl+Z → 문서 되돌리기' || return 1
+  expect_find '"cat" 1/2' || return 1      # GTK 되돌리기는 되살린 글을 고른다: 그것이 지금 결과
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'a dog and a cat\ncat\n'
+}
+
+t_find_covered() {   # EDIT-9: 상자에 가린 결과(첫 줄 오른쪽)는 위 여백을 더해 내리고, 닫으면 여백을 되돌린다
+  new_case find_covered
+  printf 'The quick brown fox jumps over the lazy dog zzz\nsecond line\nthird zzz\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home ctrl+f; typ 'zzz'
+  expect_find '"zzz" 1/2' || return 1
+  wait_log '찾기: 상자에 가린 결과를' || return 1
+  key ctrl+f; wait_log '찾기 닫기' || return 1
+  key ctrl+f                            # 같은 글(선택)로 다시 열기: 결과를 다시 고르지 않아도 다시 내린다
+  wait_log '찾기 열기: 찾기 (선택한 글)' || return 1
+  local i n; for i in $(seq 40); do n=$(grep -ac '찾기: 상자에 가린 결과를' "$T/log"); [[ $n -ge 2 ]] && break; sleep 0.05; done
+  [[ $n -ge 2 ]] || { echo "  다시 연 뒤 가린 결과를 내리지 않음"; return 1; }
+  key ctrl+f; wait_log '찾기 닫기' || return 1
+  sleep 0.3
+  click_at 12 88                        # 여백을 되돌렸으면 둘째 줄 맨 앞 (안 되돌렸으면 첫 줄)
+  typ 'Q'
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'The quick brown fox jumps over the lazy dog zzz\nQsecond line\nthird zzz\n'
+}
+
+t_find_panel() {   # EDIT-9: 상단 바 찾기 버튼(열고 닫기), 기록 패널을 열면 상자를 닫고, 패널이 열린 동안 Ctrl+F는 아무 일도 없음
+  new_case find_panel
+  printf 'abc\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  click_at "$FIND_BTN_X" "$BAR_Y"; wait_log '찾기 열기: 찾기' || return 1
+  click_at "$FIND_BTN_X" "$BAR_Y"; wait_log '찾기 닫기' || return 1
+  key ctrl+h; wait_log '찾기 열기: 바꾸기' || return 1
+  click_at "$HIST_BTN_X" "$BAR_Y"; wait_log '기록 패널 열기' || return 1
+  [[ $(grep -ac '찾기 닫기' "$T/log") = 2 ]] || { echo "  기록 패널을 열 때 찾기 상자를 닫지 않음"; return 1; }
+  key ctrl+f; sleep 0.3
+  [[ $(grep -ac '찾기 열기' "$T/log") = 2 ]] || { echo "  기록 패널이 열린 동안 찾기가 열림"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'abc\n'
+}
+
+t_find_preedit_enter() {   # EDIT-9: 찾을 글 칸에서 조합 중 Enter는 입력기가 확정만 하고, 다음 Enter가 다음 결과
+  # ibus가 없어 GTK 기본 입력기의 유니코드 입력(Ctrl+Shift+U)으로 조합 상태를 만든다 (hist_search_preedit_enter와 같은 방법).
+  new_case find_preedit_enter
+  printf '세션 만료\n세션\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home ctrl+f
+  xdotool type -- "세"; sleep 0.3
+  key ctrl+shift+u; typ 'c158'          # '션' 조합 중
+  key Return
+  wait_log '찾기: 조합 중 Enter → 입력기' || return 1
+  expect_find '"세션" 1/2' || return 1
+  key Return; expect_find '"세션" 2/2' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '세션 만료\n세션\n'
+}
+
+t_find_preedit_close() {   # EDIT-9: 칸에서 조합 중 닫기·모드 바꾸기는 조합을 칸에 먼저 확정한 뒤 편집 영역으로 (문서에 새지 않음)
+  # 데드 키(´) 조합: GTK 기본 입력기는 reset 때 지우므로 칸에 직접 넣는 길이 돈다.
+  new_case find_preedit_close
+  printf 'tok one\ntok\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home ctrl+f; typ 'tok'
+  expect_find '"tok" 1/2' || return 1
+  key dead_acute; sleep 0.2
+  key ctrl+h                            # 모드 바꾸기 (바꿀 글 칸으로 포커스가 감)
+  wait_log '찾기: 조합 중 모드 바꾸기: "´" 먼저 확정' || return 1
+  wait_log '찾기: 바꾸기 모드' || return 1
+  grep -aq '찾기: 입력기가 확정하지 않아 조합 문자열을 칸에 직접 넣음' "$T/log" || { echo "  조합 문자열을 칸에 넣지 않음"; return 1; }
+  expect_find '"tok´" 결과 없음' || return 1
+  typ 'x'; key dead_acute; sleep 0.2
+  key ctrl+h                            # 닫기
+  wait_log '찾기: 조합 중 찾기 닫기: "´" 먼저 확정' || return 1
+  wait_log '찾기 닫기' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'tok one\ntok\n'
+}
+
+t_find_preedit_open() {   # EDIT-9: 편집 영역에서 조합 중 Ctrl+F는 조합을 문서에 먼저 확정한 뒤 연다 (D43 ③과 같은 길)
+  # GTK 기본 입력기의 데드 키(´) 조합을 쓴다 (file_preedit_insert와 같은 방법: reset 때 지우는 입력기라 직접 넣는 길이 돈다).
+  new_case find_preedit_open
+  printf 'a' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ 'b'
+  key dead_acute
+  sleep 0.2
+  key ctrl+f
+  wait_log '조합 중 찾기 열기: "´" 먼저 확정' || return 1
+  wait_log '찾기 열기: 찾기' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'ab´'
+}
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
@@ -4049,7 +4205,8 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   preedit_late_commit file_request_during_settle file_in_code_closing
   git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep table_click_big table_click_tall table_grid_gap table_grid_scale_live table_grid_scale_keys table_grid_plain_keys table_grid_startup_scrollbar table_grid_resize
 
-  update_notice update_notice_foreign_link update_check_off update_no_notice update_state_corrupt)
+  update_notice update_notice_foreign_link update_check_off update_no_notice update_state_corrupt
+  find_basic find_replace find_covered find_panel find_preedit_enter find_preedit_open find_preedit_close)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")

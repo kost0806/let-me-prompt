@@ -54,6 +54,16 @@ pub enum Icon {
     StarFilledBig,
     /// 완료 (원 + 체크, 선), 14px. 안내 줄 "이미지를 저장했어요" (IMG-6, 시안 ImagePaste).
     Saved,
+    /// 찾기 (돋보기), 14px. 상단 바 찾기 버튼 (EDIT-9, 시안 Find).
+    Find,
+    /// 펼침 화살표 `›`, 12px. 찾기 상자의 바꾸기 열기 (닫혀 있음).
+    ChevronRight,
+    /// 펼침 화살표 `⌄`, 12px. 바꾸기가 열려 있음.
+    ChevronDown,
+    /// 위 화살표 `⌃`, 14px. 이전 결과.
+    ArrowUp,
+    /// 아래 화살표 `⌄`, 14px. 다음 결과.
+    ArrowDown,
 }
 
 impl Icon {
@@ -63,6 +73,7 @@ impl Icon {
             Icon::Close | Icon::Minus | Icon::Plus => 10,
             Icon::Search | Icon::Star | Icon::StarFilledBig => 13,
             Icon::StarFilled => 11,
+            Icon::ChevronRight | Icon::ChevronDown => 12,
             _ => 14,
         }
     }
@@ -108,6 +119,11 @@ fn draw(icon: Icon, fg: &gdk::RGBA, cr: &cairo::Context) {
         Icon::StarFilled => draw_star(cr, 11.0, true),
         Icon::StarFilledBig => draw_star(cr, 13.0, true),
         Icon::Saved => draw_saved(cr),
+        Icon::Find => draw_find(cr),
+        Icon::ChevronRight => draw_chevron(cr, false),
+        Icon::ChevronDown => draw_chevron(cr, true),
+        Icon::ArrowUp => draw_arrow(cr, true),
+        Icon::ArrowDown => draw_arrow(cr, false),
     };
 }
 
@@ -319,6 +335,41 @@ fn draw_search(cr: &cairo::Context) -> Result<(), cairo::Error> {
     cr.stroke()?;
     cr.move_to(8.6, 8.6);
     cr.line_to(11.6, 11.6);
+    cr.stroke()
+}
+
+fn draw_find(cr: &cairo::Context) -> Result<(), cairo::Error> {
+    // 원 (6, 6) r4.2, M9.2 9.2l3.3 3.3 (시안 Find 상단 바)
+    cr.set_line_width(1.4);
+    cr.new_sub_path();
+    cr.arc(6.0, 6.0, 4.2, 0.0, 2.0 * PI);
+    cr.stroke()?;
+    cr.move_to(9.2, 9.2);
+    cr.line_to(12.5, 12.5);
+    cr.stroke()
+}
+
+/// M4.5 2.5L8 6 4.5 9.5 (시안 Find 안 B). 열림이면 가운데를 축으로 90° 돌린다.
+fn draw_chevron(cr: &cairo::Context, open: bool) -> Result<(), cairo::Error> {
+    cr.set_line_width(1.5);
+    if open {
+        cr.translate(6.0, 6.0);
+        cr.rotate(PI / 2.0);
+        cr.translate(-6.0, -6.0);
+    }
+    cr.move_to(4.5, 2.5);
+    cr.line_to(8.0, 6.0);
+    cr.line_to(4.5, 9.5);
+    cr.stroke()
+}
+
+/// 위: M3.5 8.8L7 5.3l3.5 3.5, 아래: M3.5 5.2L7 8.7l3.5-3.5 (시안 Find).
+fn draw_arrow(cr: &cairo::Context, up: bool) -> Result<(), cairo::Error> {
+    cr.set_line_width(1.5);
+    let (a, b) = if up { (8.8, 5.3) } else { (5.2, 8.7) };
+    cr.move_to(3.5, a);
+    cr.line_to(7.0, b);
+    cr.line_to(10.5, a);
     cr.stroke()
 }
 

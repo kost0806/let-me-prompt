@@ -2,7 +2,7 @@
 # 홍보 페이지(site/)에 쓰는 스크린샷과 데모 영상을 실제 lmp 창으로 다시 찍는다.
 #
 #   cargo build --release && site/tools/shots.sh            # site/img/ 에 저장
-#   site/tools/shots.sh main history                        # 일부만 (main, history, image, syntax, file, demo, og)
+#   site/tools/shots.sh main history                        # 일부만 (main, history, image, syntax, file, find, demo, og)
 #   LMP_BIN=target/debug/lmp OUT=/tmp/shots site/tools/shots.sh
 #   KEEP=1 site/tools/shots.sh                               # 임시 폴더(원본 캡처 포함)를 지우지 않음
 #
@@ -317,6 +317,38 @@ EOF
   rm -rf "$FAKE_HOME"; FAKE_HOME=""
 }
 
+# 찾기·바꾸기 (EDIT-9): 오른쪽 위 상자, 원문에서 찾은 결과(굵게·목록·표 칸 안)는 노란 배경, 지금 결과는 선택 색.
+# 찾을 글 "만료"를 치고 Tab으로 바꿀 글 칸에 "기한"을 친 바꾸기 모드에서 찍는다 (아직 바꾸지 않음).
+s_find() {
+  local theme
+  for theme in light dark; do
+    new_case "find_$theme"
+    cat >"$T/claude-prompt-3c8e.md" <<'EOF'
+# 로그인 버그 수정
+
+**세션 만료** 후 새로고침하면 무한 리다이렉트가 생겨. 만료된 토큰을 지우지 않는 것 같아.
+
+## 확인할 것
+
+- [x] 재현 절차 정리
+- [ ] `auth/middleware.ts`의 토큰 만료 검사
+- [ ] 새로고침 때 *쿠키* 갱신 순서
+
+| 환경 | 결과 |
+|---|---|
+| Chrome 131 | 만료 뒤 재현됨 |
+| Firefox 133 | 정상 |
+EOF
+    start --theme "$theme" "$T/claude-prompt-3c8e.md"
+    key ctrl+Home ctrl+h
+    xdotool type --delay 80 -- '만료'; sleep 0.3
+    key Tab
+    xdotool type --delay 80 -- '기한'; sleep 0.3
+    shot "find-$theme"
+    stop
+  done
+}
+
 # 데모 영상: 빈 문서에 한글 마크다운을 치면 줄을 떠날 때마다 렌더링된 모양으로 바뀐다.
 s_demo() {
   local theme
@@ -387,7 +419,7 @@ s_og() {
 }
 
 SCENES=("$@")
-[[ ${#SCENES[@]} -gt 0 ]] || SCENES=(main history image syntax file demo og)
+[[ ${#SCENES[@]} -gt 0 ]] || SCENES=(main history image syntax file find demo og)
 for s in "${SCENES[@]}"; do
   echo "$s"
   "s_$s"

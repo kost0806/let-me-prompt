@@ -85,6 +85,32 @@ impl Cell {
             None => self.src.start + u32::from(self.src.end > self.src.start),
         }
     }
+
+    /// 원문 범위 `src`(줄 시작 기준 바이트)가 덮는 보일 글자 범위 (찾기 결과를 격자에 칠할 때, EDIT-9).
+    /// 기호(`**`, 백틱)만 덮으면 `None`. 1:1이 아닌 조각(엔티티 등)은 원문 시작이 범위 안이면 조각 전체.
+    pub fn display_range(&self, src: Range<u32>) -> Option<Range<usize>> {
+        let mut out: Option<Range<usize>> = None;
+        let mut add = |r: Range<usize>| {
+            if r.start < r.end {
+                out = Some(match out.take() {
+                    Some(o) => o.start.min(r.start)..o.end.max(r.end),
+                    None => r,
+                });
+            }
+        };
+        for r in &self.runs {
+            if r.exact {
+                let len = (r.text.end - r.text.start) as u32;
+                let (a, b) = (src.start.max(r.src), src.end.min(r.src + len));
+                if a < b {
+                    add(r.text.start + (a - r.src) as usize..r.text.start + (b - r.src) as usize);
+                }
+            } else if src.start <= r.src && r.src < src.end {
+                add(r.text.clone());
+            }
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -708,6 +734,36 @@ mod tests {
         let c = &tb.rows[1].cells[1];
         assert_eq!(c.text, "&x");
         assert_eq!(&line2[c.source_at(0) as usize..][..5], "&amp;");
+    }
+
+    #[test]
+    fn display_range_for_find_marks() {
+        // EDIT-9: 원문에서 찾은 범위 → 격자 셀의 보일 글자 범위.
+        let t = "| **굵게** 끝 | a \\| b |\n|---|---|\n| `코드` | &amp;x |\n";
+        let tb = table_of(t);
+        let line0 = t.lines().next().unwrap();
+        let at = |s: &str| line0.find(s).unwrap() as u32;
+        let c = &tb.rows[0].cells[0];
+        // "게** 끝"은 기호를 건너 두 조각에 걸친다.
+        let s = at("게");
+        let e = at(" 끝") + " 끝".len() as u32;
+        let r = c.display_range(s..e).unwrap();
+        assert_eq!(&c.text[r], "게 끝");
+        // 기호만 덮으면 없음.
+        assert_eq!(c.display_range(at("**")..at("**") + 2), None);
+        // 셀 밖 범위도 없음.
+        assert_eq!(c.display_range(at("a \\|")..at("a \\|") + 1), None);
+        let c = &tb.rows[0].cells[1];
+        let r = c.display_range(at("a \\|")..at("a \\|") + 1).unwrap();
+        assert_eq!(&c.text[r], "a");
+        // 엔티티는 원문 시작이 범위 안이면 조각 전체.
+        let line2 = t.lines().nth(2).unwrap();
+        let c = &tb.rows[1].cells[1];
+        let s = line2.find("&amp;").unwrap() as u32;
+        assert_eq!(&c.text[c.display_range(s..s + 5).unwrap()], "&");
+        let c = &tb.rows[1].cells[0];
+        let s = line2.find("드").unwrap() as u32;
+        assert_eq!(&c.text[c.display_range(s..s + 3).unwrap()], "드");
     }
 
     #[test]

@@ -322,6 +322,12 @@ impl fmt::Display for Shortcut {
     }
 }
 
+/// 찾기 (EDIT-9). 바꿀 수 없다 (편집기 공통 키, [`Shortcut::reserved_reason`]).
+pub const FIND: &str = "Ctrl+F";
+/// 찾아 바꾸기 (EDIT-9, D55). 바꿀 수 없다. 설정 창에서는 다른 동작에 새로 지정하지 못하게 막지만, 예전 설정 파일이
+/// 이미 다른 동작에 이 키를 썼으면 그 동작이 먼저다 (파일을 거부하지 않는다: 호환).
+pub const REPLACE: &str = "Ctrl+H";
+
 /// 동작마다의 단축키.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shortcuts {
@@ -370,6 +376,9 @@ impl Shortcuts {
     pub fn check(&self, action: Action, candidate: &Shortcut) -> Result<(), String> {
         if let Some(r) = candidate.reserved_reason() {
             return Err(r);
+        }
+        if Shortcut::parse(REPLACE).is_ok_and(|r| &r == candidate) {
+            return Err(format!("{candidate}은(는) 찾아 바꾸기와(과) 겹쳐요"));
         }
         for other in Action::ALL {
             if other != action && self.get(other) == candidate {
@@ -497,8 +506,13 @@ mod tests {
         assert!(e.contains("저장하고 닫기"), "{e}");
         // 자기 자신과 같은 조합은 괜찮다.
         assert!(s.check(Action::SaveClose, &sc("Ctrl+Enter")).is_ok());
-        assert!(s.check(Action::OpenHistory, &sc("Ctrl+H")).is_ok());
+        assert!(s.check(Action::OpenHistory, &sc("Ctrl+J")).is_ok());
         assert!(s.check(Action::DiscardClose, &sc("Esc")).is_err());
+        // D55: Ctrl+H는 찾아 바꾸기라 새로 지정할 수 없다. 예전 설정 파일에 있던 것은 그대로 읽는다 (예약 키가 아님).
+        let e = s.check(Action::OpenHistory, &sc("Ctrl+H")).unwrap_err();
+        assert!(e.contains("찾아 바꾸기"), "{e}");
+        assert!(sc("Ctrl+H").reserved_reason().is_none());
+        assert!(s.check(Action::OpenHistory, &sc("Ctrl+Shift+H")).is_ok());
     }
 
     #[test]
