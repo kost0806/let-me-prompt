@@ -4338,6 +4338,28 @@ t_char_count_tooltip() {   # WIN-7, D59: 버튼 툴팁이 떠 있어도 칸 다�
   expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'abc\nx'
 }
 
+t_char_count_tooltip_widen() {   # WIN-7, D59: 좁은 창에서 칸 툴팁(전체 문구)이 뜬 채 창을 넓히면 칸이 다 보이고 툴팁이 내려간다
+  command -v xwininfo >/dev/null || return 77
+  new_case char_count_tooltip_widen
+  write_config <<'EOF'
+[window]
+width = 360
+height = 300
+remember_size = false
+EOF
+  { for _ in $(seq 60); do printf '가나다라마바사아자차카타파하 가나다라마바사\n'; done; } >"$T/p.md"
+  start "$T/p.md" || return 1
+  expect_level '2 (1,320자)' || return 1
+  local h; h=$(win_geom "$WID" | awk '{print $4}')
+  xdotool mousemove --window "$WID" 20 $((h - 12)); sleep 1.5
+  [[ "$(visible_popups)" -ge 1 ]] || { echo "  칸 툴팁이 뜨지 않음 (시험 조건)"; return 1; }
+  xdotool windowsize "$WID" 700 "$h"
+  expect_level '0 (마크다운 · 60줄 · 1,320자)' || return 1
+  sleep 1
+  [[ "$(visible_popups)" = 0 ]] || { echo "  칸이 다 보이는데 툴팁이 남음"; return 1; }
+  key shift+Escape; wait_exit; expect_rc 0 && expect_quiet
+}
+
 t_char_count_narrow() {   # WIN-7, D59: 좁은 창에서는 글자 수 칸의 문구를 줄여 단축키 칩과 겹치거나 잘리지 않고, 창을 넓히지 않는다
   new_case char_count_narrow
   write_config <<'EOF'
@@ -4556,7 +4578,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
 
   update_notice update_notice_foreign_link update_notice_rate_limit update_check_off update_no_notice update_state_corrupt
   char_count char_count_crlf char_count_narrow char_count_states char_count_indent char_count_edits
-  char_count_first_frame char_count_narrow_big char_count_tooltip
+  char_count_first_frame char_count_narrow_big char_count_tooltip char_count_tooltip_widen
   find_basic find_replace find_covered find_panel find_preedit_enter find_preedit_open find_preedit_close)
 
 CASES=("$@")

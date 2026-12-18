@@ -373,6 +373,10 @@ impl HintBar {
         self.count.set_text(&variants[level]);
         if self.count.has_tooltip() != (level > 0) {
             self.count.set_has_tooltip(level > 0);
+            if level == 0 {
+                // `set_has_tooltip(false)`는 떠 있는 툴팁을 내리지 않는다. 끌 때만 한 번 다시 묻게 해 내린다.
+                self.count.trigger_tooltip_query();
+            }
         }
         if self.count_level.replace(Some(level)) != Some(level) || cut {
             crate::logging::log(&format!(
