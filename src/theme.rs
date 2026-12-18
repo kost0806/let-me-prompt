@@ -116,6 +116,14 @@ pub struct Palette {
     pub primary_bg: &'static str,
     pub primary_border: &'static str,
     pub primary_fg: &'static str,
+    // 찾기·바꾸기 (EDIT-9, 시안 Find 안 B). 지금 결과는 선택 색 그대로.
+    /// 다른 결과 바탕 (호박색).
+    pub find_match: &'static str,
+    /// 편집 영역 오른쪽 위에 뜨는 찾기 상자 테두리·그림자.
+    pub find_border: &'static str,
+    pub find_shadow: &'static str,
+    /// 찾기 상자의 [바꾸기]·[모두 바꾸기] 바탕.
+    pub find_btn_bg: &'static str,
     // 코드 블록 문법 강조 (SYN-3): 채도 낮은 6색. 본문 배경·코드 배경·원문 줄 배경 위에서 대비 4.5:1 이상 (테스트 `syntax_contrast`).
     pub syn_keyword: &'static str,
     pub syn_string: &'static str,
@@ -195,6 +203,10 @@ pub const LIGHT: Palette = Palette {
     primary_bg: "#1c71d8",
     primary_border: "#1a5fb4",
     primary_fg: "#ffffff",
+    find_match: "#f8e3a0",
+    find_border: "#d2d2d8",
+    find_shadow: "0 4px 14px rgba(0,0,0,0.14)",
+    find_btn_bg: "#ffffff",
     syn_keyword: "#8b3a7e",
     syn_string: "#2f7034",
     syn_comment: "#62626b",
@@ -275,6 +287,11 @@ pub const DARK: Palette = Palette {
     primary_bg: "#1c71d8",
     primary_border: "#3584e4",
     primary_fg: "#ffffff",
+    // 시안(#5a4818)보다 조금 어둡게: 흐린 글자·기호도 선택 색 위만큼 읽히게 (시험 `find_match_contrast`).
+    find_match: "#4a3b14",
+    find_border: "#45454d",
+    find_shadow: "0 4px 14px rgba(0,0,0,0.5)",
+    find_btn_bg: "#2e2e34",
     syn_keyword: "#dd9fd3",
     syn_string: "#9ccc8c",
     syn_comment: "#b0b0b9",
@@ -288,6 +305,51 @@ pub fn palette(s: Scheme) -> &'static Palette {
         Scheme::Light => &LIGHT,
         Scheme::Dark => &DARK,
     }
+}
+
+/// 편집 영역 배경 위에 겹쳐 `code_bg`가 되는 반투명 색 `rgba(r,g,b,a)` (가장 옅은 불투명도).
+///
+/// 인라인 코드 배경은 글자 태그로 그리는데, GTK는 태그 배경을 BelowText 층(찾기 결과·원문 줄 배경) **위에** 그린다.
+/// 불투명하면 인라인 코드 안의 찾기 결과가 가려지므로 반투명으로 겹친다: 보통 배경 위에서는 `code_bg`와 같은 색 (EDIT-9).
+pub fn code_tag_bg(p: &Palette) -> String {
+    let (Some(b), Some(t)) = (hex_rgb(p.editor_bg), hex_rgb(p.code_bg)) else {
+        return p.code_bg.to_string();
+    };
+    let (rgb, a) = translucent(b, t);
+    format!("rgba({},{},{},{a:.3})", rgb[0], rgb[1], rgb[2])
+}
+
+fn hex_rgb(s: &str) -> Option<[u8; 3]> {
+    let h = s.strip_prefix('#').filter(|h| h.len() == 6)?;
+    let v = |i: usize| u8::from_str_radix(h.get(i..i + 2)?, 16).ok();
+    Some([v(0)?, v(2)?, v(4)?])
+}
+
+/// `bg` 위에 불투명도 `a`로 겹쳐 `target`이 되는 (색, a). 채널마다 색이 0~255 안에 들어오는 가장 작은 `a`를 고른다.
+fn translucent(bg: [u8; 3], target: [u8; 3]) -> ([u8; 3], f64) {
+    let mut a: f64 = 0.0;
+    for (b, t) in bg.iter().zip(target) {
+        let (b, t) = (f64::from(*b), f64::from(t));
+        let need = if t > b {
+            (t - b) / (255.0 - b)
+        } else if t < b {
+            (b - t) / b
+        } else {
+            0.0
+        };
+        a = a.max(need);
+    }
+    if a <= 0.0 {
+        return (target, 0.0);
+    }
+    // 소수 셋째 자리로 올려 쓴다 (CSS 문자열과 같은 값).
+    let a = ((a * 1000.0).ceil() / 1000.0).min(1.0);
+    let mut c = [0u8; 3];
+    for i in 0..3 {
+        let (b, t) = (f64::from(bg[i]), f64::from(target[i]));
+        c[i] = ((t - (1.0 - a) * b) / a).round().clamp(0.0, 255.0) as u8;
+    }
+    (c, a)
 }
 
 /// 본문 글꼴 후보 (CFG-4). fontconfig가 앞에서부터 있는 것을 고르고, 없으면 대체 글꼴을 쓴다.
@@ -396,6 +458,7 @@ pub fn css(p: &Palette) -> String {
     let f = fonts();
     let mut out = editor_css(p, &f);
     out.push_str(&history_css(p, &f));
+    out.push_str(&find_css(p));
     out.push_str(&settings_css(p, &f));
     out
 }
@@ -592,6 +655,138 @@ button.lmp-link:hover {{
         info_bg = p.info_bg,
         info_border = p.info_border,
         hint_fg = p.hint_fg,
+    )
+}
+
+/// 찾기·바꾸기 상자 CSS (EDIT-9, 시안 Find.dc.html 안 B: 편집 영역 오른쪽 위, 위 가장자리에 붙어 뜬다).
+fn find_css(p: &Palette) -> String {
+    format!(
+        r#"
+.lmp-find {{
+  padding: 4px 4px 4px 2px;
+  background-color: {bar_bg};
+  border: 1px solid {find_border};
+  border-top-width: 0;
+  border-radius: 0 0 8px 8px;
+  box-shadow: {find_shadow};
+  font-size: 13px;
+}}
+button.lmp-find-chev {{
+  min-width: 18px;
+  min-height: 0;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: none;
+}}
+button.lmp-find-chev:hover {{
+  background-color: alpha({bar_fg}, 0.08);
+}}
+.lmp-find-field {{
+  min-height: 24px;
+  padding: 0 2px 0 8px;
+  background-color: {editor_bg};
+  border: 1px solid {control_border};
+  border-radius: 6px;
+}}
+.lmp-find-field.lmp-repl {{
+  padding: 0 8px;
+}}
+.lmp-find-field.lmp-focus {{
+  border-color: {accent};
+  box-shadow: 0 0 0 2px alpha({accent}, 0.2);
+}}
+.lmp-find-field.lmp-noresult {{
+  border-color: {error_icon};
+}}
+.lmp-find-field.lmp-noresult.lmp-focus {{
+  box-shadow: 0 0 0 2px alpha({error_icon}, 0.16);
+}}
+.lmp-find-field text {{
+  font-size: 13px;
+  color: {text};
+  caret-color: {accent};
+  background: none;
+}}
+.lmp-find-field text > placeholder {{
+  color: {placeholder};
+}}
+button.lmp-find-case {{
+  min-width: 24px;
+  min-height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: none;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: {bar_fg};
+}}
+button.lmp-find-case:hover {{
+  background-color: alpha({bar_fg}, 0.08);
+}}
+button.lmp-find-case:checked {{
+  background-color: {active_btn_bg};
+  color: {active_btn_fg};
+}}
+.lmp-find-count {{
+  font-size: 11px;
+  color: {bar_file};
+  padding-left: 4px;
+}}
+.lmp-find-count.lmp-noresult {{
+  color: {error_fg};
+}}
+button.lmp-find-btn {{
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 13px;
+  background: transparent;
+  box-shadow: none;
+}}
+button.lmp-find-btn:hover {{
+  background-color: alpha({bar_fg}, 0.08);
+}}
+button.lmp-find-btn:disabled .lmp-icon {{
+  color: {hint_sep};
+}}
+button.lmp-find-act {{
+  min-height: 22px;
+  padding: 0 7px;
+  border: 1px solid {control_border};
+  border-radius: 6px;
+  background: {find_btn_bg};
+  box-shadow: none;
+  font-size: 12px;
+  color: {text};
+}}
+button.lmp-find-act:hover {{
+  background: shade({find_btn_bg}, 0.97);
+}}
+button.lmp-find-act:disabled {{
+  color: {hint_sep};
+}}
+"#,
+        bar_bg = p.bar_bg,
+        find_border = p.find_border,
+        find_shadow = p.find_shadow,
+        bar_fg = p.bar_fg,
+        editor_bg = p.editor_bg,
+        control_border = p.control_border,
+        accent = p.accent,
+        error_icon = p.error_icon,
+        text = p.text,
+        placeholder = p.placeholder,
+        active_btn_bg = p.active_btn_bg,
+        active_btn_fg = p.active_btn_fg,
+        bar_file = p.bar_file,
+        error_fg = p.error_fg,
+        hint_sep = p.hint_sep,
+        find_btn_bg = p.find_btn_bg,
     )
 }
 
@@ -1138,6 +1333,22 @@ mod tests {
         assert!(d.contains("#1e1e22"));
     }
 
+    /// 인라인 코드 태그 배경(EDIT-9): 편집 영역 배경 위에서 `code_bg`와 같게 보이고(±1), 반투명이라 찾기 결과가 비친다.
+    #[test]
+    fn code_tag_bg_matches_over_editor() {
+        for p in [&LIGHT, &DARK] {
+            let c = parse_color(&code_tag_bg(p));
+            assert!(c.3 > 0.0 && c.3 < 0.2, "{p:?}: 불투명도 {}", c.3);
+            let b = parse_color(p.editor_bg);
+            let got = over((b.0, b.1, b.2), c);
+            let want = parse_color(p.code_bg);
+            for (g, w) in [(got.0, want.0), (got.1, want.1), (got.2, want.2)] {
+                assert!((g - w).abs() <= 1.0, "{}: {got:?} ≠ {want:?}", p.code_bg);
+            }
+        }
+        assert_eq!(translucent([10, 20, 30], [10, 20, 30]), ([10, 20, 30], 0.0));
+    }
+
     /// `#rrggbb` 또는 `rgba(r,g,b,a)` → (r, g, b, a).
     fn parse_color(c: &str) -> (f64, f64, f64, f64) {
         if let Some(h) = c.strip_prefix('#') {
@@ -1204,6 +1415,37 @@ mod tests {
                     let r = contrast(rgb(c), bg);
                     assert!(r >= 4.5, "{c} / {bg:?}: {r:.2}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn find_match_contrast() {
+        // EDIT-9: 찾기 결과 바탕(호박색) 위의 글자는 본문 7:1 이상, 흐린 글자·기호·강조 색은 선택 색
+        // (`alpha(accent, 0.25)`, editor_css) 위에서보다 덜 읽히지 않는다.
+        for p in [&LIGHT, &DARK] {
+            let rgb = |c: &str| {
+                let (r, g, b, _) = parse_color(c);
+                (r, g, b)
+            };
+            let bg = rgb(p.find_match);
+            let (ar, ag, ab) = rgb(p.accent);
+            let sel = over(rgb(p.editor_bg), (ar, ag, ab, 0.25));
+            let r = contrast(rgb(p.text), bg);
+            assert!(r >= 7.0, "본문 {} / {}: {r:.2}", p.text, p.find_match);
+            for c in [
+                p.muted,
+                p.syntax,
+                p.accent,
+                p.syn_keyword,
+                p.syn_string,
+                p.syn_comment,
+                p.syn_number,
+                p.syn_type,
+                p.syn_func,
+            ] {
+                let (r, s) = (contrast(rgb(c), bg), contrast(rgb(c), sel));
+                assert!(r >= s, "{c} / {}: {r:.2} < 선택 {s:.2}", p.find_match);
             }
         }
     }

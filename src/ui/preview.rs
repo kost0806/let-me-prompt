@@ -96,6 +96,8 @@ struct Colors {
     line: gdk::RGBA,
     on_accent: gdk::RGBA,
     muted: gdk::RGBA,
+    /// 찾기 결과 바탕 (EDIT-9).
+    find: gdk::RGBA,
     block: BlockColors,
 }
 
@@ -114,11 +116,13 @@ impl Colors {
             line: rgba(p.table_border),
             on_accent: rgba(p.editor_bg),
             muted: rgba(p.muted),
+            find: rgba(p.find_match),
             block: BlockColors {
                 text: rgba(p.text),
                 border: rgba(p.table_border),
                 head_bg: rgba(p.table_head_bg),
                 muted: rgba(p.muted),
+                find: rgba(p.find_match),
             },
         }
     }
@@ -126,6 +130,13 @@ impl Colors {
 
 /// 원문 표 줄의 칸 맞춤 여백: (시작 바이트, 끝 바이트, 늘릴 px).
 type Pads = Vec<(u32, u32, i32)>;
+
+/// 칠할 찾기 결과 (EDIT-9, [`Preview::set_find_marks`]). 위치는 문서 처음부터 센 글자 수, 앞에서부터 차례.
+pub struct FindMarks {
+    pub hits: Rc<Vec<Range<usize>>>,
+    /// 지금 결과 (버퍼 선택이 그 결과다): 선택 색으로 보이므로 칠하지 않는다.
+    pub current: Option<usize>,
+}
 
 /// 접은 줄 높이·격자 크기를 정하는 Pango 컨텍스트 상태 ([`Preview::metrics`]). 컨텍스트 `serial`은 높이와 상관없는 변경
 /// (창이 뜰 때 TextView 줄 배치 컨텍스트에 CSS 글꼴이 들어가는 것 등)에도 바뀌어, 그것만 보면 시작할 때마다 격자를 다시 만들었다.
@@ -271,6 +282,8 @@ pub struct Preview {
     syntax_only: Cell<Option<[Range<usize>; 2]>>,
     /// 첫 칠하기에서 강조를 미룬 줄이 있다: 창이 뜨면 다시 훑는다.
     syntax_deferred: Cell<bool>,
+    /// 찾기 결과 (EDIT-9). 찾기 상자가 닫혀 있으면 `None`.
+    find: RefCell<Option<Rc<FindMarks>>>,
     me: Weak<Self>,
 }
 
@@ -408,6 +421,7 @@ impl Preview {
             syntax: RefCell::new(crate::syntax::Cache::default()),
             syntax_only: Cell::new(None),
             syntax_deferred: Cell::new(false),
+            find: RefCell::new(None),
             me: me.clone(),
         });
         this.set_palette(palette);
@@ -2067,7 +2081,8 @@ impl Preview {
             fg(Style::Quote(d), p.muted);
         }
         if let Some(t) = self.tags.get(&Style::Code) {
-            t.set_background_rgba(Some(&rgba(p.code_bg)));
+            // 반투명 (편집 영역 배경 위에서는 code_bg): 태그 배경은 찾기 결과 위에 그려지므로 가리지 않게 (EDIT-9).
+            t.set_background_rgba(Some(&rgba(&crate::theme::code_tag_bg(p))));
         }
         for (tok, c) in [
             (Tok::Keyword, p.syn_keyword),
@@ -2080,6 +2095,135 @@ impl Preview {
             fg(Style::Syn(tok), c);
         }
         self.view.queue_draw();
+    }
+
+    /// 찾기 결과를 칠한다 (EDIT-9). `None`이면 지운다.
+    pub fn set_find_marks(&self, marks: Option<Rc<FindMarks>>) {
+        *self.find.borrow_mut() = marks;
+        self.view.queue_draw();
+    }
+
+    /// 프로그램이 선택을 옮겼다 (찾기의 다음·이전 결과, EDIT-9): 커서 이동 키처럼 다룬다. 선택이 화면 밖으로 가며 표가 원문이
+    /// 되면 다시 칠한 뒤 그 사이를 재며 커서(선택 끝)를 보이게 한다 ([`Self::render`]의 `keyed`). 스크롤은 부르는 쪽이 한다.
+    pub fn follow_selection(&self) {
+        self.keyed_render.set(true);
+        self.cursor_key.set(Some(gtk::MovementStep::DisplayLines));
+    }
+
+    /// 화면 위 여백을 `px`만큼 늘린다: 문서 맨 위 줄이 찾기 상자에 가려 더 위로 스크롤할 수 없을 때 (VS Code처럼, EDIT-9).
+    /// 늘린 여백은 그만큼 아래로 스크롤하면 접힌다 ([`Self::fold_extras`]).
+    pub fn add_top_room(&self, px: i32) {
+        if px > 0 {
+            self.set_top_extra(self.top_extra.get() + px);
+        }
+    }
+
+    /// [`Self::add_top_room`]으로 늘린 위 여백을 거둔다 (찾기 상자를 닫음). 그새 스크롤로 접혔으면 남은 만큼만. 그만큼 아래로
+    /// 스크롤해 있으면 화면은 그대로 둔다.
+    pub fn release_top_room(&self, px: i32) {
+        let cut = px.min(self.top_extra.get());
+        if cut <= 0 {
+            return;
+        }
+        self.set_top_extra(self.top_extra.get() - cut);
+        if let Some(adj) = self.view.vadjustment()
+            && adj.value() >= cut as f64
+        {
+            adj.set_value(adj.value() - cut as f64);
+        }
+    }
+
+    /// 보이는 줄(시작 iter `it`)의 찾기 결과를 칠한다. 글자 자리가 없는(숨긴 기호뿐인) 결과는 건너뛴다.
+    fn paint_find_line(
+        &self,
+        view: &gtk::TextView,
+        buffer: &gtk::TextBuffer,
+        it: &gtk::TextIter,
+        marks: &FindMarks,
+        color: &gdk::RGBA,
+        snap: &gtk::Snapshot,
+    ) {
+        let ls = it.offset().max(0) as usize;
+        let mut end = *it;
+        if !end.ends_line() {
+            end.forward_to_line_end();
+        }
+        let le = end.offset().max(0) as usize;
+        let first = marks.hits.partition_point(|h| h.end <= ls);
+        for (i, h) in marks.hits.iter().enumerate().skip(first) {
+            if h.start >= le {
+                break;
+            }
+            if Some(i) == marks.current {
+                continue;
+            }
+            let (a, b) = (h.start.max(ls), h.end.min(le));
+            let mut c = buffer.iter_at_offset(a as i32);
+            let mut runs: Vec<(i32, i32, i32, i32)> = Vec::new();
+            while (c.offset().max(0) as usize) < b && !c.ends_line() {
+                let r = view.iter_location(&c);
+                match runs.last_mut() {
+                    Some(last) if last.2 == r.y() => {
+                        last.1 = last.1.max(r.x() + r.width());
+                        last.3 = last.3.max(r.height());
+                    }
+                    _ => runs.push((r.x(), r.x() + r.width(), r.y(), r.height())),
+                }
+                if !c.forward_char() {
+                    break;
+                }
+            }
+            for (x0, x1, y, hh) in runs {
+                if x1 - x0 < 1 || hh < 4 {
+                    continue;
+                }
+                fill_rounded(
+                    snap,
+                    x0 as f32 - 1.0,
+                    y as f32,
+                    (x1 - x0) as f32 + 2.0,
+                    hh as f32,
+                    2.0,
+                    color,
+                );
+            }
+        }
+    }
+
+    /// 블록 단위(`lines`)의 줄마다 찾기 결과의 줄 안 바이트 범위 (단위 첫 줄부터 센 줄). 격자에 칠한다.
+    fn block_marks(
+        buffer: &gtk::TextBuffer,
+        lines: &Range<usize>,
+        marks: &FindMarks,
+    ) -> Vec<(usize, Range<u32>)> {
+        let mut out = Vec::new();
+        for line in lines.clone() {
+            let (Some(lt), Some(it)) = (
+                LineText::get(buffer, line as i32),
+                buffer.iter_at_line(line as i32),
+            ) else {
+                continue;
+            };
+            let ls = it.offset().max(0) as usize;
+            let le = ls + lt.text.chars().count();
+            let first = marks.hits.partition_point(|h| h.end <= ls);
+            let byte_at = |ci: usize| {
+                lt.text
+                    .char_indices()
+                    .nth(ci)
+                    .map_or(lt.text.len(), |(b, _)| b) as u32
+            };
+            for h in marks.hits.iter().skip(first) {
+                if h.start >= le {
+                    break;
+                }
+                let (a, b) = (h.start.max(ls) - ls, h.end.min(le) - ls);
+                if a < b {
+                    out.push((line - lines.start, byte_at(a)..byte_at(b)));
+                }
+            }
+        }
+        out
     }
 
     // --- 장식 그리기 ----------------------------------------------------------
@@ -2125,6 +2269,9 @@ impl Preview {
         let bg_w = (width - 2.0 * bg_x).max(0.0);
         let vis = view.visible_rect();
         let bottom = vis.y() + vis.height();
+        let find = self.find.borrow().clone().filter(|m| !m.hits.is_empty());
+        // 찾기 결과를 글자로 칠할 줄 (격자·이미지로 접은 줄은 블록이 칠하거나 건너뛴다).
+        let mut find_lines: Vec<gtk::TextIter> = Vec::new();
 
         // 보이는 줄을 훑으며 코드 블록 배경 구간과 장식을 모은다.
         let mut decos: Vec<(gtk::TextIter, i32, i32, Deco)> = Vec::new();
@@ -2149,6 +2296,16 @@ impl Preview {
                 break;
             }
             let mut code = false;
+            if find.is_some() {
+                let folded = inner
+                    .applied
+                    .get(line)
+                    .and_then(|p| p.as_ref())
+                    .is_some_and(|p| !p.r.raw && (p.block_h > 0 || p.fold_h > 0));
+                if !folded {
+                    find_lines.push(it);
+                }
+            }
             if let Some(Some(p)) = inner.applied.get(line) {
                 if let Some(path) = self.image_path(&inner.analysis, line) {
                     // 보이는 이미지를 먼저 디코딩한다.
@@ -2164,7 +2321,16 @@ impl Preview {
                         Deco::Block { unit, .. } => {
                             if let Some(b) = self.block_for(&inner.analysis, *unit, &p.r) {
                                 let x = view.iter_location(&it).x() as f32;
-                                b.draw(snap, x, y as f32, &c.block);
+                                let marks = find
+                                    .as_ref()
+                                    .zip(inner.analysis.unit(*unit))
+                                    .map(|(m, u)| Self::block_marks(&buffer, &u.lines, m));
+                                match marks {
+                                    Some(m) if !m.is_empty() => {
+                                        b.draw_marked(snap, x, y as f32, &c.block, &m)
+                                    }
+                                    _ => b.draw(snap, x, y as f32, &c.block),
+                                }
                             }
                         }
                         _ => decos.push((it, y, h, *d)),
@@ -2205,6 +2371,13 @@ impl Preview {
                     let h = (y1 + h1 - y0) as f32;
                     fill_rounded(snap, bg_x, y0 as f32, bg_w, h, 4.0, &c.raw_bg);
                 }
+            }
+        }
+
+        // 찾기 결과 (EDIT-9): 원문 줄 배경 위, 글자 아래.
+        if let Some(m) = &find {
+            for it in &find_lines {
+                self.paint_find_line(view, &buffer, it, m, &c.find, snap);
             }
         }
 
