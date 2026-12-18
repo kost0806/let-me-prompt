@@ -1,4 +1,4 @@
-//! `@` 파일 경로 자동 완성 목록 (EDIT-10, D56). 규칙은 [`crate::mention`]에 있고 여기서는 띄우고 넣기만 한다.
+//! `@` 파일 경로 자동 완성 목록 (EDIT-10, D57). 규칙은 [`crate::mention`]에 있고 여기서는 띄우고 넣기만 한다.
 //!
 //! - 목록은 편집 영역 `gtk::Overlay` 위에 겹쳐 그리는 상자다 (찾기 상자와 같은 자리 방식). 포커스를 받지 않는
 //!   위젯만 쓰므로 키보드 포커스와 입력기 조합은 편집 영역에 그대로 남는다.
@@ -606,7 +606,7 @@ impl PathComplete {
         let room_above = oy - 2 * GAP;
         let need = |n: usize| pad + n as i32 * row_h;
         let fit = |room: i32| (((room - pad) / row_h).max(1) as usize).min(want);
-        // 아래 > 위 차례로 다 들어가는 쪽, 둘 다 모자라면 넓은 쪽에 들어가는 만큼만 (D56: 목록은 편집 영역 안에 그린다).
+        // 아래 > 위 차례로 다 들어가는 쪽, 둘 다 모자라면 넓은 쪽에 들어가는 만큼만 (D57: 목록은 편집 영역 안에 그린다).
         let (above, n) = if need(want) <= room_below {
             (false, want)
         } else if need(want) <= room_above {

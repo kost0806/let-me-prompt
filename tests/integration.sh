@@ -4548,7 +4548,7 @@ t_find_preedit_open() {   # EDIT-9: 편집 영역에서 조합 중 Ctrl+F는 조
   expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'ab´'
 }
 
-# --- @ 파일 경로 자동 완성 (EDIT-10, D56) ----------------------------------------
+# --- @ 파일 경로 자동 완성 (EDIT-10, D57) ----------------------------------------
 
 # pc_proj <폴더> <파일...>: 빈 파일들로 작업 폴더를 만든다.
 pc_proj() { local d="$1" f; shift; for f in "$@"; do mkdir -p "$d/$(dirname "$f")"; : >"$d/$f"; done; }
