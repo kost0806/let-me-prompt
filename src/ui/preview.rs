@@ -484,11 +484,30 @@ impl Preview {
         this.attach_anchor();
         {
             let w = Rc::downgrade(&this);
-            view.connect_move_cursor(move |_, step, _, _| {
+            view.connect_move_cursor(move |v, step, count, extend| {
                 if let Some(p) = w.upgrade() {
                     p.cursor_key.set(Some(step));
                     p.keyed_render.set(true);
+                    if step == gtk::MovementStep::Words
+                        && p.word_move(v.upcast_ref(), count, extend)
+                    {
+                        v.stop_signal_emission_by_name("move-cursor");
+                    }
                 }
+            });
+        }
+        // 복사·잘라내기 (MD-14): 선택이 바뀐 뒤의 다시 칠하기가 아직이면 먼저 한다. GTK는 클립보드 글(text/plain)을 보이는
+        // 글자로만 만들어(`get_visible_text`), 접은 코드 블록 가운데 줄(`invisible`)이 펼쳐지기 전이면 빠졌다
+        // (`Ctrl+A` 바로 뒤 `Ctrl+C`).
+        for sig in ["copy-clipboard", "cut-clipboard"] {
+            let w = Rc::downgrade(&this);
+            view.connect_local(sig, false, move |_| {
+                if let Some(p) = w.upgrade()
+                    && p.scheduled.get()
+                {
+                    p.render();
+                }
+                None
             });
         }
         {
@@ -540,6 +559,51 @@ impl Preview {
         }
         this.render();
         this
+    }
+
+    /// 원문 줄 범위 끝이 접는 코드 블록(MD-14)이다: 커서 밖이면 접혀 있던 줄이 원문으로 펼쳐진다.
+    fn raw_folds(analysis: &Analysis, raw: &Range<usize>) -> bool {
+        !raw.is_empty()
+            && analysis
+                .block_unit_of(raw.end - 1)
+                .and_then(|u| analysis.unit(u))
+                .is_some_and(|u| analysis.fold(u).is_some())
+    }
+
+    /// 낱말 단위 커서 이동 (`Ctrl+←/→`): 접은 코드 블록(MD-14) 가운데 줄은 `invisible`이라 GTK의 이동(보이는 낱말만 셈)이
+    /// 그 줄을 건너뛰어 블록 앞쪽의 숨김 줄(받침 줄)까지 갔다. 숨은 줄을 건너는 이동만 보이지 않는 글자도 세어 직접 하고
+    /// `true`를 돌려준다 (그 밖에는 GTK에 맡김). 커서가 들어가면 블록은 펼쳐진다.
+    fn word_move(&self, v: &gtk::TextView, count: i32, extend: bool) -> bool {
+        if count == 0 {
+            return false;
+        }
+        let b = v.buffer();
+        let start = b.iter_at_mark(&b.get_insert());
+        let (mut seen, mut all) = (start, start);
+        if count > 0 {
+            seen.forward_visible_word_ends(count);
+            all.forward_word_ends(count);
+        } else {
+            seen.backward_visible_word_starts(-count);
+            all.backward_word_starts(-count);
+        }
+        if seen == all {
+            return false;
+        }
+        if extend {
+            b.move_mark(&b.get_insert(), &all);
+        } else {
+            b.place_cursor(&all);
+        }
+        v.scroll_mark_onscreen(&b.get_insert());
+        crate::logging::log(&format!(
+            "코드 접기: 낱말 이동 {}:{} → {}:{}",
+            start.line(),
+            start.line_offset(),
+            all.line(),
+            all.line_offset()
+        ));
+        true
     }
 
     /// 커서 줄 위치 고정: 프레임 시계의 레이아웃 단계에서, GTK가 창 크기를 배정하며 줄 높이를 다시 잰 **뒤**에
@@ -1156,6 +1220,25 @@ impl Preview {
                         painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
                     }
                 }
+                // 편집(실행 취소·바꾸기)으로 커서가 화면 아래 접은 코드 블록 깊은 곳에 들어갔으면(MD-14) 보이는 곳과 커서 사이
+                // 원문 줄의 높이(숨김 → 원문)도 지금 바꾼다: 높이 0으로 남겨 두면 유휴 칠하기가 펼칠 때 커서 줄을 화면 밖으로
+                // 밀었다. 문법 강조(색)는 미룬다 (아래 훑기).
+                let gap = near.end.max(raw.start)..cursor.start.min(raw.end);
+                if mapped && !gap.is_empty() && Self::raw_folds(&inner.analysis, &raw) {
+                    self.syntax_only.set(Some([near.clone(), cursor.clone()]));
+                    painted += self.paint_code_runs(&buffer, &mut inner, gap.clone(), &raw);
+                    for line in gap {
+                        painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
+                    }
+                    self.syntax_only.set(None);
+                    self.syntax_deferred.set(false);
+                    // GTK는 바뀌기 전 높이(0)로 커서에 스크롤했다: 다시 칠한 줄을 재며 커서를 보이게 한다 (키로 표를 지날 때와 같음).
+                    self.follow_cursor.set(true);
+                    self.view.queue_allocate();
+                    if let Some(c) = self.view.frame_clock() {
+                        c.request_phase(gtk::gdk::FrameClockPhase::LAYOUT);
+                    }
+                }
             }
             if near != (0..n) {
                 self.sweep.set(Some(0));
@@ -1181,11 +1264,7 @@ impl Preview {
             let fold_open = self.syntax_on
                 && self.view.is_mapped()
                 && raw.len() > 2 * NEAR_LINES
-                && inner
-                    .analysis
-                    .block_unit_of(raw.end - 1)
-                    .and_then(|u| inner.analysis.unit(u))
-                    .is_some_and(|u| inner.analysis.fold(u).is_some());
+                && Self::raw_folds(&inner.analysis, &raw);
             if fold_open {
                 let near = self.near_lines(&inner.analysis, &raw, n);
                 self.syntax_only.set(Some([

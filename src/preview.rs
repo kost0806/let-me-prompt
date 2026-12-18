@@ -980,12 +980,19 @@ impl Analysis {
                 continue; // 들여쓴 코드 블록
             }
             let last = u.lines.end - 1;
-            // 닫는 펜스: 분석이 펜스 줄로 본 줄, 또는 인용·목록 안이라 접두(`> `)가 붙은 펜스 줄.
-            let fence_like = || {
-                let l = self.lines[last];
+            // 닫는 펜스: 분석이 펜스 줄로 본 줄, 또는 인용·목록 안이라 접두(`> `)가 붙은 펜스 줄. 여는 펜스와 같은 글자로
+            // 그 길이 이상이고 뒤에 공백만 있어야 한다 (백틱 4개로 연 블록 안의 백틱 3개 줄, ``` 블록 안의 ~~~ 줄은 내용).
+            let fence = |li: usize| {
+                let l = self.lines[li];
                 let t = text.get(l.start..l.end).unwrap_or("");
                 let t = t.trim_start_matches([' ', '\t', '>']);
-                t.starts_with("```") || t.starts_with("~~~")
+                let c = t.chars().next().filter(|c| *c == '`' || *c == '~')?;
+                let n = t.chars().take_while(|x| *x == c).count();
+                (n >= 3).then_some((c, n, t[n..].trim().is_empty()))
+            };
+            let fence_like = || match (fence(first), fence(last)) {
+                (Some((c, n, _)), Some((d, m, bare))) => c == d && m >= n && bare,
+                _ => false,
             };
             let closed = last > first
                 && (self.info[last].block == Some(LineBlock::CodeFence) || fence_like());
@@ -1111,7 +1118,10 @@ impl Analysis {
             // 긴 코드 블록 접기 (MD-14): 블록 대체처럼 줄을 숨기고 접는다. 코드 블록 배경은 이어지게 두고(막대가 그 위에
             // 그려짐), 받침 줄(접는 첫 줄)에 막대를 그린다. 문법 강조 토큰은 GTK 계층이 접은 줄에는 붙이지 않는다.
             if line > f.lines.start && line + 1 < f.lines.end {
-                // 가운데 줄은 높이 0 (`invisible`이면 GTK가 배치하지 않으니 다른 태그는 필요 없다).
+                // 가운데 줄은 높이 0 (`invisible`이면 GTK가 배치하지 않으니 다른 태그는 필요 없다). 인용·주석 구간도 빼서
+                // 늘 `[Invisible]` 하나다: GTK 계층이 이 모양으로 "이미 칠함"을 보고 덩어리째 칠한다 (`paint_hidden`).
+                out.spans.clear();
+                out.decos.clear();
                 span(&mut out, 0, all, Style::Invisible);
             } else {
                 span(&mut out, 0, all, Style::Hidden);
@@ -2378,6 +2388,41 @@ mod tests {
             t.push_str(&format!("> x{i}\n"));
         }
         t.push_str("> ```\n\n끝");
+        let a = folded(&t, 30);
+        assert_eq!(a.fold(&a.units[0]).map(|f| f.hidden), Some(35));
+        // 인용 안 블록의 가운데 줄도 `[Invisible]` 하나 (인용 구간·세로줄 없이): GTK 계층의 "이미 칠함" 판정 (리뷰 1-1).
+        for l in [8, 20, 40] {
+            let r = a.resolve(l, false);
+            let got: Vec<Style> = r.spans.iter().map(|s| s.style).collect();
+            assert_eq!(got, vec![Style::Invisible], "줄 {l}");
+            assert_eq!(r.decos, vec![Deco::CodeBg], "줄 {l}");
+        }
+        assert!(
+            a.resolve(6, false)
+                .spans
+                .iter()
+                .any(|s| matches!(s.style, Style::Quote(_)))
+        );
+        // 닫는 펜스 없는 블록의 마지막 내용 줄이 펜스 모양이어도 여는 펜스와 글자·길이가 맞지 않으면 내용이다.
+        for (open, last) in [("````", "```"), ("```", "~~~"), ("~~~~", "~~~")] {
+            let mut t = format!("> {open}\n");
+            for i in 0..40 {
+                t.push_str(&format!("> x{i}\n"));
+            }
+            t.push_str(&format!("> {last}\n"));
+            let a = folded(&t, 30);
+            assert_eq!(
+                a.fold(&a.units[0]).map(|f| f.hidden),
+                Some(36),
+                "{open} … {last}"
+            );
+        }
+        // 맞으면 닫는 펜스 (분석이 펜스 줄로 보지 않는 인용 안 블록에서도).
+        let mut t = String::from("> ````\n");
+        for i in 0..40 {
+            t.push_str(&format!("> x{i}\n"));
+        }
+        t.push_str("> `````\n\n끝");
         let a = folded(&t, 30);
         assert_eq!(a.fold(&a.units[0]).map(|f| f.hidden), Some(35));
     }

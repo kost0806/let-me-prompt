@@ -4330,6 +4330,83 @@ t_code_fold_big_insert() {   # MD-14 + D43 ②: 4,000줄 파일을 넣어 접혀
   cmp -s <(sed -n "4,4003p" "$T/p.md") "$T/big.rs" || { echo "  넣은 내용이 다름"; return 1; }
 }
 
+fold_quote_doc() { local i; printf '앞 줄\n\n> ```rust\n'; for i in $(seq "$1"); do printf '> let v%d = %d; // 줄 %d\n' "$i" "$i" "$i"; done; printf '> ```\n\n뒤 1\n뒤 2'; }
+
+t_code_fold_quote() {   # MD-14 리뷰 1-1: 인용 안 긴 블록도 블록 밖 입력마다 가운데 줄을 다시 칠하지 않는다
+  new_case code_fold_quote
+  fold_quote_doc 1000 >"$T/p.md"
+  cp "$T/p.md" "$T/orig.md"
+  start "$T/p.md" || return 1
+  wait_log '코드 접기: 줄 2 숨김 995줄' || return 1
+  key ctrl+End; sleep 0.5
+  local from; from=$(grep -ac . "$T/log")
+  typ 'abcde'; sleep 0.5
+  local max; max=$(tail -n +"$((from + 1))" "$T/log" | grep -a '프리뷰:' | sed 's/.*다시 칠한 줄 \([0-9]*\)\/.*/\1/' | sort -n | tail -1)
+  [[ -n "$max" ]] && (( max <= 20 )) || { echo "  블록 밖 입력에 다시 칠한 줄 ${max:-?} (20 이하여야)"; return 1; }
+  key BackSpace BackSpace BackSpace BackSpace BackSpace; sleep 0.3
+  key ctrl+Return; wait_exit
+  expect_rc 0 && cmp -s "$T/p.md" "$T/orig.md" || { echo "  바이트가 바뀜"; return 1; }
+}
+
+t_code_fold_undo() {   # MD-14 리뷰 1-2: 실행 취소로 커서가 화면 아래 접힌 블록 깊은 곳에 들어가도 커서 줄이 화면에 보인다
+  new_case code_fold_undo
+  { fold_doc 2000; printf '\n뒤 1\n뒤 2'; } >"$T/p.md"
+  cp "$T/p.md" "$T/orig.md"
+  export LMP_LOG_LINE_Y=1501
+  start "$T/p.md" || return 1
+  key ctrl+Home ctrl+f
+  wait_log '찾기 열기: 찾기' || return 1
+  typ 'needle1500 '; sleep 0.3
+  key ctrl+f; wait_log '찾기 닫기' || return 1
+  key End; typ 'X'; sleep 0.5
+  key ctrl+Home; sleep 0.8
+  key ctrl+z; sleep 2
+  local y; y=$(line_y 1501)
+  unset LMP_LOG_LINE_Y
+  [[ "$y" != "?" && -n "$y" ]] && (( y >= 0 && y < 280 )) || { echo "  Ctrl+Z 뒤 커서 줄 y=$y (화면 밖)"; return 1; }
+  key ctrl+Return; wait_exit 10
+  expect_rc 0 && cmp -s "$T/p.md" "$T/orig.md" || { echo "  바이트가 다름"; return 1; }
+}
+
+t_code_fold_word() {   # MD-14 리뷰 1-3: 접힌 블록 아래 줄 맨 앞에서 Ctrl+←·Shift+Ctrl+←는 마지막 내용 줄까지만, 위에서 Ctrl+→는 첫 숨은 줄까지만
+  new_case code_fold_word
+  { fold_doc 100; printf '\n뒤 1\n뒤 2'; } >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+End Up Up Home; sleep 0.4
+  key shift+ctrl+Left; sleep 0.4
+  key ctrl+c; sleep 0.2
+  local clip; clip=$(xclip -o -selection clipboard 2>/dev/null | wc -l)
+  (( clip <= 2 )) || { echo "  Shift+Ctrl+←가 $clip줄을 선택"; return 1; }
+  key ctrl+End Up Up Home; sleep 0.4
+  key ctrl+Left; sleep 0.4
+  typ '@@'; sleep 0.3
+  key ctrl+Home Down Down Down Down Down Down End; sleep 0.4   # 줄 6 (보이는 마지막 내용 줄) 끝
+  key ctrl+Right; sleep 0.4
+  typ '##'
+  key ctrl+Return; wait_exit
+  local a b; a=$(grep -n '@@' "$T/p.md" | cut -d: -f1); b=$(grep -n '##' "$T/p.md" | cut -d: -f1)
+  [[ "$a" == 102 ]] || { echo "  Ctrl+← 뒤 @@가 $a번째 줄 (102여야)"; return 1; }
+  [[ "$b" == 8 ]] || { echo "  Ctrl+→ 뒤 ##가 $b번째 줄 (8이어야)"; return 1; }
+}
+
+t_code_fold_copy() {   # MD-14 리뷰 1-7: Ctrl+A 바로 뒤 Ctrl+C·Ctrl+X도 접힌 줄까지 원문 그대로
+  new_case code_fold_copy
+  { fold_doc 100; printf '\n뒤 1\n뒤 2\n'; } >"$T/p.md"
+  cp "$T/p.md" "$T/orig.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home; sleep 0.3
+  xdotool key --delay 0 ctrl+a ctrl+c; sleep 0.3
+  xclip -o -selection clipboard >"$T/clip" 2>/dev/null
+  cmp -s "$T/clip" "$T/orig.md" || { echo "  복사한 글 $(wc -l <"$T/clip")줄 (원문 $(wc -l <"$T/orig.md")줄)"; return 1; }
+  key ctrl+Home; sleep 0.3
+  xdotool key --delay 0 ctrl+a ctrl+x; sleep 0.4
+  xclip -o -selection clipboard >"$T/clip" 2>/dev/null
+  cmp -s "$T/clip" "$T/orig.md" || { echo "  잘라낸 글 $(wc -l <"$T/clip")줄"; return 1; }
+  key ctrl+v; sleep 0.4
+  key ctrl+Return; wait_exit
+  expect_rc 0 && cmp -s "$T/p.md" "$T/orig.md" || { echo "  잘라내고 붙인 결과가 원문과 다름"; return 1; }
+}
+
 t_code_fold_find() {   # MD-14 + EDIT-9: 숨은 줄의 결과로 가면 커서가 들어가 펼쳐지고, 개수는 원문 기준 그대로
   new_case code_fold_find
   fold_doc 100 >"$T/p.md"
@@ -4387,7 +4464,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
 
   update_notice update_notice_foreign_link update_notice_rate_limit update_check_off update_no_notice update_state_corrupt
   find_basic find_replace find_covered find_panel find_preedit_enter find_preedit_open find_preedit_close
-  code_fold_basic code_fold_up_down code_fold_limits code_fold_big_insert code_fold_find)
+  code_fold_basic code_fold_up_down code_fold_limits code_fold_big_insert code_fold_find code_fold_quote code_fold_undo code_fold_word code_fold_copy)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")

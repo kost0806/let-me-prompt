@@ -11,6 +11,8 @@
 #   PERF_CODE=1 tests/perf.sh           # 코드 블록 문서 (SYN-4): 2,000줄짜리 rust 코드 블록 하나, 블록 안에서 입력
 #   PERF_CODE=40 tests/perf.sh          # 같은 2,000줄을 언어가 다른 코드 블록 40개로 (rust·python·ts·sh)
 #   PERF_CODE=1 PERF_SYNTAX=off tests/perf.sh   # 비교: 문법 강조 끔 ([appearance] syntax_highlight = false)
+#   PERF_CODE=1 PERF_FOLD=on tests/perf.sh      # 긴 코드 블록 접기(MD-14)를 켠 채로: 블록이 접혀 Page↓가 블록을 건너 문서 끝
+#                                               # (접힌 블록 바로 아래)에서 입력한다. 기본(PERF_FOLD 없음)은 접기를 꺼 블록 안을 잰다.
 #
 # lmp는 LMP_LOG가 켜져 있으면 키를 받은 때부터 그 뒤 첫 프레임을 다 그린 때(frame clock after-paint)까지를
 # "키→프레임"으로, 라이브 프리뷰 다시 칠하기 시간을 "프리뷰:"로 로그에 남긴다. 이 스크립트는 Xvfb에서
@@ -63,10 +65,15 @@ for i in range(n):
 PY
 fi
 "$GEN" "${PERF_LINES:-2000}" "${PERF_TABLES:-0}" "${PERF_IMAGES:-0}" "$WORK/img" "${PERF_CODE:-0}" >"$WORK/doc.md"
-if [[ "${PERF_SYNTAX:-on}" = off ]]; then
-  mkdir -p "$WORK/.config/lmp"; printf '[appearance]\nsyntax_highlight = false\n' >"$WORK/.config/lmp/config.toml"
-fi
-echo "문서: $(wc -l <"$WORK/doc.md")줄, $(wc -c <"$WORK/doc.md")바이트, 표 ${PERF_TABLES:-0}개, 이미지 ${PERF_IMAGES:-0}개, 코드 블록 ${PERF_CODE:-0}개(강조 ${PERF_SYNTAX:-on}), 렌더러 $GSK_RENDERER"
+mkdir -p "$WORK/.config/lmp"
+{
+  printf '[appearance]\n'
+  [[ "${PERF_SYNTAX:-on}" = off ]] && printf 'syntax_highlight = false\n'
+  # 코드 블록 문서는 접기를 끄고 블록 안을 잰다 (켜면 2,000줄 블록이 접혀 Page↓가 블록을 건넌다). PERF_FOLD=on이면 켠 채로.
+  [[ "${PERF_CODE:-0}" -gt 0 && "${PERF_FOLD:-off}" != on ]] && printf 'fold_code_lines = 0\n'
+  true
+} >"$WORK/.config/lmp/config.toml"
+echo "문서: $(wc -l <"$WORK/doc.md")줄, $(wc -c <"$WORK/doc.md")바이트, 표 ${PERF_TABLES:-0}개, 이미지 ${PERF_IMAGES:-0}개, 코드 블록 ${PERF_CODE:-0}개(강조 ${PERF_SYNTAX:-on}, 접기 $([[ "${PERF_CODE:-0}" -gt 0 && "${PERF_FOLD:-off}" != on ]] && echo off || echo on)), 렌더러 $GSK_RENDERER"
 LMP_LOG="$WORK/log" HOME="$WORK" XDG_DATA_HOME="$WORK" XDG_RUNTIME_DIR="$WORK" "$BIN" "$WORK/doc.md" &
 PID=$!
 for _ in $(seq 100); do WID="$(xdotool search --onlyvisible --pid "$PID" 2>/dev/null | head -1)"; [[ -n "$WID" ]] && break; sleep 0.05; done
