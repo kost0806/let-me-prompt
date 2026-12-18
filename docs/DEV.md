@@ -1838,7 +1838,7 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
   `$CARGO_INSTALL_ROOT/bin`·`$CARGO_HOME/bin`·`~/.cargo/bin`에 있음 → cargo / `~/.local/bin/lmp`가 `~/.cargo/bin/lmp`와 같은 내용
   → cargo / 그 밖에는 이 실행 파일의 빌드 방식.
 - `release`: 최신 공개 릴리스의 `lmp-x86_64-linux`(+ `.sha256`)를 받아 `~/.local/bin/lmp`를 바꾼다. x86_64가 아니면 안내.
-- `cargo`: `cargo install --git https://github.com/kost0806/popup-editor --tag <최신 태그> --locked --force --root <설치 폴더>`
+- `cargo`: `cargo install --git https://github.com/kost0806/let-me-prompt --tag <최신 태그> --locked --force --root <설치 폴더>`
   (기준과 다른 점: `--tag`를 붙여 기본 브랜치 끝이 아니라 비교한 그 릴리스를 빌드한다). `cargo`는 PATH 또는 cargo bin 폴더에서
   찾고, 없으면 rustup·미리 빌드한 실행 파일 안내(1). 만든 실행 파일을 `--version`으로 확인한 뒤 `~/.local/bin/lmp`가 따로 있으면
   아래 교체 절차로 그것도 바꾼다. 태그는 cargo 인자가 되므로 `parse_release`가 모양(영숫자·`.-_+`, `-`로 시작 안 함)을 검사한다.
@@ -1865,7 +1865,12 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
 
 ### 확인과 받기 (UPD-3)
 
-- `GET https://api.github.com/repos/kost0806/popup-editor/releases/latest`, `Accept: application/vnd.github+json`,
+- **저장소 이름 (D54)**: 확인 주소, 자산 주소, 빌드 출처 증명의 `--repo`·`--cert-identity`, cargo 설치 주소, 안내 문구의 릴리스
+  주소를 모두 `update::REPO`(`kost0806/let-me-prompt`, `repo!` 매크로) 하나에서 만든다. 시험 `update::tests::repo_urls`가 값을 고정한다.
+  GitHub는 옛 이름(`popup-editor`) 주소를 새 이름으로 넘겨 주지만, 릴리스의 `browser_download_url`과 출처 증명 인증서(v0.1.2부터)에는
+  새 이름이 들어간다. 그래서 옛 이름으로 빌드한 v0.1.2 이하의 release 방식 업데이트는 자산 주소 검사에서 멈추고, 한 번 직접 설치해야 한다
+  (릴리스 노트에 알림). 이름을 또 바꾸면 같은 일이 생기므로 `REPO`를 고친 릴리스와 안내를 함께 낸다.
+- `GET https://api.github.com/repos/kost0806/let-me-prompt/releases/latest`, `Accept: application/vnd.github+json`,
   `User-Agent: lmp/<버전>`. 그 밖의 정보(토큰·사용자 정보)는 보내지 않는다. 404 = 공개 릴리스 없음. 응답에 `draft`·`prerelease`가 참이면 거절.
 - 버전은 semver 2.0 우선순위 (`update::Version`, 사전 릴리스 < 정식, 앞 `v`·뒤 `+빌드` 무시). 지금 버전은 바꿀 파일
   (`~/.local/bin/lmp`)의 것: 이 프로그램이 그 파일이면 내 버전, 아니면 그 파일을 `--version`으로 실행해서.
@@ -1874,7 +1879,7 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
   `Client::get`이 `Location`을 절대 주소로 풀어(`//호스트` 거절) 한 단계마다 `check_url` 뒤 따라간다 (최대 5번).
 - 시험용 `LMP_UPDATE_URL`: 있으면 확인 주소를 바꾸고 `http://127.0.0.1`·`http://localhost`(포트 아무거나)도 허용한다. 그 밖의 http는 거절.
 - **자산 주소 (D42 ④, 리뷰 L5)**: 실행 파일과 `.sha256`의 `browser_download_url`은
-  `https://github.com/kost0806/popup-editor/releases/download/<태그>/<자산 이름>`과 정확히 같아야 한다 (`update::checked_asset_urls`,
+  `https://github.com/kost0806/let-me-prompt/releases/download/<태그>/<자산 이름>`과 정확히 같아야 한다 (`update::checked_asset_urls`,
   받기 전에 둘 다). 시험 모드(`LMP_UPDATE_URL`이 loopback)에서는 앞부분 `https://github.com`만 그 시험 주소의 `http://127.0.0.1:<포트>`로
   바꿔 같은 경로 모양과 비교한다 (`download_origin`). 가짜 서버(`fr_release`)도 그 경로로 준다. 리다이렉트 뒤 주소는 허용 호스트 검사만.
 - **크기 한도 (D42 ①, 리뷰 M1)**: 본문은 도구의 표준 출력(파이프)으로 받으며 세고, 한도를 넘는 순간 도구를 끝낸다 (`run_capture`).
@@ -1884,7 +1889,7 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
 - 받은 실행 파일: 크기 → `.sha256`(`sha256sum` 형식, 이름이 있으면 `lmp-x86_64-linux`)과 `sha256::hex` 비교 → lmp 표식(D29의
   `StartupWMClass=lmp`) → 빌드 출처 증명 → 교체 절차의 `--version`.
 - **빌드 출처 증명 (D35, D42 ⑤, D44 ①②, 리뷰 L4)**: 임시 폴더(0700)에 쓴 파일로
-  `gh attestation verify <파일> --repo kost0806/popup-editor --cert-identity https://github.com/kost0806/popup-editor/.github/workflows/release.yml@refs/tags/<태그>`,
+  `gh attestation verify <파일> --repo kost0806/let-me-prompt --cert-identity https://github.com/kost0806/let-me-prompt/.github/workflows/release.yml@refs/tags/<태그>`,
   자식 환경 `GH_HOST=github.com`. `--cert-identity`는 인증서 SAN과 정확히 같아야 통과한다 (이 저장소의 release.yml이 그 태그에서 서명한 증명만).
   - gh 버전별 (cli/cli 소스 태그별로 확인): `gh attestation`·`verify --repo`·`--cert-identity`는 2.49.0부터, `--signer-workflow` 2.52.0,
     `--hostname` 2.57.0, `--source-ref` 2.68.0부터. 그래서 앞의 셋만 쓴다. 호스트는 `GH_HOST`(gh의 `DefaultHost`가 읽음, 2.49부터)로 정한다.
@@ -2029,7 +2034,7 @@ Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시�
 
 - `curl -sI` 등으로 자산 다운로드가 `github.com` → `release-assets.githubusercontent.com`(또는 `objects.githubusercontent.com`)으로
   리다이렉트되는지. 다른 호스트로 바뀌면 `update::ALLOWED_HOSTS`에 더한다 (지금은 이 넷만).
-- 진짜 `gh attestation verify --repo … --cert-identity https://github.com/kost0806/popup-editor/.github/workflows/release.yml@refs/tags/<태그>`가
+- 진짜 `gh attestation verify --repo … --cert-identity https://github.com/kost0806/let-me-prompt/.github/workflows/release.yml@refs/tags/<태그>`가
   받은 파일에서 통과하는지 (이 컨테이너의 gh 2.89에서는 받아들여지는 것만 확인: 증명이 없는 파일은 `Error: HTTP 404`로 1, 인증 정보 없이는 4).
   가능하면 gh 2.49에서도 한 번.
 - 릴리스 빌드의 `install.toml`에 `method = "release"`가 적히는지 (`LMP_BUILD_SOURCE`).

@@ -19,9 +19,19 @@ use std::time::{Duration, Instant};
 
 use crate::paths::EnvFn;
 
-pub const REPO: &str = "kost0806/popup-editor";
-pub const GIT_URL: &str = "https://github.com/kost0806/popup-editor";
-pub const LATEST_URL: &str = "https://api.github.com/repos/kost0806/popup-editor/releases/latest";
+/// 릴리스를 내는 저장소 `<owner>/<name>`. 확인 주소, 자산 주소 검사(D42 ④), 빌드 출처 증명(`--repo`·`--cert-identity`),
+/// cargo 설치 주소가 모두 이것으로 만들어진다. 저장소 이름이 바뀌면 여기만 고친다 (D54). 옛 이름 주소도 GitHub가 새 이름으로
+/// 넘겨 주지만, 릴리스가 알리는 자산 주소와 출처 증명 인증서에는 새 이름이 들어가 옛 이름으로는 맞지 않는다.
+macro_rules! repo {
+    () => {
+        "kost0806/let-me-prompt"
+    };
+}
+pub const REPO: &str = repo!();
+pub const GIT_URL: &str = concat!("https://github.com/", repo!());
+pub const LATEST_URL: &str = concat!("https://api.github.com/repos/", repo!(), "/releases/latest");
+/// 사람에게 안내하는 최신 릴리스 페이지.
+pub const LATEST_PAGE_URL: &str = concat!("https://github.com/", repo!(), "/releases/latest");
 /// 릴리스 자산 이름 (D29, release.yml).
 pub const ASSET: &str = "lmp-x86_64-linux";
 pub const ASSET_SHA: &str = "lmp-x86_64-linux.sha256";
@@ -1340,7 +1350,8 @@ mod tests {
         let home = d.join("home");
         let bin = home.join(".local/bin/lmp");
         fs::create_dir_all(bin.parent().unwrap()).unwrap();
-        let lmp_line = "\"lmp 0.1.0 (git+https://github.com/kost0806/popup-editor?tag=v0.1.0#ab)\"";
+        let lmp_line =
+            "\"lmp 0.1.0 (git+https://github.com/kost0806/let-me-prompt?tag=v0.1.0#ab)\"";
         // cargo 설치 폴더 둘: .crates.toml만, .crates2.json만.
         fs::create_dir_all(home.join(".cargo/bin")).unwrap();
         fs::write(home.join(".cargo/bin/lmp"), b"x").unwrap();
@@ -1494,8 +1505,8 @@ mod tests {
     #[test]
     fn hosts() {
         for ok in [
-            "https://api.github.com/repos/kost0806/popup-editor/releases/latest",
-            "https://github.com/kost0806/popup-editor/releases/download/v1/lmp-x86_64-linux",
+            "https://api.github.com/repos/kost0806/let-me-prompt/releases/latest",
+            "https://github.com/kost0806/let-me-prompt/releases/download/v1/lmp-x86_64-linux",
             "https://objects.githubusercontent.com/x?y=1",
             "https://release-assets.githubusercontent.com/x",
             "https://GitHub.com:443/x",
@@ -1529,9 +1540,28 @@ mod tests {
     }
 
     #[test]
+    fn repo_urls() {
+        // D54: 저장소 이름이 바뀐 뒤 확인·받기·출처 증명·cargo 설치가 모두 새 이름을 쓴다.
+        assert_eq!(REPO, "kost0806/let-me-prompt");
+        assert_eq!(
+            LATEST_URL,
+            "https://api.github.com/repos/kost0806/let-me-prompt/releases/latest"
+        );
+        assert_eq!(GIT_URL, "https://github.com/kost0806/let-me-prompt");
+        assert_eq!(
+            LATEST_PAGE_URL,
+            "https://github.com/kost0806/let-me-prompt/releases/latest"
+        );
+        assert_eq!(
+            expected_asset_url(DOWNLOAD_ORIGIN, "v0.1.2", ASSET),
+            "https://github.com/kost0806/let-me-prompt/releases/download/v0.1.2/lmp-x86_64-linux"
+        );
+    }
+
+    #[test]
     fn asset_urls() {
         let o = DOWNLOAD_ORIGIN;
-        let base = "https://github.com/kost0806/popup-editor/releases/download/v0.2.0";
+        let base = "https://github.com/kost0806/let-me-prompt/releases/download/v0.2.0";
         let rel = |a: &str, s: &str| Release {
             tag: "v0.2.0".into(),
             version: v("0.2.0"),
@@ -1550,15 +1580,17 @@ mod tests {
                 format!("{base}/lmp-x86_64-linux.sha256")
             )
         );
-        // 다른 저장소·다른 태그·다른 이름·다른 호스트(허용 호스트여도)·대소문자·뒤에 붙은 것: 모두 거절 (리뷰 L5).
+        // 다른 저장소(옛 이름 포함, D54)·다른 태그·다른 이름·다른 호스트(허용 호스트여도)·대소문자·뒤에 붙은 것:
+        // 모두 거절 (리뷰 L5).
         for bad in [
             "https://github.com/attacker/x/releases/download/v0.2.0/lmp-x86_64-linux",
-            "https://github.com/kost0806/popup-editor/releases/download/v9/lmp-x86_64-linux",
-            "https://github.com/kost0806/popup-editor/releases/download/v0.2.0/other",
-            "https://objects.githubusercontent.com/kost0806/popup-editor/releases/download/v0.2.0/lmp-x86_64-linux",
-            "https://github.com/Kost0806/popup-editor/releases/download/v0.2.0/lmp-x86_64-linux",
-            "https://github.com/kost0806/popup-editor/releases/download/v0.2.0/lmp-x86_64-linux?x",
-            "http://github.com/kost0806/popup-editor/releases/download/v0.2.0/lmp-x86_64-linux",
+            "https://github.com/kost0806/popup-editor/releases/download/v0.2.0/lmp-x86_64-linux",
+            "https://github.com/kost0806/let-me-prompt/releases/download/v9/lmp-x86_64-linux",
+            "https://github.com/kost0806/let-me-prompt/releases/download/v0.2.0/other",
+            "https://objects.githubusercontent.com/kost0806/let-me-prompt/releases/download/v0.2.0/lmp-x86_64-linux",
+            "https://github.com/Kost0806/let-me-prompt/releases/download/v0.2.0/lmp-x86_64-linux",
+            "https://github.com/kost0806/let-me-prompt/releases/download/v0.2.0/lmp-x86_64-linux?x",
+            "http://github.com/kost0806/let-me-prompt/releases/download/v0.2.0/lmp-x86_64-linux",
         ] {
             let e = checked_asset_urls(&rel(bad, &format!("{base}/lmp-x86_64-linux.sha256")), o)
                 .unwrap_err();
@@ -1587,8 +1619,8 @@ mod tests {
         assert_eq!(download_origin(LATEST_URL, false), o);
         assert_eq!(download_origin("https://api.github.com/x", true), o);
         let lo = rel(
-            "http://127.0.0.1:4567/kost0806/popup-editor/releases/download/v0.2.0/lmp-x86_64-linux",
-            "http://127.0.0.1:4567/kost0806/popup-editor/releases/download/v0.2.0/lmp-x86_64-linux.sha256",
+            "http://127.0.0.1:4567/kost0806/let-me-prompt/releases/download/v0.2.0/lmp-x86_64-linux",
+            "http://127.0.0.1:4567/kost0806/let-me-prompt/releases/download/v0.2.0/lmp-x86_64-linux.sha256",
         );
         assert!(checked_asset_urls(&lo, "http://127.0.0.1:4567").is_ok());
         assert!(checked_asset_urls(&lo, "http://127.0.0.1:4568").is_err());

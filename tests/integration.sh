@@ -951,7 +951,7 @@ t_update_notice_foreign_link() {   # UPD-5·D47: ~/.local/bin/lmp가 다른 도�
   # cargo가 설치한 lmp를 가리키는 링크(D44 ③)와 일반 파일은 그대로: lmp update를 권하고 [명령 복사]가 있다.
   mkdir -p "$T/cargo/bin"
   cp "$BIN" "$T/cargo/bin/lmp"
-  printf '[v1]\n"lmp 0.1.0 (git+https://github.com/kost0806/popup-editor?tag=v0.1.0#ab)" = ["lmp"]\n' >"$T/cargo/.crates.toml"
+  printf '[v1]\n"lmp 0.1.0 (git+https://github.com/kost0806/let-me-prompt?tag=v0.1.0#ab)" = ["lmp"]\n' >"$T/cargo/.crates.toml"
   local kind
   for kind in cargo_link plain; do
     rm -f "$bin"

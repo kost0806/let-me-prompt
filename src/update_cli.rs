@@ -771,7 +771,7 @@ fn update_cargo(ui: &mut Ui, env: EnvFn, l: &Layout, r: &Release) -> Result<(), 
         return Err(Fail::Kept(format!(
             "cargo를 찾을 수 없습니다. Rust를 설치하거나(https://rustup.rs) 미리 빌드한 실행 파일로 바꾸세요: \
              {} 에서 {}을 받아 chmod +x 뒤 ./{} --install",
-            "https://github.com/kost0806/popup-editor/releases/latest",
+            update::LATEST_PAGE_URL,
             update::ASSET,
             update::ASSET
         )));
@@ -993,10 +993,17 @@ mod tests {
         assert_eq!(cargo_root_of(&d.join("root/bin/lmp")), None);
         fs::write(
             d.join("root/.crates.toml"),
-            "[v1]\n\"lmp 0.1.0 (git+https://github.com/kost0806/popup-editor?tag=v0.1.0#ab)\" = [\"lmp\"]\n",
+            "[v1]\n\"lmp 0.1.0 (git+https://github.com/kost0806/let-me-prompt?tag=v0.1.0#ab)\" = [\"lmp\"]\n",
         )
         .unwrap();
         let root = fs::canonicalize(d.join("root")).unwrap();
+        assert_eq!(cargo_root_of(&d.join("root/bin/lmp")), Some(root.clone()));
+        // 저장소 이름이 바뀌기 전(옛 이름 popup-editor)에 설치한 기록도 lmp로 본다 (D54. 주소는 보지 않음).
+        fs::write(
+            d.join("root/.crates.toml"),
+            "[v1]\n\"lmp 0.1.0 (git+https://github.com/kost0806/popup-editor?tag=v0.1.0#ab)\" = [\"lmp\"]\n",
+        )
+        .unwrap();
         assert_eq!(cargo_root_of(&d.join("root/bin/lmp")), Some(root.clone()));
         // 링크면 가리키는 파일로 본다.
         fs::create_dir_all(d.join("home/.local/bin")).unwrap();
