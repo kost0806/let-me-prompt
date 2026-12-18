@@ -9,15 +9,21 @@
 //! 기록 패널이 열린 동안은 잠깐 알림의 `Ctrl+Z 되돌리기` 칩을 숨긴다 (그때 `Ctrl+Z`는 검색 칸으로 간다, D33).
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use gtk::prelude::*;
 
 use super::icons::{self, Icon};
+use crate::counts::{Counts, count_variants};
 
 pub struct HintBar {
     pub root: gtk::Box,
     default_box: gtk::Box,
     count: gtk::Label,
+    /// 지금 보이는 줄 수·글자 수 (창 너비가 바뀌면 다시 쓴다).
+    counts: Rc<Cell<Option<Counts>>>,
+    /// 지금 보이는 줄인 정도 ([`count_variants`]의 번호). 바뀔 때만 로그를 남긴다.
+    count_level: Cell<Option<usize>>,
     /// 기본·경고 상태의 단축키 칩 (설정 단축키를 보여준다).
     chips: Vec<(gtk::Label, gtk::Label)>,
     error_box: gtk::Box,
@@ -119,7 +125,25 @@ impl HintBar {
 
         let default_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         default_box.set_hexpand(true);
-        let count = gtk::Label::new(Some("마크다운 · 0줄"));
+        let count = gtk::Label::new(Some("마크다운 · 0줄 · 0자"));
+        // 이 칸이 창을 넓히지 않게 최소 너비를 정해 둔다 (예전 "마크다운 · 0줄" 정도).
+        // 보통은 [`HintBar::fit_counts`]가 자리에 맞는 짧은 문구를 골라 잘리지 않는다. 그래도 넘치면 말줄임.
+        count.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        count.set_width_chars(COUNT_MIN_CHARS);
+        count.set_xalign(0.0);
+        // 줄인 문구일 때만 툴팁을 켜고(`set_has_tooltip`), 글은 물을 때 지금 값으로 만든다.
+        // `set_tooltip_text`는 같은 글이어도 툴팁을 다시 묻게 해(X 왕복) 키마다 부르면 안 된다.
+        let counts: Rc<Cell<Option<Counts>>> = Rc::new(Cell::new(None));
+        {
+            let counts = counts.clone();
+            count.connect_query_tooltip(move |_, _, _, _, tip| {
+                let Some(c) = counts.get() else {
+                    return false;
+                };
+                tip.set_text(Some(&count_variants(c)[0]));
+                true
+            });
+        }
         default_box.append(&count);
         default_box.append(&spacer());
         let save_chip = kbd("Ctrl+Enter");
@@ -283,6 +307,8 @@ impl HintBar {
             find: RefCell::new(None),
             default_box,
             count,
+            counts,
+            count_level: Cell::new(None),
             chips: vec![(save_chip, discard_chip), (warn_save, warn_discard)],
             error_box,
             error_label,
@@ -309,8 +335,56 @@ impl HintBar {
         }
     }
 
-    pub fn set_line_count(&self, n: usize) {
-        self.count.set_text(&format!("마크다운 · {n}줄"));
+    /// 왼쪽 상태 "마크다운 · N줄 · M자 (선택 K자)" (WIN-7, D60). 값이 바뀔 때만 다시 쓰고 로그를 남긴다.
+    pub fn set_counts(&self, counts: Counts) {
+        if self.counts.replace(Some(counts)) == Some(counts) {
+            return;
+        }
+        crate::logging::log(&format!("안내 줄 글자 수: {}", count_variants(counts)[1]));
+        self.fit_counts();
+    }
+
+    /// 지금 칸 너비에 들어가는 가장 긴 문구를 고른다 ([`count_variants`]).
+    /// 창 너비가 바뀔 때도 부른다. 안내 줄 위젯만 재므로 짧다 (NFR-3).
+    /// 줄인 문구를 보일 때는 툴팁에 전체 문구를 둔다.
+    pub fn fit_counts(&self) {
+        let Some(c) = self.counts.get() else { return };
+        let variants = count_variants(c);
+        // 안내 줄의 내용 너비(여백 뺌). 늘 보이는 `root`를 본다: 방금 다시 보인 `default_box`는 아직 배치 전일 수 있다.
+        // `is_visible`은 부모까지 보므로 창을 띄우기 전에도 거짓이다. 자기 표시 여부만 본다.
+        let width = self.root.width();
+        let mut cut = false;
+        let level = if !self.default_box.get_visible() || width <= 0 {
+            // 다른 상태가 보이는 중이거나 배치 전: 긴 문구를 넣어 두고, 기본 상태로 돌아올 때(refresh)·창이 뜬 뒤 다시 고른다.
+            0
+        } else {
+            // 칸 말고 나머지(칩, 간격)가 차지하는 너비를 빼면 칸에 줄 수 있는 너비. 여백(padding)이 없는 상자를 잰다.
+            let (_, box_nat, _, _) = self.default_box.measure(gtk::Orientation::Horizontal, -1);
+            let (_, count_nat, _, _) = self.count.measure(gtk::Orientation::Horizontal, -1);
+            let avail = width - (box_nat - count_nat);
+            variants
+                .iter()
+                .position(|v| self.count.create_pango_layout(Some(v)).pixel_size().0 <= avail)
+                .unwrap_or_else(|| {
+                    cut = true;
+                    variants.len() - 1
+                })
+        };
+        self.count.set_text(&variants[level]);
+        if self.count.has_tooltip() != (level > 0) {
+            self.count.set_has_tooltip(level > 0);
+            if level == 0 {
+                // `set_has_tooltip(false)`는 떠 있는 툴팁을 내리지 않는다. 끌 때만 한 번 다시 묻게 해 내린다.
+                self.count.trigger_tooltip_query();
+            }
+        }
+        if self.count_level.replace(Some(level)) != Some(level) || cut {
+            crate::logging::log(&format!(
+                "안내 줄 글자 수 칸: {level} ({}){}",
+                variants[level],
+                if cut { " 말줄임" } else { "" }
+            ));
+        }
     }
 
     /// 단축키 칩 글자 (설정에서 바꾼 단축키, EXIT-8).
@@ -319,6 +393,7 @@ impl HintBar {
             s.set_text(save);
             d.set_text(discard);
         }
+        self.fit_counts();
     }
 
     /// 기록 패널 상태 (HIST-5). `limit` = 설정의 보관 개수, `close` = 기록 열기/닫기 단축키 표기.
@@ -505,6 +580,10 @@ impl HintBar {
         self.error_box.set_visible(state == "error");
         self.warn_box.set_visible(state == "warning");
         self.info_box.set_visible(state == "info");
+        if state == "default" {
+            // 상자 표시를 다 바꾼 뒤에 고른다.
+            self.fit_counts();
+        }
         match state {
             "error" => self.root.add_css_class("lmp-error"),
             "warning" => {
@@ -553,6 +632,9 @@ impl HintBar {
         crate::logging::log(&format!("안내 줄 상태: {state}"));
     }
 }
+
+/// 글자 수 칸의 최소 너비 (글자 수 단위, 말줄임할 때). 이 칸이 가장 작은 창을 예전보다 넓히지 않을 만큼.
+const COUNT_MIN_CHARS: i32 = 11;
 
 /// 보이는 상태 (D36, D55): 잠깐 알림 > 오류 > 기록 패널 > 찾기 > 경고 > 정보 > 기본.
 pub fn pick_state(

@@ -616,9 +616,43 @@ impl SettingsWindow {
             &syntax,
         );
 
+        // 긴 코드 블록 접기 (MD-14)
+        let fold_text = |v: u32| {
+            if v == 0 {
+                "끔".to_string()
+            } else {
+                format!("{v}줄")
+            }
+        };
+        let (fst, fdec, fval, finc) = stepper(
+            &fold_text(cfg.fold_code_lines),
+            "접는 기준 줄이기",
+            "접는 기준 늘리기",
+        );
+        for (b, up) in [(&fdec, false), (&finc, true)] {
+            let w = Rc::downgrade(self);
+            let val = fval.clone();
+            b.connect_clicked(move |_| {
+                let Some(s) = w.upgrade() else { return };
+                let cur = s.cfg.borrow().fold_code_lines;
+                let n = config::fold_code_step(cur, up);
+                if n != cur {
+                    val.set_text(&fold_text(n));
+                    s.update(Field::FoldCodeLines, |c| c.fold_code_lines = n);
+                }
+            });
+        }
+        let fold_row = row(
+            "긴 코드 블록 접기",
+            Some(&sub("이보다 긴 블록은 커서 밖에서 앞 5줄만 보입니다")),
+            &fst,
+        );
+
         page.append(&section(
             "모양",
-            &[theme_row, body_row, mono_row, size_row, syntax_row],
+            &[
+                theme_row, body_row, mono_row, size_row, syntax_row, fold_row,
+            ],
         ));
 
         // 창 크기
@@ -921,7 +955,24 @@ impl SettingsWindow {
             Some(&sub("Tab을 누를 때 넣을 문자")),
             &indent,
         );
-        page.append(&section("편집", &[list_row, indent_row]));
+        // EDIT-10: `@` 뒤 파일 경로 자동 완성.
+        let path = switch(cfg.path_complete);
+        path.update_property(&[gtk::accessible::Property::Label("@ 파일 경로 자동 완성")]);
+        {
+            let w = Rc::downgrade(self);
+            path.connect_active_notify(move |sw| {
+                if let Some(s) = w.upgrade() {
+                    let on = sw.is_active();
+                    s.update(Field::PathComplete, |c| c.path_complete = on);
+                }
+            });
+        }
+        let path_row = row(
+            "@ 파일 경로 자동 완성",
+            Some(&sub("@ 뒤에 글자를 치면 작업 폴더의 파일 목록을 띄웁니다")),
+            &path,
+        );
+        page.append(&section("편집", &[list_row, indent_row, path_row]));
 
         // 단축키 (SET-5)
         let mut rows = Vec::new();
@@ -1218,7 +1269,9 @@ impl SettingsWindow {
         let hist_row = row("기록 폴더", Some(&sub_code(&hist_path)), &open_hist);
         page.append(&section("기록", &[enabled_row, limit_row, hist_row]));
 
-        // 이미지 보관 기간 (값만 저장, 이미지 기능은 다음 단계)
+        // 이미지 저장 위치 (IMG-9). 다음 편집 창부터 (SET-7).
+        let loc_row = self.image_location_row(&cfg);
+        // 이미지 보관 기간 (IMG-7)
         let mut days: Vec<u32> = KEEP_DAYS_CHOICES.to_vec();
         if !days.contains(&cfg.image_keep_days) {
             days.push(cfg.image_keep_days);
@@ -1267,7 +1320,7 @@ impl SettingsWindow {
             });
         }
         let img_row = row("이미지 폴더", Some(&sub_code(&img_path)), &open_img);
-        page.append(&section("이미지", &[keep_row, img_row]));
+        page.append(&section("이미지", &[loc_row, keep_row, img_row]));
 
         let clear = ctl_button("모두 지우기");
         clear.add_css_class("lmp-danger");
@@ -1287,6 +1340,37 @@ impl SettingsWindow {
         page.append(&section("지우기", &[clear_row]));
         self.refresh_usage();
         page
+    }
+
+    /// 이미지 저장 위치 (IMG-9): 캐시 폴더 / 프로젝트 폴더(.lmp/images).
+    fn image_location_row(self: &Rc<Self>, cfg: &Config) -> gtk::Box {
+        use crate::images::Location;
+        let labels: Vec<&str> = Location::ALL.iter().map(|l| l.label()).collect();
+        let (loc, _) = dropdown(&labels);
+        loc.set_selected(
+            Location::ALL
+                .iter()
+                .position(|l| *l == cfg.image_location)
+                .unwrap_or(0) as u32,
+        );
+        loc.update_property(&[gtk::accessible::Property::Label("이미지 저장 위치 고르기")]);
+        {
+            let w = Rc::downgrade(self);
+            loc.connect_selected_notify(move |d| {
+                if let Some(s) = w.upgrade()
+                    && let Some(v) = Location::ALL.get(d.selected() as usize).copied()
+                {
+                    s.update(Field::ImageLocation, |c| c.image_location = v);
+                }
+            });
+        }
+        row(
+            "저장 위치",
+            Some(&sub(
+                "프로젝트 폴더는 작업 폴더의 .lmp/images. 모두 지우기에서 빠집니다",
+            )),
+            &loc,
+        )
     }
 
     fn refresh_usage(&self) {
@@ -1316,7 +1400,7 @@ impl SettingsWindow {
             .modal(true)
             .message("기록과 이미지를 모두 지울까요?")
             .detail(format!(
-                "기록 {}개(고정한 항목 포함)와 이미지 {}개({})를 지웁니다. 되돌릴 수 없습니다.",
+                "기록 {}개(고정한 항목 포함)와 이미지 {}개({})를 지웁니다. 되돌릴 수 없습니다.\n프로젝트 폴더의 .lmp/images는 지우지 않습니다.",
                 u.entries,
                 u.images,
                 storage::human_bytes(u.image_bytes)

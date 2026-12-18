@@ -20,6 +20,7 @@ mod image_input;
 mod image_thumbs;
 mod keys;
 mod launch;
+mod path_complete;
 mod preview;
 pub mod settings;
 mod textview;
@@ -86,9 +87,12 @@ pub fn run(
     crate::logging::log(&format!("글꼴: {:?}", theme::fonts()));
     crate::syntax::set_enabled(cfg.syntax_highlight); // SYN-3
 
-    // HIST-2: 이미지 폴더 아래를 가리키는 이미지 링크만 메타데이터에 남긴다.
+    // HIST-2: 이미지 폴더 아래를 가리키는 이미지 링크만 메타데이터에 남긴다 (IMG-9: 프로젝트 폴더도).
+    let image_target = image_input::save_target(cfg.image_location);
     let history = paths::history_dir(&paths::real_env).map(|d| {
-        HistoryStore::new(d, cfg.history_limit).with_image_dir(paths::image_dir(&paths::real_env))
+        HistoryStore::new(d, cfg.history_limit)
+            .with_image_dir(image_target.cache.clone())
+            .with_image_dir(image_target.project_dir())
     });
     // 표준 출력 사본은 파이프 모드(INT-10)에서만 쓴다. 아니면 바로 닫는다.
     let stdout = if args.file.is_none() {
@@ -177,17 +181,47 @@ struct Editor {
     /// 찾기·바꾸기 상자 (EDIT-9, D55): 편집 영역 오른쪽 위에 뜬다.
     find: Rc<find::FindBar>,
     find_btn: gtk::Button,
+    /// `@` 파일 경로 자동 완성 (EDIT-10). 설정에서 껐거나 git 커밋 메시지 모드(INT-11)면 없음.
+    path: Option<Rc<path_complete::PathComplete>>,
     /// 기록 패널. 처음 열 때 만든다 (HIST-8: 시작 시간에 영향 없게 위젯도 미리 만들지 않음).
     panel: RefCell<Option<Rc<HistoryPanel>>>,
     panel_open: Cell<bool>,
     /// `Alt+↑`/`Alt+↓` 바로 불러오기 상태 (HIST-9).
     nav: RefCell<Option<HistNav>>,
+    /// 문서의 줄바꿈 글자 수 (`\n`, `\r`). 안내 줄 글자 수(WIN-7, D60)에 쓴다.
+    /// 문서 전체를 다시 훑지 않게 `insert-text`·`delete-range`에서 바뀐 부분만 더하고 뺀다.
+    breaks: Cell<Breaks>,
+    /// 선택한 글자 수 (선택이 없으면 `None`).
+    sel_chars: Cell<Option<usize>>,
+    /// 선택 글자 수 다시 세기가 예약됨 (선택 변화를 짧게 몰아서 센다).
+    sel_pending: Cell<bool>,
+    /// 글자 수 칸 다시 고르기가 예약됨.
+    refit_pending: Cell<bool>,
+    /// 마지막으로 본 창 표면 너비 (`layout`이 와도 너비가 같으면 다시 고르지 않는다).
+    refit_width: Cell<i32>,
     /// 복구 초안 갱신 대기 (D30: 편집 뒤 2초 무입력).
     draft_timer: RefCell<Option<glib::SourceId>>,
     /// 조합 확정을 기다리는 사이에 온 신호 (INT-3 ②: 버리지 않고 기다림이 끝나면 처리).
     signal_pending: Cell<bool>,
     /// 시작할 때 비정상 종료된 글을 복구했다는 안내 (기록 패널을 열면 내린다).
     recovered_notice: RefCell<Option<String>>,
+}
+
+/// 문서의 줄바꿈 글자 수.
+#[derive(Debug, Clone, Copy, Default)]
+struct Breaks {
+    lf: usize,
+    cr: usize,
+}
+
+impl Breaks {
+    fn of(text: &str) -> Self {
+        let lf = text.bytes().filter(|&b| b == b'\n').count();
+        Self {
+            lf,
+            cr: crate::counts::break_chars(text) - lf,
+        }
+    }
 }
 
 /// `Alt+↑`/`Alt+↓` 바로 불러오기 (HIST-9, 셸 기록처럼).
@@ -332,6 +366,7 @@ impl Editor {
                 appearance.palette(),
                 doc_dir,
                 width_hint,
+                cfg.fold_code_lines as usize, // MD-14
             )
         });
         behavior::attach(&view, &state);
@@ -348,12 +383,16 @@ impl Editor {
         };
         let image_input = image_input::ImageInput::attach(
             &view,
-            paths::image_dir(&paths::real_env),
+            image_input::save_target(cfg.image_location),
             &state,
             file_opts,
         );
         let find = find::FindBar::new(&view, &state, preview.clone());
         edit_area.add_overlay(&find.root);
+        // EDIT-10: 목록도 편집 영역 위에 겹쳐 뜬다 (포커스를 받지 않음).
+        let path = (cfg.path_complete && mode == crate::markdown::FileMode::Markdown).then(|| {
+            path_complete::PathComplete::attach(&view, &edit_area, &state, appearance.palette())
+        });
 
         let ed = Rc::new(Editor {
             app: app.clone(),
@@ -376,9 +415,15 @@ impl Editor {
             history_btn: buttons.history.clone(),
             find,
             find_btn: buttons.find.clone(),
+            path,
             panel: RefCell::new(None),
             panel_open: Cell::new(false),
             nav: RefCell::new(None),
+            breaks: Cell::new(Breaks::default()),
+            sel_chars: Cell::new(None),
+            sel_pending: Cell::new(false),
+            refit_pending: Cell::new(false),
+            refit_width: Cell::new(0),
             draft_timer: RefCell::new(None),
             signal_pending: Cell::new(false),
             recovered_notice: RefCell::new(None),
@@ -393,6 +438,9 @@ impl Editor {
                     if let Some(p) = ed.panel.borrow().as_ref() {
                         p.set_palette(ed.appearance.palette());
                     }
+                    if let Some(p) = &ed.path {
+                        p.set_palette(ed.appearance.palette());
+                    }
                     ed.window.queue_draw();
                     for b in queue_children(&ed.window) {
                         b.queue_draw();
@@ -401,7 +449,36 @@ impl Editor {
             });
         }
 
-        // 안내 줄 줄 수, 복구 초안 (D30).
+        // 안내 줄 줄 수·글자 수 (WIN-7, D60), 복구 초안 (D30).
+        // 처음 글의 줄바꿈 글자 수는 시작할 때 한 번만 센다 (메모리에 있는 원문을 훑을 뿐 복사하지 않는다).
+        ed.breaks
+            .set(Breaks::of(ed.session.borrow().initial_text()));
+        ed.attach_counts(&buffer);
+        // 좁은 창에서는 글자 수 칸의 문구를 줄인다 (D60). 배치가 끝난 뒤의 너비로 고르므로
+        // 창이 뜬 뒤와 창 너비가 바뀐 뒤(크기 조절, 최대화, 타일)에 한 번씩 다시 고른다.
+        // 창 크기는 표면(surface)의 `layout`으로 본다. `default-width`는 최대화·가장자리 붙이기(타일)에서 바뀌지 않는다.
+        // `layout`은 프레임마다(툴팁 창이 다시 배치될 때도) 오므로 너비가 바뀐 때만 고른다.
+        {
+            let w = Rc::downgrade(&ed);
+            ed.window.connect_map(move |_| {
+                if let Some(ed) = w.upgrade() {
+                    ed.schedule_refit();
+                }
+            });
+            let w = Rc::downgrade(&ed);
+            ed.window.connect_realize(move |win| {
+                if let Some(surface) = win.surface() {
+                    let w = w.clone();
+                    surface.connect_layout(move |_, width, _| {
+                        if let Some(ed) = w.upgrade()
+                            && ed.refit_width.replace(width) != width
+                        {
+                            ed.schedule_refit();
+                        }
+                    });
+                }
+            });
+        }
         {
             let w = Rc::downgrade(&ed);
             buffer.connect_changed(move |_| {
@@ -484,13 +561,131 @@ impl Editor {
         ed
     }
 
+    /// 안내 줄 왼쪽 "N줄 · M자 (선택 K자)". 버퍼가 아는 줄 수·글자 수와 따로 세 둔 줄바꿈 글자 수만 쓴다 (NFR-3).
     fn update_line_count(&self) {
         let b = self.view.buffer();
-        let n = crate::markdown::line_count_from_buffer(
+        let lines = crate::markdown::line_count_from_buffer(
             b.line_count().max(0) as usize,
             b.end_iter().starts_line(),
         );
-        self.hint.set_line_count(n);
+        let br = self.breaks.get();
+        let chars = (b.char_count().max(0) as usize).saturating_sub(br.lf + br.cr);
+        if !b.has_selection() {
+            self.sel_chars.set(None);
+        }
+        self.hint.set_counts(crate::counts::Counts {
+            lines,
+            chars,
+            selected: self.sel_chars.get(),
+        });
+    }
+
+    /// 줄바꿈 글자 수를 바뀐 부분만으로 맞추고, 선택이 바뀌면 선택 글자 수를 다시 센다 (WIN-7, D60).
+    /// 둘 다 기본 처리 전(`insert-text`·`delete-range`의 앞)에 센다. 그래야 그 뒤 `changed`에서 맞는 값을 본다.
+    fn attach_counts(self: &Rc<Self>, buffer: &gtk::TextBuffer) {
+        let w = Rc::downgrade(self);
+        buffer.connect_local("insert-text", false, move |args| {
+            let ed = w.upgrade()?;
+            let text = args.get(2)?.get::<&str>().ok()?;
+            let len = args.get(3)?.get::<i32>().ok()?;
+            let text = usize::try_from(len)
+                .ok()
+                .and_then(|n| text.get(..n))
+                .unwrap_or(text);
+            let add = Breaks::of(text);
+            let mut br = ed.breaks.get();
+            br.lf += add.lf;
+            br.cr += add.cr;
+            ed.breaks.set(br);
+            None
+        });
+        let w = Rc::downgrade(self);
+        buffer.connect_local("delete-range", false, move |args| {
+            let ed = w.upgrade()?;
+            let a = args.get(1)?.get::<gtk::TextIter>().ok()?;
+            let c = args.get(2)?.get::<gtk::TextIter>().ok()?;
+            // 지우는 범위만 읽는다 (키 하나면 한두 글자).
+            let gone = Breaks::of(&a.buffer().slice(&a, &c, true));
+            let mut br = ed.breaks.get();
+            br.lf = br.lf.saturating_sub(gone.lf);
+            br.cr = br.cr.saturating_sub(gone.cr);
+            ed.breaks.set(br);
+            None
+        });
+        let w = Rc::downgrade(self);
+        buffer.connect_mark_set(move |b, _, mark| {
+            // 선택 없이 커서만 움직이면(글을 칠 때마다) 할 일이 없다.
+            if let Some(ed) = w.upgrade()
+                && (mark == &b.get_insert() || mark == &b.selection_bound())
+                && (b.has_selection() || ed.sel_chars.get().is_some())
+            {
+                ed.schedule_selection_count();
+            }
+        });
+        // 선택이 있는 채 글이 바뀌면(여러 줄 Tab·Shift+Tab 들여쓰기는 선택 표지를 그대로 둔다) 다시 센다.
+        let w = Rc::downgrade(self);
+        buffer.connect_changed(move |b| {
+            if let Some(ed) = w.upgrade()
+                && b.has_selection()
+            {
+                ed.schedule_selection_count();
+            }
+        });
+        let w = Rc::downgrade(self);
+        buffer.connect_has_selection_notify(move |_| {
+            if let Some(ed) = w.upgrade() {
+                ed.schedule_selection_count();
+            }
+        });
+    }
+
+    /// 글자 수 칸 문구를 다시 고른다 (배치가 끝난 뒤, 높은 우선순위 idle 한 번. 예약이 겹치지 않는다).
+    fn schedule_refit(self: &Rc<Self>) {
+        if self.refit_pending.replace(true) {
+            return;
+        }
+        let w = Rc::downgrade(self);
+        glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
+            if let Some(ed) = w.upgrade() {
+                ed.refit_pending.set(false);
+                crate::logging::log(&format!(
+                    "안내 줄 글자 수 칸 다시 고름 (창 너비 {})",
+                    ed.refit_width.get()
+                ));
+                ed.hint.fit_counts();
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
+    /// 선택 글자 수를 50ms 뒤 한 번 센다 (Shift+화살표를 누르고 있어도 몰아서).
+    fn schedule_selection_count(self: &Rc<Self>) {
+        if self.sel_pending.replace(true) {
+            return;
+        }
+        let w = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(50), move || {
+            if let Some(ed) = w.upgrade() {
+                ed.sel_pending.set(false);
+                ed.sel_chars.set(ed.selection_chars());
+                ed.update_line_count();
+            }
+        });
+    }
+
+    /// 선택한 글자 수 (글자 수와 같은 규칙). 문서에 `\r`이 없고 줄바꿈이 모두 `\n`이면 줄 번호 차이로 바로 구하고,
+    /// 아니면 선택한 글만 읽어 센다.
+    fn selection_chars(&self) -> Option<usize> {
+        let b = self.view.buffer();
+        let (s, e) = b.selection_bounds()?;
+        let br = self.breaks.get();
+        let span = (e.offset() - s.offset()).max(0) as usize;
+        if br.cr == 0 && br.lf + 1 == b.line_count().max(1) as usize {
+            let lines = (e.line() - s.line()).max(0) as usize;
+            Some(span.saturating_sub(lines))
+        } else {
+            Some(crate::counts::text_chars(&b.slice(&s, &e, true)))
+        }
     }
 
     /// D30: 편집할 때마다 다시 맞추는 2초 타이머. 끝나면 초안을 갱신한다 (같은 내용이면 세션이 건너뜀).
@@ -580,6 +775,15 @@ impl Editor {
                 None if let Some(mode) = find_mode(&pressed) => {
                     // EDIT-9: Ctrl+F = 찾기, Ctrl+H = 찾아 바꾸기 (기록 패널이 열린 동안은 아무 일도 없음).
                     ed.find_key(mode);
+                    glib::Propagation::Stop
+                }
+                None if !ed.panel_open.get()
+                    && ed
+                        .path
+                        .as_ref()
+                        .is_some_and(|p| p.key(keyval, mods) == glib::Propagation::Stop) =>
+                {
+                    // EDIT-10: 경로 목록이 떠 있을 때 ↑·↓·Enter·Tab·Esc (사용자 단축키 다음, 들여쓰기·리스트 이어쓰기보다 먼저).
                     glib::Propagation::Stop
                 }
                 None => ed.panel_or_nav_key(keyval, mods),
@@ -714,8 +918,11 @@ impl Editor {
             let s = self.session.borrow();
             (s.history().cloned(), s.history_enabled())
         };
-        // EDIT-9: 찾기 상자는 닫는다 (패널이 편집 영역 자리를 덮는다).
+        // EDIT-9: 찾기 상자는 닫는다 (패널이 편집 영역 자리를 덮는다). 경로 목록도 (EDIT-10).
         self.find.close();
+        if let Some(p) = &self.path {
+            p.close();
+        }
         self.panel_open.set(true);
         // 패널이 열린 동안 끝난 이미지 작업은 패널이 닫힐 때 넣는다 (D33: 숨은 문서에 몰래 넣지 않음).
         self.image_input.set_hold(true);
@@ -1013,6 +1220,9 @@ impl Editor {
         let w = Rc::downgrade(self);
         self.find.set_on_toggle(Box::new(move |open| {
             let Some(ed) = w.upgrade() else { return };
+            if open && let Some(p) = &ed.path {
+                p.close(); // EDIT-10
+            }
             let tip = find_tip(open);
             if open {
                 ed.find_btn.add_css_class("lmp-active");
@@ -1201,9 +1411,12 @@ impl Editor {
     /// IMG-7: 첫 프레임 뒤, 작업 스레드에서 보관 기간이 지난 이미지를 지운다.
     /// 고정한 기록과 지금 문서, 복구 초안·방금 복구한 기록(`drafts`, D33)이 참조하는 이미지는 남긴다.
     fn start_image_cleanup(&self, drafts: Vec<(Option<std::path::PathBuf>, String)>) {
-        let Some(dir) = paths::image_dir(&paths::real_env) else {
+        let target = image_input::save_target(self.config.image_location);
+        let cache = target.cache.clone();
+        let dirs = crate::images::cleanup_dirs(&target);
+        if dirs.is_empty() {
             return;
-        };
+        }
         let keep = self.config.image_keep_days;
         let history = paths::history_dir(&paths::real_env)
             .map(|d| HistoryStore::new(d, self.config.history_limit));
@@ -1231,19 +1444,33 @@ impl Editor {
             .name("lmp-image-cleanup".into())
             .spawn(move || {
                 let t = Instant::now();
-                let r = crate::images::cleanup_with_protection(
-                    &dir,
-                    keep,
+                let protected = crate::images::protected_paths(
                     history.as_ref(),
                     &text,
                     doc_dir.as_deref(),
                     home.as_deref(),
                     &extra,
                 );
-                crate::logging::log(&format!(
-                    "이미지 정리 (보관 {keep}일): {r:?} ({:.1}ms)",
-                    t.elapsed().as_secs_f64() * 1000.0
-                ));
+                let all = crate::images::cleanup_all(
+                    &dirs,
+                    keep,
+                    &protected,
+                    std::time::SystemTime::now(),
+                );
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                // 캐시 폴더는 예전 문구 그대로 (기존 테스트가 읽음). 프로젝트 폴더는 폴더를 붙여 따로 (IMG-9).
+                for (dir, r) in &all {
+                    if Some(dir) == cache.as_ref() {
+                        crate::logging::log(&format!(
+                            "이미지 정리 (보관 {keep}일): {r:?} ({ms:.1}ms)"
+                        ));
+                    } else {
+                        crate::logging::log(&format!(
+                            "이미지 정리 (보관 {keep}일, {}): {r:?}",
+                            dir.display()
+                        ));
+                    }
+                }
             });
         if let Err(e) = spawned {
             crate::logging::log(&format!("이미지 정리 스레드를 띄우지 못함: {e}"));

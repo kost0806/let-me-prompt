@@ -38,6 +38,8 @@ M1 MVP 중 1a(창·종료·저장·기록)와 1b(라이브 프리뷰, 이미지 
   첫 칠하기 맨 위 강조, 훑기 끝 캐시 정리, 설정 창 파일 넣기 한도 상한 512KB·20,000줄(17절).
 - 찾기·바꾸기 (EDIT-9, D55): 편집 영역 오른쪽 위 상자, `Ctrl+F`·`Ctrl+H`·상단 바 찾기 버튼, 원문에서 찾기, 결과 칠하기(표 격자 칸 포함),
   모두 바꾸기 알림. 18절.
+- 편의 기능 넷 (D57~D60): `@` 파일 경로 자동 완성(EDIT-10, 19절), 이미지를 프로젝트 폴더에 저장(IMG-9, 15절),
+  긴 코드 블록 접기(MD-14, 20절), 안내 줄 글자 수(WIN-7, 12절).
 
 아직 없는 것: TBL-4(표 정렬 명령, P2), IMG-8(P2),
 강조색 따라가기(CFG-5), 초성 검색(HIST-9 일부, P2).
@@ -90,13 +92,13 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (295개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (333개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 python3 -I tests/release_version_test.py   # 릴리스 버전 계산(tools/release_version.py, D48·D51). cargo 빌드·시험 뒤에 (오프라인 cargo metadata, 리눅스 crate만: --filter-platform)
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (161개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개·찾기·바꾸기 7개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (199개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개·찾기·바꾸기 7개·이미지 프로젝트 폴더 4개·글자 수 10개·경로 자동 완성 14개·긴 코드 블록 접기 9개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -170,9 +172,11 @@ src/
   shortcut.rs    단축키 표기·겹침·금지 조합 (SET-5)
   storage.rs     창 크기 기억 파일, 사용량, 모두 지우기 (WIN-9, SET-4)
   markdown.rs    pulldown-cmark 분석: 이미지 경로, 펜스 코드 판별, 줄 수, 파일 모드(INT-11)
+  counts.rs      안내 줄 글자 수: 세는 규칙(줄바꿈 뺌), 천 단위 쉼표·만 단위 짧은 수, 칸 문구 단계 (WIN-7, D60, 12절)
   preview.rs     라이브 프리뷰 분석: 원문 → 줄별 스타일 구간 목록 (MD-*, MD-R2·R4)
-  images.rs      이미지 순수 로직: 파일 이름·링크·넣을 글·경로 풀기·저장·정리 (IMG-1~7, 15절)
+  images.rs      이미지 순수 로직: 파일 이름·링크·넣을 글·경로 풀기·저장·정리, 저장 위치 고르기 (IMG-1~7·9, 15절)
   files.rs       파일 넣기 순수 로직: 읽기·제한·UTF-8 판정, 경로 줄·펜스·`@/경로`, 줄 끝, 조각 잇기 (FILE-1~5, 17절)
+  mention.rs     `@` 경로 자동 완성 순수 로직: 질의 뽑기·코드 안 판단, 목록 모으기(git ls-files·직접 훑기), 맞추기·순위, 넣을 글 (EDIT-10, 19절)
   find.rs        찾기 순수 로직: 원문에서 찾기(대소문자 접기), 다음·이전, 개수 문구, 선택으로 검색어, 상자에 가린 만큼 (EDIT-9, 18절)
   lang.rs        코드 블록 언어 표 (확장자·펜스 이름. 지금은 파일 넣기용 최소판, SYN-* 때 바뀜)
   table.rs       표 모델(셀 글자·원문 위치·정렬), 열 너비 맞추기, 격자 기하·클릭 판정, 원문 칸 맞춤 계산 (TBL-1~3)
@@ -197,9 +201,10 @@ src/
   ui/x11.rs        X11 배치 (포인터 모니터 작업 영역 가운데, 최소 Xlib)
   ui/behavior.rs   TextView 보조 동작 (리스트 이어쓰기, Tab), 조합 문자열 추적
   ui/history_panel.rs 기록 패널 (HIST-3~6): 검색 창·목록(GtkListView)·읽기 전용 미리 보기·버튼
+  ui/path_complete.rs `@` 경로 자동 완성 목록 (EDIT-10): 겹친 상자, 키·클릭으로 넣기, 작업 스레드 모으기 (19절)
   ui/find.rs       찾기·바꾸기 상자 (EDIT-9): 칸·버튼·키, 지금 결과 고르기, 바꾸기, 가린 결과 밀기 (18절)
   ui/preview.rs    라이브 프리뷰 GTK 계층: 바뀐 줄만 태그 다시 칠하기, 장식·블록 그리기, 체크박스·블록 클릭, 화면 튐 보정
-  ui/blocks.rs     블록 대체 표시물(BlockView)과 캐시, 표 격자(Pango 측정·그리기·클릭 → 원문 위치)
+  ui/blocks.rs     블록 대체 표시물(BlockView)과 캐시, 표 격자(Pango 측정·그리기·클릭 → 원문 위치), 코드 접기 막대(FoldBar, 20절)
   ui/textview.rs   GtkTextView 하위 클래스 (snapshot_layer로 장식을 그림)
   ui/appearance.rs CSS 적용, 포털 color-scheme 조회·구독
   ui/icons.rs      시안 SVG를 cairo로 옮긴 아이콘
@@ -236,7 +241,7 @@ data/lmp.desktop, data/lmp.svg   WIN-8
 - 읽지 못하는 경우 (INT-3 ①): UTF-8이 아님, NUL 바이트 포함(GtkTextBuffer에 넣을 수 없음), 폴더, 권한 없음.
   이때는 편집을 막고(읽기 전용, 커서 숨김) 안내 줄 오류 상태를 보여주며, 어떻게 닫아도 파일을 건드리지 않고 종료 코드 1.
 - 버퍼 문자열은 항상 `buffer.text(start, end, include_hidden_chars = true)`로 읽는다.
-  라이브 프리뷰는 `invisible`을 쓰지 않지만(아래 9번), 나중에 누가 쓰더라도 저장 문자열이 변하지 않도록 이 `true`를 바꾸면 안 된다.
+  라이브 프리뷰는 접은 코드 블록 가운데 줄(MD-14, 20절)에만 `invisible`을 쓴다. 이 `true`가 없으면 저장 문자열에서 그 줄이 빠지므로 바꾸면 안 된다.
 
 규칙: 라이브 프리뷰는 `GtkTextTag`만 붙였다 뗐다 한다. 렌더링을 위해 텍스트를 넣거나 지우지 않는다 (1b 그대로 지킴).
 유일한 텍스트 변경은 사용자가 체크박스를 눌렀을 때의 `[ ]`↔`[x]`이고, 이건 실행 취소되는 사용자 편집이다.
@@ -493,7 +498,7 @@ data/lmp.desktop, data/lmp.svg   WIN-8
   조각 하나(누르면 코드 시작)로 둔다. 통합 테스트 `table_code_pipe`, `lone_cr_enter`, `lone_cr_delete`,
   `lone_cr_paste`(순수 LF 문서의 줄 끝에 클립보드 `x\r`을 붙여넣기 — 버퍼 줄 경계를 쓰기 전 빌드는 여기서 abort(134), F2에서 확인).
 
-#### 숨김 방식: `invisible`을 쓰지 않는다
+#### 숨김 방식: `invisible`을 쓰지 않는다 (예외: 접은 코드 블록 가운데 줄, 20절)
 
 GTK 4.14.5에서 `invisible` 태그로 글자를 숨기면 그 글자는 Pango 레이아웃에서 빠지는데, **클릭 위치 → 버퍼 위치**(`iter_at_location`, 마우스 클릭)와
 **버퍼 위치 → 화면 위치**(`iter_location`) 변환은 숨긴 글자를 빼지 않은 원문 줄 바이트 위치를 그대로 레이아웃에 넘긴다.
@@ -501,6 +506,10 @@ GTK 4.14.5에서 `invisible` 태그로 글자를 숨기면 그 글자는 Pango �
 **아주 작은 글자(크기 ×0.02 ≈ 0.3px) + 투명 글자색**이다. 글자가 레이아웃에 남아 있어 두 변환이 맞고, 화면에서는 너비가 사실상 0이다.
 줄 전체가 숨긴 글자뿐이면(setext 밑줄) 그 줄은 약 2px 높이로 접힌다. 글머리표·체크박스·구분선처럼 그 자리에 무엇을 그려야 하는 곳은
 `Conceal`(크기 그대로, 투명)을 쓴다.
+
+예외는 접은 코드 블록(MD-14)의 가운데 줄 하나뿐이다. 줄 전체를 숨겨 클릭할 자리가 없고(막대를 누르면 받침 줄로 감), 줄마다 2px이 남으면
+긴 블록이 수천 px가 되기 때문이다. 대가: GTK의 "보이는 글자" API(낱말 이동, 클립보드 text/plain, 스크린 리더)에서 그 줄이 빠진다.
+20절 "invisible의 대가"에서 낱말 이동과 복사는 고쳤고, 스크린 리더는 한계로 남았다.
 
 #### GTK 레이아웃 스타일 캐시 우회: 줄마다 바탕 태그
 
@@ -668,9 +677,12 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
 6. 원문이 바뀔 때마다 분석은 다시 하지만 표시물은 캐시에서 나오므로, 표 밖 편집은 표를 다시 재지 않는다.
 
 **이미지 썸네일(IMG-5)**도 같은 방법이다 (`UnitKind::Image`, `ui/image_thumbs.rs`의 `ImageBlock`). 15절.
+**긴 코드 블록 접기(MD-14)**도 같은 방법이다 (`UnitKind::CodeBlock`, `Analysis::fold_code`, `ui/blocks.rs`의 `FoldBar`). 단위 전체가 아니라
+뒷부분(`Analysis::block_lines`)만 접는다. 20절.
 
 장단점: 버퍼·저장·실행 취소·검색을 전혀 건드리지 않고 위젯 수명·위치 동기화가 없다. 대신 격자 안 글자는 선택·스크린 리더에 드러나지 않는다
-(복사는 원문으로 됨).
+(복사는 원문으로 됨). 접은 코드 블록의 가운데 줄은 `invisible`이라 GTK가 보이는 글자로 치지 않는다: 복사는 그 전에 다시 칠해 원문이 되게 했고,
+스크린 리더에는 빠진다 (20절).
 
 쓰지 말 것 — **child anchor(U+FFFC)**: 앵커를 넣고 빼는 것이 버퍼 편집이라 실행 취소 기록에 들어가거나(`begin_irreversible_action`이면 기록이 비워짐),
 줄 안 위치 대응이 어긋나고, 복사 경로에 U+FFFC가 섞일 수 있다. `TextView::add_overlay` 위젯은 가능하지만 위쪽 줄 높이가 바뀔 때마다
@@ -823,6 +835,7 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
     한 점의 `line_at_y`가 그 행의 줄이라 첫 문단도 화면 맨 위 행이다.
   - `invisible`로 접은 줄을 0px로 만드는 방법은 쓰지 않았다: GTK는 높이 0인 줄을 커서 이동에서 건너뛰어(`gtk_text_layout_move_iter_to_previous_line`)
     표 아래에서 ↑를 누르면 마지막 행이 아니라 받침 줄(머리글)로 간다. 줄 높이 배율(`line-height`)로 줄여도 0px이 되면 같다.
+    접은 코드 블록(20절)은 가운데 줄에 쓰되 마지막 줄(닫는 펜스)은 남겨 ↑가 거기로 간다.
   - 보이는 영역 맨 위가 받침 줄이 아닌 표 줄이면 그리기(`paint`)는 받침 줄부터 훑는다 (격자를 그리는 장식은 받침 줄에만 있다).
 - 원문 ↔ 격자 전환은 다른 여러 줄 단위와 같다: 표 안 한 줄이라도 커서·선택이 걸치면 표 전체가 원문.
 - **아주 큰 표 (D32)**: 200행(머리글 포함, 구분 줄 빼고) 또는 셀(행 × 열) 4,000개를 넘으면(`table::too_big`) 표 모델을 만들지 않는다.
@@ -873,12 +886,14 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   mono_font = ""            # 고정폭. 비우면 theme::MONO_FONTS
   font_size = 14            # 10~28. 프리뷰 제목·코드는 비율 태그라 같이 커진다
   syntax_highlight = true   # 코드 블록 문법 강조 (SYN-3, 16절)
+  fold_code_lines = 30      # 긴 코드 블록 접기 기준 내용 줄 수. 0 끔, 10~1000 (MD-14, 20절)
   [window]
   width = 600               # 360~7680
   height = 320              # 200~4320
   remember_size = true      # WIN-9
   [editing]
   list_continuation = true
+  path_complete = true      # `@` 경로 자동 완성 (EDIT-10, 19절)
   indent = "spaces-2"       # spaces-2 | spaces-4 | tab  (정수 2·4도 받음)
   [shortcuts]
   save_and_close = "Ctrl+Enter"
@@ -890,6 +905,7 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   limit = 200               # 10~10000
   [images]
   keep_days = 7             # 1~365. 이미지 정리 (IMG-7, 15절)
+  location = "cache"        # cache | project (IMG-9: 작업 폴더의 .lmp/images, 15절)
   [files]
   insert = "content"        # content | path (FILE-3, 17절)
   max_bytes = 262144        # 1024~16777216
@@ -920,6 +936,7 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
 - `center-new-windows`: `gio::SettingsSchemaSource`로 `org.gnome.mutter` 스키마를 먼저 찾고(없으면 "확인할 수 없음", `Settings::new`는 스키마가 없으면 abort하므로),
   켜짐/꺼짐 + [명령 복사].
 - 보관: 기록 스위치, 개수 −/+ (100 미만 ±10, 이상 ±50), 기록·이미지 폴더 열기(없으면 0700으로 만든 뒤 `gio::AppInfo::launch_default_for_uri_async`),
+  이미지 저장 위치 드롭다운(IMG-9, 이 줄 때문에 보관 페이지가 창보다 18px 길어 굴려야 [모두 지우기]가 다 보임: `settings_clear_all`이 굴린 뒤 누름),
   이미지 보관 기간 드롭다운, [모두 지우기] (`gtk::AlertDialog`, 기본·취소 = [취소]) → `storage::clear_all` (기록 폴더 파일 전부 + 이미지 폴더).
 - 편집 창의 설정 버튼(SET-2): `ui/launch.rs`의 `spawn_settings`. `pre_exec`에서 한 번 더 fork하고 `setsid` → 손자가 `lmp --settings`를 exec,
   중간 프로세스는 바로 끝나고 편집기가 그것만 거둔다. stdin/stdout/stderr는 `/dev/null`. 편집기의 자식도, 같은 세션도 아니므로
@@ -949,6 +966,19 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   기록 패널이 열린 동안은 잠깐 알림의 `Ctrl+Z 되돌리기` 칩을 숨긴다 (그때 `Ctrl+Z`는 검색 칸으로 간다).
   잠깐 알림에 동작 버튼을 하나 둘 수 있다 (`HintBar::flash_with_action` + `flash_action` 버튼, M4-B "너무 커요 · [경로만 넣기]", 경고 색 `lmp-flash-btn`).
   경고는 쌓이고 먼저 온 것을 보인다. `remove_warning`으로 내릴 수 있다 (복구 안내, 6a절).
+- 기본 상태 왼쪽 칸 "마크다운 · N줄 · M자 (선택 K자)" (WIN-7, D60): 문구는 순수 모듈 `counts.rs`의 `count_variants`(긴 것부터,
+  마지막 수가 1만 이상이면 `선택 1.2만자`처럼 만 단위로 줄인 단계를 하나 더, 단위 테스트 `counts::tests`), 글자 세기 규칙은
+  `counts::text_chars`(줄바꿈 `\n`·`\r`을 뺀 char 수). 천 단위 쉼표 `counts::group_thousands`는 파일 넣기 알림도 쓴다.
+  편집 창(`ui/mod.rs` `attach_counts`)은 줄바꿈 글자 수(`Breaks`)를 시작할 때 원문에서 한 번 세고, 그 뒤로는 `insert-text`·`delete-range`의
+  기본 처리 전에 넣는 글·지우는 범위만 보고 더하고 뺀다. 그래서 그 뒤 `changed`에서 `char_count() - 줄바꿈`으로 바로 맞는 값이 나온다.
+  선택 글자 수는 `mark-set`·`has-selection`이 바뀐 뒤, 그리고 선택이 있는 채 글이 바뀐 뒤(여러 줄 `Tab` 들여쓰기는 선택 표지를 옮기지 않음) 50ms에 한 번 센다.
+  `HintBar::fit_counts`는 칸에 줄 수 있는 너비(안내 줄 내용 너비 − `default_box`에서 칸 말고 나머지의 자연 너비)에 들어가는 가장 긴 문구를 고르고,
+  줄인 문구면 툴팁에 전체 문구를 둔다. 배치 전이나 다른 상태가 보이는 동안은 긴 문구를 넣어 둔다(첫 프레임부터 값이 맞게, `get_visible`로 판단).
+  창이 뜬 뒤, 창 표면의 `layout`에서 너비가 바뀐 뒤(크기 조절·최대화·타일. `default-width`는 타일·최대화에서 안 바뀌고, `layout`은 프레임마다 오므로 지난 너비와 비교, 높은 우선순위 idle 한 번으로 몰아서), 단축키 칩이 바뀐 뒤,
+  기본 상태로 돌아올 때(상자 표시를 다 바꾼 뒤) 다시 고른다. 칸은 최소 너비(`COUNT_MIN_CHARS`) + 말줄임이라 창을 넓히지 않는다. 툴팁은 `set_has_tooltip`만 바꾸고 글은 `query-tooltip`에서 만든다:
+  `set_tooltip_text`는 같은 글이어도 툴팁을 다시 물어(X 왕복), 툴팁이 떠 있으면 툴팁 창 배치 → `layout` → 다시 고르기가 끝없이 돌았다.
+  `set_has_tooltip(false)`는 떠 있는 툴팁을 내리지 않으므로 끌 때만 `trigger_tooltip_query`를 한 번 부른다. 칸 글이 키마다 바뀌어 안내 줄을 다시 배치하며 X 왕복이 조금 늘지만(키당 약 12번) 입력 지연에는 드러나지 않는다.
+  로그: "안내 줄 글자 수: 12줄 · 340자 (선택 25자)"(값이 바뀔 때), "안내 줄 글자 수 칸: N (보이는 문구)"(줄인 정도가 바뀔 때, 그래도 넘치면 끝에 " 말줄임"). 테스트 `t_char_count*`.
 - 첫 프레임의 `after-paint` 뒤 낮은 우선순위 idle에서 `run_checks` (실측 1ms 미만, 첫 프레임을 늦추지 않는다):
   1. 한글 글꼴: 본문 글꼴 fontset에서 '가'를 가진 글꼴이 있는지 (`ui/checks.rs`). 없으면 경고.
      **경고 문구에 영어를 앞에 둔 이유**: 한글 글꼴이 없으면 한글 문구가 두부(□)로 보이기 때문이다.
@@ -1040,7 +1070,7 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
 
 ### 15. 이미지 (4b단계: IMG-1~7, MD-12)
 
-IMG-8(큰 이미지 줄이기, 프로젝트 폴더 저장)은 P2라 하지 않았다.
+IMG-8(큰 이미지 줄이기)은 P2라 하지 않았다. 프로젝트 폴더 저장(IMG-9)은 아래 "프로젝트 폴더에 저장".
 
 #### 파일과 모듈
 
@@ -1151,6 +1181,45 @@ examples/drag_source.rs  테스트용: 파일을 끌어 오는 창 (파일 관�
   `is_our_file_name`은 바이트 20 앞이 ASCII인지 본 뒤에 자른다 (`name.get(20..)`, G2 L5: 비ASCII 이름에서 패닉하던 것).
 - 붙여넣은 뒤 `Ctrl+Z`로 링크를 지운 이미지는 그 실행에서는 최근 파일이라 남고, 보관 기간이 지난 뒤 다음 실행에서 지워진다.
 
+#### 프로젝트 폴더에 저장 (IMG-9, D58)
+
+- 설정 `[images] location = "cache" | "project"` (`config::Config::image_location`, `images::Location`, 기본 `cache`). 잘못된 값은
+  다른 값처럼 경고 + 기본값. 설정 창 보관 › 이미지 맨 위 "저장 위치" 드롭다운 (캐시 폴더 / 프로젝트 폴더). 다음 편집 창부터 (SET-7).
+- 저장할 곳은 `images::SaveTarget { cache, project }`. 편집 창이 뜰 때 `image_input::save_target(location)`이
+  `current_dir()`과 홈(`canonicalize`)으로 만든다 (파일 시스템은 건드리지 않음). `images::project_problem`(순수)이 작업 폴더가
+  `/`이거나 홈 그 자체이거나 상대 경로이거나 이름이 UTF-8이 아니면(링크에 U+FFFD가 들어가므로) 이유를 돌려주고, 그러면 `project = Some(Err(이유))` → 늘 캐시. 로그 "이미지 저장 위치: project /x/.lmp/images",
+  "이미지 저장 위치: cache …", "이미지 저장 위치: 캐시로 (작업 폴더가 홈 폴더) …".
+- 저장은 작업 스레드에서 `SaveTarget::save(|폴더| …)`: `prepare_project_dir`가 `.lmp`가 없으면 옆 임시 폴더 `.lmp.tmp-<pid>-<xxxx>`(0700)에
+  `.gitignore`(`*`)를 먼저 쓰고 `renameat2(RENAME_NOREPLACE)`로 `.lmp`로 바꿔 넣는다 (로그 "프로젝트 이미지 폴더를 만듦: …").
+  그래서 `.gitignore` 없는 `.lmp`가 남지 않는다: 쓰다 실패하면(디스크 가득) 임시 폴더를 지우고 캐시로, 창 두 개가 동시에 처음 저장하면
+  진 쪽(`EEXIST`)은 임시 폴더를 지우고 이긴 쪽의 `.lmp`를 쓴다. 파일 시스템이 `RENAME_NOREPLACE`를 모르면(EINVAL·ENOSYS, `rename_fallback`)
+  있는지 본 뒤 `rename`. 프로세스(창)마다 첫 프로젝트 저장 때 한 번(`AtomicBool`), 작업 폴더에서 lmp가 만드는 이름 모양 그대로인(앞자리 0 없는 pid, 소문자 16진수 4자리) 임시 폴더 가운데 주인 프로세스가 없고(`kill(pid, 0)` = ESRCH) 수정 시각이 1시간(`STALE_TMP_AGE`) 넘게 지난 내 폴더를 지운다 (비정상 종료로 남은 것, 로그 "남은 임시 폴더를 지움"). `kill`은 같은 pid 공간 안에서만 뜻이 있어(NFS 홈, 호스트·컨테이너가 같이 마운트한 프로젝트) 다른 기계의 lmp가 만드는 중인 것을 지우지 않게 나이를 함께 본다. 시각이 미래면(시계 차이) 남긴다.
+  `.lmp`와 `.lmp/images`는 `symlink_metadata`로 보고 `dir_trust`(순수)로 가른다: 심볼릭 링크·폴더 아님은 안 됨, 주인이 나면 됨,
+  주인이 달라도 내가 root가 아니고 `mode & 0o022 == 0`이면 됨(주인을 마운트 옵션으로 정하는 sshfs·NFS all_squash·`uid=` vfat·CIFS에서는
+  내가 만든 폴더도 주인이 달라 보인다. 남이 만든 폴더에 내가 쓰려면 보통 그 비트가 있어야 하므로 공유 `/tmp`의 남의 `.lmp`는 여전히 막힘),
+  root는 남의 폴더를 쓰지 않음(컨테이너 안 root가 호스트 사용자의 폴더를 채우거나 지우지 않게). 안 되면 캐시로.
+  저장과 정리(`cleanup_dirs`)가 같은 판정을 쓴다. 내 폴더일 때만 `.lmp/images`를 0700으로 맞춘다 (링크 대상·남의 폴더 권한은 바꾸지 않음).
+  그 뒤 파일 만들기도 폴더를 다시 만지지 않는다: `SaveTarget::save`가 넘기는 `ImageDir`가 프로젝트면 `ready`라 `create_new`가 `ensure_dir`(chmod)를 건너뛴다.
+  캐시 폴더(`ImageDir::ensure`)는 예전처럼 저장할 때 만들고 0700으로 맞춘다 (`save_png_to`·`copy_open_to`, `save_png`·`copy_open`은 캐시 방식).
+  이미 있던 `.lmp`는 권한도 `.gitignore`도 건드리지 않는다. `.lmp`를 만들 수 없거나(자리에 파일, 권한) 그 안 저장이 실패하면
+  캐시 폴더에 다시 저장하고 이유를 돌려준다 (로그 "이미지 저장 위치: 캐시로 (이유)"). `InvalidData`(이미지가 아님)는 다시 하지 않는다.
+  `copy_open`은 처음으로 되감고 복사하므로 다시 해도 같은 내용이다. 그래서 `.lmp`는 이미지를 처음 저장할 때 생긴다 (창만 띄워서는 안 생김).
+- 붙여넣기 그림(`save_png`), 파일 목록·끌어다 놓기·이미지 버튼·파일 넣기의 이미지(`copy_image` → `copy_open`) 모두 이 길 하나다.
+  대신 캐시에 저장했으면 `JobResult.fallback` → `Summary.fallback` → 알림 끝에 " · 프로젝트 폴더에 쓸 수 없어 캐시 폴더에 저장했어요".
+- 링크는 그대로 절대 경로(IMG-2)라 썸네일(`local_path`)은 바꿀 것이 없다. 기록 메타데이터(HIST-2): `HistoryStore::with_image_dir`를 두 번 불러
+  캐시와 지금 프로젝트 이미지 폴더(`SaveTarget::project_dir`) 아래 링크를 담는다.
+- 정리: `images::cleanup_dirs(target)` = 캐시 + (위치가 project이고 지금 작업 폴더의 `.lmp`와 `.lmp/images`가 `dir_trust`를 지날 때) 그 폴더.
+  보호 목록은 `protected_paths`로 한 번 모으고 `cleanup_all`이 폴더마다 `names_in_dir`로 비교한다 (규칙은 IMG-7 그대로). 폴더와 `.gitignore`는 지우지 않는다.
+  로그는 캐시가 예전 문구 "이미지 정리 (보관 N일): …", 프로젝트는 "이미지 정리 (보관 N일, /x/.lmp/images): …".
+- [모두 지우기](`storage::clear_all`)와 `--purge`는 바꾸지 않았다: 프로젝트 폴더를 모른다. 설정 창 줄 설명·확인 대화상자·README에 적었다.
+- 테스트: 단위 `images::tests::{location_parse_and_problem, project_dir_created_with_gitignore, project_dir_falls_back_to_cache, cleanup_project_dir_too}`,
+  `project_dir_partial_failure_leaves_nothing, project_dir_race_uses_winner, project_dir_refuses_symlinks, project_dir_refuses_foreign_owner,
+  non_utf8_cwd_and_no_cache_reason, dir_trust_rules, cleanup_skips_foreign_dir_as_root, stale_tmp_dirs_removed, rename_fallback_without_noreplace, ready_dir_is_not_touched`, `config::tests::image_location_values`, `history::tests::writes_with_permissions_and_metadata`, `ui::image_input::tests::messages`.
+  통합 `image_project_paste`(0700/0600·`.gitignore`·링크·메타데이터·다시 열면 썸네일·있던 `.gitignore` 그대로), `image_project_fallback`
+  (`.lmp` 자리에 파일 → 캐시 + 알림, 작업 폴더가 홈 → 홈에 `.lmp` 없음), `image_project_cleanup`(다른 프로젝트·다른 이름·참조 중·최근은 남김,
+  위치가 cache면 보지 않음), `image_project_settings`(드롭다운 → `location = "project"`, 주석 보존). `settings_clear_all`은 프로젝트 `.lmp`가 남는지도 본다.
+  root로 돌면 권한으로 쓰기를 막을 수 없어서 "쓸 수 없음"은 `.lmp` 자리에 파일을 두어 만든다.
+
 #### 테스트
 
 - 단위: `images::tests`(이름·링크·되읽기·순번·넣을 글·썸네일 크기·용량·형식·경로·정리 규칙·권한·고정 기록 보호),
@@ -1188,7 +1257,7 @@ examples/drag_source.rs  테스트용: 파일을 끌어 오는 창 (파일 관�
 - 디코딩 중인 썸네일은 원문 링크로 보였다가 끝나면 바뀐다 (보통 수십 ms, 큰 PNG는 더). 바뀔 때 아래 줄이 밀린다.
 - 실기기(GNOME Wayland)에서 볼 것: 브라우저 "이미지 복사"·GNOME 스크린샷·오피스 표 복사 때 들어오는 형식(V7, 로그 "붙여넣기 형식"),
   Nautilus 파일 복사/끌어다 놓기, 이미지 버튼이 포털 파일 선택 창을 쓰는지, HiDPI(배율 2)에서 썸네일 선명도, `webp-pixbuf-loader` 유무.
-- 에이전트가 `~/.cache` 밖 읽기를 막는지(V6)는 확인하지 않았다 (IMG-8 판단 자료).
+- 에이전트가 `~/.cache` 밖 읽기를 막는지(V6)는 확인하지 않았다. 막는 설정을 위해 프로젝트 폴더 저장(IMG-9)을 더했다.
 
 #### 기록 패널(4a)과 합친 부분
 
@@ -1518,7 +1587,7 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
   `file_crlf`(CRLF 문서·LF 문서), `file_undo`, `file_panel_defer`(시험용 지연 600ms, 패널에서 Ctrl+O 막음), `file_close_wait`(저장 닫기·SIGTERM 기다림,
   3초 지연이면 머물고 알림, Shift+Esc는 원본 그대로), `file_settings`(설정 창 단축키 줄 캡처·겹침 거부·주석 보존 → 편집 창 반영).
   기존 `image_paste_uri_list`·`image_drop`은 텍스트 파일이 이제 들어가므로 거절 예를 NUL 파일로 바꾸고, 이미지 + 텍스트 차례대로를 더했다.
-  설정 창 좌표: 파일 넣기 [변경] (533, 423) (단축키 줄 간격 51px), "파일 넣기" 절은 편집 페이지 맨 아래(스크롤).
+  설정 창 좌표: 파일 넣기 [변경] (533, 474) (단축키 줄 간격 51px, 편집 절에 경로 자동 완성 줄이 들어와 51px 내려감), "파일 넣기" 절은 편집 페이지 맨 아래(스크롤).
 - M4 리뷰 수정 (D43 ③~⑪) 통합 7개: `file_preedit_insert`(조합 중 Ctrl+O·파일 버튼·이미지 버튼·Ctrl+Shift+V → "ab´" 뒤에 넣음),
   `file_lone_cr`(단독 CR 파일 → LF·CRLF 문서, 뒤 글 태그가 코드 아님), `file_unreadable`(경로만 넣기 = `chmod 000`도 경로, 내용 넣기 = 읽은 것만 + 실패 수),
   `file_drop_url`(http URI 놓기 → URL 글자), `file_replace_selection`(파일·이미지가 선택을 바꿈, Ctrl+Z 한 번), `file_in_code_block`(바깥 백틱 블록 안 → 물결 펜스, 바깥 블록 끝 그대로).
@@ -1624,6 +1693,164 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
 - 정규식·낱말 단위 찾기·선택 안에서만 찾기는 없다. 찾는 대상은 원문이라 렌더링된 글(기호를 숨긴 글)과 다르게 맞을 수 있다 (D55).
 - 상자는 지금 결과만 비켜 간다. 다른 결과나 보통 글은 상자 밑에 가릴 수 있다 (VS Code와 같음).
 - ibus-hangul 조합 중 Enter·단축키는 실기기에서 볼 것 (CHECKLIST).
+
+### 19. 경로 자동 완성 (EDIT-10, D57)
+
+Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다. 기준 폴더는 lmp 프로세스의 작업 폴더(CLI가 물려줌).
+
+#### 파일
+
+- `src/mention.rs` (순수, 단위 시험):
+  - `token_before(줄 처음~커서)`: 끝의 공백 없는 낱말에서 맨 처음이거나 `(` 바로 뒤인 마지막 `@`. 질의에 `@`·`` ` ``가 있으면 아님.
+  - `in_code(문서 처음~줄 처음, 줄 처음~@)`: `markdown::in_fenced_code` 또는 같은 줄의 닫히지 않은 백틱 묶음(`in_inline_code`, 같은 길이 묶음이 닫음).
+    GTK 계층은 둘을 따로 부른다: 인라인은 키마다(줄 하나), 펜스는 줄 처음 자리마다 한 번 (`fence_cache`, 그 앞이 바뀌거나 닫으면 지움).
+    인라인 코드를 쓰는 중(닫는 백틱이 아직 없음)이어도 코드로 본다. 여러 줄에 걸친 인라인 코드와 들여쓴 코드 블록은 보지 않는다.
+  - `base_ok`: 절대 경로이고 `/`·홈 폴더 그 자체가 아님.
+  - `collect`: `git_list`(`git ls-files -co --exclude-standard -z`, stdin·stderr /dev/null, `GIT_OPTIONAL_LOCKS=0`, `update::die_with_parent`,
+    읽기 스레드 + `recv_timeout(2초)` 넘으면 kill, 출력 8MiB에서 끊음) → `from_git_output`(UTF-8 아닌 경로 빼기, 경로에서 폴더 뽑기, 2만 개).
+    git이 실패하거나(작업 트리 아님·git 없음) 빈 목록이면 `walk`(너비 우선, 숨은 폴더·`.git`·`node_modules`·`target` 빼기, 숨은 파일은 넣음(git 목록과 같게), `file_type`로 링크 안 따라감,
+    깊이 12·2만 개·2초).
+  - `Entry`: 상대 경로(폴더는 끝 `/`), 소문자 사본·이름 자리·글자 수를 미리 둔다. `filter`: 순위(이름 시작 0 · 이름에 있음 1 · 경로에 있음 2 · 흩어짐 3,
+    질의에 `/`가 있으면 경로로 0·2·3, 질의와 같은 폴더 빼기. 같은 파일은 남겨 맨 앞) → (순위, 글자 수, 경로) 순, `select_nth_unstable`로 50개만 정렬.
+  - `Entry::insertion(뒤 글자)`: 파일 `경로 `(뒤가 이미 공백이면 공백 없이), 폴더 `폴더/`. `rest_overlap(경로, 커서 뒤)`: 커서 뒤(공백 전까지) 앞부분 가운데 경로 끝과 같은 가장 긴 것의 길이(대소문자 무시, 없으면 0). `plan`: (지울 커서 뒤 글자 수, 넣을 글, 커서 자리).
+- `src/ui/path_complete.rs` (`PathComplete`): `ui/mod.rs`가 찾기 상자와 같은 `edit_area`(`gtk::Overlay`)에 올린다. 설정이 꺼져 있거나 git 메시지 모드(INT-11)면 만들지 않는다.
+  상자(`lmp-pathc`)는 포커스를 받지 않는 `Label` 8줄 + "찾는 중…" 한 줄. 폴더 부분은 테마 `muted` 색(Pango 글자 속성), 고른 줄은 선택 색(`theme::path_css`).
+- `src/config.rs`: `[editing] path_complete`(기본 true, `Field::PathComplete`). `src/ui/settings.rs`: 편집 절 셋째 줄 스위치.
+
+#### 동작
+
+- **언제 보나**: 버퍼 `changed`, 커서 마크 `mark-set`, 조합 끝(`preedit-changed` 빈 글)마다 `HIGH_IDLE` 유휴 하나로 묶어 `update`(그 프레임을 그리기 전).
+  줄 처음~커서만 읽는다(키마다 문서 전체를 읽지 않음). `@` 낱말이 있을 때만 코드 안인지 본다.
+- **여는 조건 (D57)**: 목록은 사용자가 그 `@` 낱말 안에서 직접 치거나 지웠을 때만 연다. 버퍼 `insert-text`·`delete-range`(기본 처리 전)에서
+  `suppress`·`programmatic`이 아니고, `ARM_WINDOW`(500ms) 안에 글자 키가 편집 영역에 왔거나 조합이 바뀌었으면(Wayland text-input은 확정 글자를 키 없이 보냄)
+  그 자리를 `armed`에 둔다. 글자 키(`typing_key`)는 수식키가 없고(Shift만 허용) 제어 문자가 아닌 글자를 내는 키 또는 `BackSpace`·`Delete`다.
+  다른 키(`Shift+Insert`, `Ctrl+V`, `Ctrl+Z`, 방향키 등)는 기록을 지우고, Ctrl·Alt·Super 키는 조합 기록도 지운다(ibus-hangul은 `Ctrl+Z`에서 조합을 확정하고 키를 넘겨, 방금 바뀐 조합으로 실행 취소가 사용자 편집으로 세지 않게). 붙여넣기는 모두 `gtk_text_buffer_paste_clipboard`를 거쳐 넣은 뒤 같은 처리 안에서
+  `paste-done`을 내므로 거기서 `armed`를 지운다(가운데 단추·메뉴·이미지 입력의 `paste_clipboard`까지). 지우기는 `MAX_ARM_DELETE`(8글자) 이하이고 공백(줄바꿈 포함)이
+  없을 때만 센다(줄 잇기로 다음 줄 낱말이 `@` 낱말에 붙었을 때 `Enter`가 그 낱말을 지우지 않게). `Alt+↑` 기록 불러오기는 창 캡처 단계가 먼저 먹어
+  편집 영역 키 기록에 오지 않고, 불러온 글은 `suppress` 안에서 들어가 `armed`가 되지 않는다. 시작 문서·실행 취소도 키 기록이 없거나 글자 키가 아니라 열지 않는다.
+  `update`는 `armed`도 떠 있는 목록도 없으면 바로 돌아가고, 같은 `@`의 목록이 떠 있거나
+  `armed`가 (`@`, 커서] 안일 때만 연다. 닫으면(`Esc` 포함) `armed`를 지우므로 커서만 옮겨서는 다시 뜨지 않고, 그 낱말을 다시 쳐야 뜬다. 조합 중이면 아무것도 바꾸지 않는다(버퍼에 조합 글자가 없으니 확정된 글자로만 거른다).
+  선택이 있거나, 편집 영역에 포커스가 없거나(찾기 칸·기록 검색 창), 편집할 수 없으면 닫는다. 포커스가 나가면(`EventControllerFocus::leave`) 닫는다.
+- **모으기**: 처음 `@` 낱말이 나올 때 `gio::spawn_blocking`으로 한 번. 그동안 "찾는 중…"을 보이고, 끝나면 다시 `update`. 창이 떠 있는 동안 다시 모으지 않는다.
+  창을 닫으면 프로세스가 끝나며 스레드도 끝나고 git은 `PR_SET_PDEATHSIG`로 함께 끝난다 (INT-2).
+- **자리**: `@` 글자의 `iter_location` → 위젯 좌표 → `compute_point`로 겹침 좌표. 아래 공간이 모자라면 위, 둘 다 모자라면 넓은 쪽에 들어가는 줄만.
+  너비 380px(창이 좁으면 줄임), 왼쪽은 `@`에서 8px 앞. 겹침에 `set_clip_overlay`(편집 영역 밖에 안 그림). 떠 있는 동안 틱 콜백이 프레임마다
+  (겹침 크기, `@` 자리, 줄 높이)를 보고 바뀌면 다시 놓는다(스크롤·창 크기·줄바꿈). `@` 줄이 조금도 안 보이면 숨기고(`hidden`) 키를 먹지 않는다.
+- **키**: 창의 캡처 단계 처리기(`attach_shortcuts`)가 사용자 단축키·찾기 단축키를 본 다음 `PathComplete::key`를 부른다(기록 패널이 열린 동안은 안 부름).
+  먼저 예약된 `update`가 있으면 돌린다(몰려 온 키 사이에 낡은 목록으로 넣지 않게). 목록이 떠 있고(숨지 않고) 조합 중이 아니고 수식키가 없을 때만
+  `↑`/`↓`(끝에서 돎)·`Enter`·`Tab`(넣기)·`Esc`(닫기)를 먹는다. 그래서 behavior의 `Tab` 들여쓰기와 리스트 이어쓰기보다 먼저다.
+  결과가 아직 없거나(찾는 중) 커서 앞이 더는 그 `@` 낱말이 아니라 넣지 못하면 키를 그대로 보낸다.
+- **넣기**: 커서 앞이 여전히 그 `@` 낱말인지 보고, `@` 뒤~커서와, 커서 뒤(같은 줄)에서 고른 경로 끝과 겹치는 앞부분(`mention::plan`/`rest_overlap`)만 지우고 `Entry::insertion`을 넣는다(뒤가 이미 공백인 파일이면 그 공백 뒤로 커서).
+  겹치지 않는 커서 뒤 글(조사 `를`, `.)`, `**`, 이모지, 다른 낱말)은 남는다(리뷰 3: 옛 `word_rest`는 공백·문장 부호 전까지 통째로 바꿔 사용자 글을 지웠다).
+  `begin_user_action`으로 묶어 실행 취소 한 번, 묶음 안은 늘 동작 둘 이상(`경로 ` 넣고 끝 공백 지우기, `image_input`과 같음)이라 빈 질의(지울 것 없음)여도
+  GTK 실행 취소가 앞뒤에 친 글과 합치지 않는다, `suppress`로 리스트 이어쓰기·확정 횟수·`armed`에서 뺀다.
+  파일이면 닫고, 폴더면 `armed`를 넣은 자리로 다시 두어(넣기는 `suppress`라 스스로 열지 않으므로) 바뀐 버퍼로 다시 `update`해서 `폴더/` 질의로 그 안을 거른다. 마우스는 단추를 뗀 뒤 유휴 시간에 넣는다
+  (누른 채 상자를 숨기면 "Broken accounting of active state" 경고). 그때 조합 중이면 `behavior::settle_preedit("경로 넣기")`로 먼저 확정하고
+  누른 항목을 넣는다(확정 뒤 `update`를 따로 부르지 않는다. 폴더면 넣기가 다시 연다)(D43 ③: 커서 옮기기가 입력기를 reset해 조합 글자가 사라지거나 경로 뒤에 붙지 않게).
+- **닫기**: 기록 패널 열기(`open_history_now`), 찾기 상자 열기(`set_on_toggle`), 포커스 나감, 낱말이 깨짐(공백·커서 이동·`@` 지움), 맞는 것 없음.
+- **로그**: `경로 완성: 모음 git|walk N개 (Mms)`, `경로 완성: 열기 "질의" N개`(찾는 중이면 `(찾는 중)`), `경로 완성: 거르기 "질의" N개`, `경로 완성: 넣기 경로`,
+  `경로 완성: 닫기`, `경로 완성: 작업 폴더가 없거나 너무 넓어(/, 홈) 끔`.
+
+#### 테스트
+
+- 단위: `mention::tests` 10개 (낱말 규칙, 커서 뒤 겹침(`rest_overlap`·`plan`, 리뷰 3 재현 입력 전부: 마침표·따옴표·조사·오타·`**`·이모지·다른 낱말·폴더 뒤 `/main.rs`)·정확한 파일 경로, 인라인 코드·펜스, 기준 폴더, 순위, 한글·나누기·넣을 글, git 출력, 직접 훑기 제외·상한, 실제 git 저장소(하위 폴더 기준 포함),
+  2만 개 거르기 시간: 디버그 250ms·릴리스 16ms 안. 이 기계 릴리스 약 3ms), `config::tests`(`path_complete`).
+- 통합 14개: `path_complete_git`(`@ma` → `Enter` = `@src/main.rs `, 실행 취소 두 번으로 `@ma`(목록은 안 뜸), 기록 패널이 닫음, `Esc` 뒤 `←`로는 안 뜸·`↑`는 줄 이동·`Enter`는 줄바꿈),
+  `path_complete_noopen`(시작 문서의 `@경로` 끝·`Alt+↑` 기록에서는 안 뜸, 정확한 경로 `@src/main.rs`가 `examples/src/main.rs`로 안 바뀜, 낱말 가운데서 넣기, 몰려 온 `BackSpace`×3 + `Enter`는 줄바꿈),
+  `path_complete_click_preedit`(`Ctrl+Shift+U` 조합 중 클릭 → 먼저 끝내고 넣기), `path_complete_git_hang`(멈춘 가짜 `git` → 2초 뒤 직접 훑기, 모으는 중 닫기 1.5초 안·git 안 남음),
+  `path_complete_scrolled`(휠로 `@` 줄을 밖으로 → 숨고 `Enter`는 줄바꿈, 창 크기 바꾸면 다시 놓기),
+  `path_complete_dir`(직접 훑기, `- (@sr` → `Tab`으로 `src/`, 그 안 2개, `↓`로 돎, 마우스로 `src/util.rs`, 닫힌 뒤 `Enter`는 리스트 이어쓰기),
+  `path_complete_code`(펜스·인라인 코드·이메일·`` `@sr` ``·줄 앞에 백틱을 넣은 `@`에서는 안 뜨고 모으지도 않음), `path_complete_preedit`(데드 키 조합 중 `Enter`는 입력기 몫, 확정한 글자로 다시 거름),
+  `path_complete_paste`(`Shift+Insert`·Shift를 먼저 누른 `Ctrl+Shift+V`·친 바로 뒤 가운데 단추 붙여넣기로는 안 뜸), `path_complete_join`(`BackSpace`·`Delete`로 줄 잇기 뒤 `Enter`는 줄바꿈, 다음 줄 낱말 그대로, 넣을 때 뒤의 ` .`·` ,` 남김),
+  `path_complete_rest`(`(see @ma|.)`·`@ma|를`·`@src|/main.rs` + 폴더 → 붙은 글 남김), `path_complete_undo_empty`(빈 질의로 파일·폴더 넣은 뒤 `Ctrl+Z`는 뒤에 친 글·넣기만 되돌림),
+  `path_complete_click_dir`(조합 중 폴더 줄 클릭 → 확정 뒤 `폴더/`로 열린 채 그 안을 거름),
+  `path_complete_off`(설정 끔, `COMMIT_EDITMSG`, 작업 폴더 = 홈). 작업 폴더는 `pc_start`가 `pushd`로 정한다(다른 테스트는 테스트를 돌린 폴더 그대로).
+- 좌표: `path_complete_dir`의 둘째 줄 (100, 120), `path_complete_click_preedit`의 첫 줄 (100, 96) (600px 창, 첫 줄에 커서). 설정 창 편집 페이지는 이 스위치 (531, 225)가 들어와 단축키 줄이 51px 내려갔다
+  (버리고 닫기 [변경] (533, 372), 기록 열기 (533, 423), 파일 넣기 (533, 474)).
+
+#### 알려진 한계
+
+- 경로에 공백이 있으면 그대로 넣는다 (에이전트가 공백에서 끊을 수 있음, README). 따옴표 규칙이 CLI마다 달라 감싸지 않는다.
+- 목록은 창을 연 뒤 처음 한 번 모은다: 그 뒤 만든 파일은 다음 창부터. 2만 개를 넘는 저장소는 얕은 것·앞의 것만.
+- 유니코드 정규화(NFC/NFD)는 맞추지 않는다 (macOS에서 만든 NFD 이름은 한글 질의에 안 맞을 수 있음). 대소문자 무시는 글자마다 소문자.
+- 목록은 편집 영역 밖으로 나가지 못한다 (겹친 상자, D57). 아주 낮은 창에서는 8줄이 다 안 보일 수 있다.
+- 키도 조합도 없이 확정 글자만 보내는 입력기(일부 ibus-table·m17n, 화면 키보드)로 친 글자는 목록을 열지 않는다. 키를 누른 뒤 500ms보다 늦게 오는 확정도 열지 않는다.
+  (버퍼 신호로는 사람이 친 글과 프로그램이 넣은 글을 가를 수 없어 키·조합 기록으로 가르기 때문, D57.)
+- ibus-hangul 조합 중 `Enter`·`↑↓`, `Shift+Insert`·가운데 단추 붙여넣기, GNOME Wayland에서의 자리는 실기기에서 볼 것.
+
+### 20. 긴 코드 블록 접기 (MD-14, D59)
+
+커서 밖에서 긴 펜스 코드 블록의 뒷부분을 접고 "⋯ N줄 더 보기" 막대 한 줄을 보인다. 9절 "블록 대체"를 그대로 쓴다 (버퍼는 원문 그대로).
+
+- **분석** (`preview.rs`, 순수): `analyze` 뒤 `Analysis::fold_code(원문, 기준)`. 내용 줄(펜스 줄 빼고)이 `기준`과 `FOLD_KEEP`(5)보다 많은
+  펜스 블록(` ``` `·`~~~`, 닫는 펜스 없는 것, 인용 안의 블록 포함)마다 `CodeFold { lines, hidden, key }`를 만들고 `Unit::block`에 번호를 둔다.
+  `lines` = 여섯째 내용 줄부터 단위 끝(닫는 펜스 포함), `hidden` = 숨은 내용 줄 수(닫는 펜스 빼고, 막대의 N), `key` = 접는 줄 원문 해시.
+  들여쓴 코드 블록은 접지 않는다. 기준 0이면 아무것도 하지 않는다.
+- **줄 모양** (`resolve`, 커서 밖): 받침 줄(`lines`의 첫 줄)과 마지막 줄은 `Hidden` + `Collapse`, 그 사이 줄은 `Style::Invisible`
+  (GTK `invisible`, 높이 0) 하나. `Hidden`만으로는 줄마다 약 2px이 남아 막대 아래가 길어졌다. 받침 줄·마지막 줄을 남기는 것은
+  ↑/↓로 블록에 들어올 수 있게 (GTK는 높이 0인 줄을 건너뜀). 모든 줄에 `Deco::CodeBg`, 받침 줄에 `Deco::Block`.
+  원문 규칙은 표와 같다: `raw_lines`가 블록 어느 줄에서든 단위 전체 (MD-R2).
+- **막대** (`ui/blocks.rs` `FoldBar`): 한 줄 높이(본문 글자 크기 × 26/14), 위에 1px 구분선(`border`), 흐린 글자(`muted`).
+  찾기 결과가 숨은 줄에 있으면 오른쪽에 찾기 색 알약 "찾은 결과 K개". `line_y(0)` = 0, 그 뒤 줄은 막대 아래 끝이라 화면 튐 보정(MD-R3)은
+  받침 줄을 막대 위에, 닫는 펜스를 막대 아래에 맞춘다. 자리는 받침 줄과 마지막 줄만 재고(`folded_heights`) 가운데 줄은 0.
+- **칠하기** (`ui/preview.rs`): 가운데 줄은 늘 `[Invisible]` 하나(인용 안 블록도 인용 구간을 뺌: 섞이면 "이미 칠함"으로 보지 못해 입력마다
+  남은 줄 전체를 다시 칠해 2,000줄 인용 블록에서 글자마다 0.5초 걸렸다)이고 문법 강조를 붙이지 않고 `paint_hidden`이 덩어리째 한 번에 칠한다 (태그 범위째 떼기, 바탕 태그
+  하나, `invisible` 하나). 그래서 접히는 4,000줄 파일을 블록 밖에 넣어도 지금 칠하는 줄 수 상한(D43 ②)을 지킨다 (예외는 아래 "편집으로 펼침"). 덩어리 안 줄은 바탕 태그가 같아 줄
+  경계가 없으므로, 하나씩 다시 칠할 때는 `boundary_after`가 거짓이 되어 태그마다 찾아 뗀다 (`remove_all_tags`가 덩어리 끝까지 훑어
+  2,000줄 블록을 펼치는 데 160ms 걸렸다). 펼칠 때는 보이는 근처·커서 근처 밖 줄의 문법 강조(색만)를 유휴 시간에 미루고
+  (`syntax_only`), 그 줄들은 `paint_code_runs`가 덩어리로 칠한다: 줄 전체 구간(`CodeBlock`, 인용 안이면 `Quote`)은 덩어리째, 인용 줄의 `> `
+  기호 같은 줄 일부 구간은 줄마다. 이미 강조가 붙은 줄은 미루지 않는다. 커서 이동·편집(보이는 곳 위 원문 줄, 커서와의 사이) 모두 이렇게 칠하고,
+  원문 범위 안에 접는 블록이 하나라도 있으면 쓴다(`raw_folds`). 2,000줄 블록: 문서 끝에서 Ctrl+Z로 화면 위 깊은 곳에 들어감 프리뷰 9ms
+  (고치기 전 105ms), 블록 뒤에 글이 있을 때 Ctrl+A 5ms(73ms), 인용 안 블록에 ↑로 들어감 13~16ms·키→프레임 41~48ms(57ms·87ms).
+- **화면 튐**: 펼친 가운데 줄은 GTK가 아직 재지 않아 높이 0으로 남는다. `restore_line`은 접은 코드 블록이면 받침 줄이 화면 안이어도
+  `walk`로 재고, `walk`는 끝을 고정할 줄의 y가 아니라 화면 마지막 픽셀의 줄로 보며, 스크롤 범위(upper)가 묵은 높이로 짧으면 넓혀서 스크롤한다.
+- **편집으로 펼침**: 실행 취소·바꾸기로 커서가 화면 아래 접힌 블록 깊은 곳에 들어가면, 보이는 곳과 커서 사이 원문 줄의 높이를 지금 바꾸고
+  (강조는 미룸) 커서 따라가기(`follow_cursor`)를 건다. 전에는 그 줄들이 높이 0으로 남았다가 유휴 칠하기가 펼치며 커서 줄을 화면 밖(28,000px)으로 밀었다.
+  이 사이에는 줄 수 상한(D43 ②)을 두지 않는다(예외): 상한을 두면 남은 줄이 다시 높이 0으로 남는다. 짧은 블록 안에 4,000줄을 붙여 넣으면
+  4,003줄을 지금 칠하고 약 11ms(20,000줄 32ms, 강조는 미루므로 줄당 비용이 작다).
+- **invisible의 대가**: GTK의 "보이는 글자" API가 가운데 줄을 뺀다.
+  - 낱말 이동(`Ctrl+←/→`): GTK는 보이는 낱말만 세어 블록 아래 줄 맨 앞에서 `Ctrl+←`가 받침 줄(숨김 글자는 보이는 글자로 침)까지 2,000줄을
+    거슬러 갔다. `move-cursor`에서 보이는 낱말과 모든 낱말로 센 자리가 다르면 모든 낱말로 직접 옮긴다(`word_move`, 로그 "코드 접기: 낱말 이동").
+    받침 줄도 `invisible`로 하면 막대 자리(`pixels-above-lines`)를 잡을 줄이 없어진다.
+  - 복사·잘라내기: 클립보드 text/plain은 보이는 글자로 만들어져, `Ctrl+A` 바로 뒤 `Ctrl+C`(다시 칠하기 전)면 접힌 줄이 빠졌다.
+    `copy-clipboard`·`cut-clipboard` 앞에서 예약된 다시 칠하기를 먼저 한다.
+  - 스크린 리더: 접힌 줄이 빠지고 그 뒤 캐럿 위치가 어긋난다 (GTK 접근성이 보이는 글자만 씀, 소스로 추론). 한계.
+- **클릭** (MD-R6): 막대의 `hit`은 (0, 0) = 첫 숨은 줄 맨 앞. 로그 "코드 접기 막대 클릭 → 줄:바이트".
+- **찾기** (EDIT-9): 개수·다음·이전은 원문 기준 그대로. 숨은 줄의 결과는 막대의 개수로만 보이고, 그 결과로 가면 선택이 블록에 들어가 펼쳐진다.
+  `find_lines`는 숨은 줄을 칠하지 않는다.
+- **로그**: "코드 접기: 줄 N 숨김 M줄 (접은 줄 a..b)"(받침 줄을 접힌 모양으로 칠함, N은 여는 펜스 줄), "코드 접기 막대: 줄 a 숨김 M줄 높이 h".
+- **펜스 판정**: 여는 펜스는 앞의 공백·인용 `>`·목록 표지(`- `, `1. ` 등)를 떼고 보고(`fence_open`), 닫는 펜스는 여는 펜스와 같은 글자로
+  그 길이 이상이고 뒤에 공백만 있어야 한다(`fence_closes`). 분석의 닫는 펜스 줄 표시(`LineBlock::CodeFence`)와 접기의 숨은 줄 수가 같은 규칙을 쓴다
+  (```` 블록 안의 ``` 줄, ``` 블록 안의 ~~~ 줄은 내용).
+- **낱말 이동의 출발점**: Shift 없이 선택이 있으면 GTK처럼 방향 쪽 선택 끝(←는 앞끝, →는 뒤끝)에서 센다.
+- **설정**: `[appearance] fold_code_lines`(기본 `FOLD_CODE_DEFAULT` 30, 0 끔, 10~1000). 설정 창 일반 › 모양의 − / +는 10줄씩
+  (`config::fold_code_step`, 10에서 −면 끔). 기록 패널 미리 보기는 접지 않는다 (`fold_code: 0`).
+
+#### 테스트
+
+- 단위 (`preview::tests`): `code_fold_range`, `code_fold_unclosed_and_indented`, `code_fold_resolve`(줄마다 태그, `fold_middle`, 원문 범위),
+  `code_fold_key`, `code_fold_keeps_syntax_cache`, `code_fold_two_blocks_and_table`, `random_docs_both_modes`(접기 불변식). `config::tests::fold_code_lines_values`.
+- 통합 (`tests/integration.sh`): `code_fold_basic`(막대·클릭으로 펼침·나가면 접힘, 바이트 그대로), `code_fold_up_down`(↑로 닫는 펜스에 들어와도
+  커서 줄이 그 자리, ↓로 나가도 그 자리), `code_fold_limits`(30줄은 안 접히고 31줄은 접힘, 닫는 펜스 없는 블록, 설정 0), `code_fold_big_insert`(4,000줄 파일 넣기:
+  지금 칠한 줄 400 이하, 가운데 줄 한 덩어리), `code_fold_find`(숨은 줄 결과로 가면 펼침, 개수 그대로),
+  `code_fold_quote`(인용 안 1,000줄 블록 밖 입력에 다시 칠한 줄 20 이하), `code_fold_undo`(화면 밖 깊은 곳 Ctrl+Z 뒤 커서 줄이 화면 안),
+  `code_fold_word`(Ctrl+←·Shift+Ctrl+←·선택 뒤 Ctrl+←·접힌 채 Ctrl+→가 블록을 건너뛰지 않음), `code_fold_copy`(Ctrl+A 바로 뒤 Ctrl+C·Ctrl+X가 원문 그대로). 태그 기록은 바뀌는 곳만 남으므로
+  덩어리 안 줄은 `tags_over`로 본다. `syntax_long_block`·`syntax_big_insert`는 블록 끝 줄 강조를 보므로 접기를 끄고 돈다.
+  `settings_window`에 + 한 번 → `fold_code_lines = 40`.
+- 성능 (Xvfb, 2,000줄 rust 블록): `PERF_CODE=1 tests/perf.sh`는 접기를 끄고 블록 안을 잰다 (접기 전 빌드와 같음: 글자 입력 키→프레임 p95 17.5ms).
+  `PERF_FOLD=on`을 더하면 접힌 채로 블록 바로 아래(문서 끝)에서 입력한다: 프리뷰 중앙 0.8ms, 키→프레임 중앙 13.8 / p95 22.1ms
+  (접기 전 빌드의 같은 자리 9.5 / 17.7ms 안팎). 아래 "알려진 한계"의 프레임 비용과 드나들기 비용.
+
+#### 알려진 한계
+
+- 접힌 블록이 화면에 보이는 동안 프레임마다 숨은 줄 수에 비례한 비용이 든다: GTK `gtk_text_layout_snapshot`이 화면 첫 줄~끝 줄 사이 모든 줄에
+  `get_line_display`를 부르고 줄 표시 캐시도 밀린다 (GTK 쪽이라 받아들임, D59). 블록 바로 아래 입력의 키→프레임 중앙 / p95:
+  2,000줄 12.5 / 20~22.7ms (접기 전 9.5 / 17.7~17.9, p95 +4~5ms), 8,000줄 19 / 29ms (접기 전 12 / 18). 블록이 화면 밖이면 차이가 없다.
+- 블록 드나들기가 느려졌다: 최대 38~50ms (접기 전 18ms). 펼친 줄을 GTK가 재는 시간이다. 아래에서 ↑로 들어가면 GTK가 줄을 재는 동안
+  커서 줄이 어긋났다가 제자리로 온다: 2,000줄은 1프레임 95px, 8,000줄은 5프레임 95px (`walk`가 프레임 예산을 넘겨 다음 프레임에 이어 감).
+- 스크린 리더에는 접힌 줄이 빠진다 (위 "invisible의 대가").
+- 숨은 줄의 찾기 결과 위치는 막대의 개수로만 알 수 있다.
+- 접은 상태를 블록마다 기억하거나 손으로 접고 펴는 기능은 없다 (D59).
 
 ## 설치·배포 (5단계: INS-1~6, D27)
 

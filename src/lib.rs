@@ -6,6 +6,7 @@
 pub mod args;
 pub mod cli;
 pub mod config;
+pub mod counts;
 pub mod document;
 pub mod draft;
 pub mod editing;
@@ -19,6 +20,7 @@ pub mod install;
 pub mod lang;
 pub mod logging;
 pub mod markdown;
+pub mod mention;
 pub mod paths;
 pub mod preview;
 pub mod session;

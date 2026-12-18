@@ -527,6 +527,9 @@ CLOSE_BTN_X=576
 
 # 마지막 태그 상태 로그(LMP_LOG_TAGS)에서 `줄:바이트` 위치의 태그 목록.
 tags_at() { grep -a '태그 ' "$T/log" | tail -1 | grep -o "\[$1 '[^']*' \[[^]]*\]" | head -1; }
+# tags_over <줄>: 마지막 태그 기록에서 그 줄 0바이트를 덮는 구간(그 줄 또는 앞의 가장 가까운 기록)의 태그.
+# 기록은 태그가 바뀌는 곳만 남아 한꺼번에 칠한 줄(접은 코드 블록 가운데, MD-14)은 첫 줄에만 있다.
+tags_over() { grep -a '태그 ' "$T/log" | tail -1 | grep -o "\[[0-9]*:[0-9]* '[^']*' \[[^]]*\]" | awk -v l="$1" 'substr($0, 2) + 0 <= l + 0 { r = $0 } END { print r }'; }
 
 PREVIEW_DOC='# 로그인 버그 수정\r\n**세션 만료** 후 *새로고침* ~~하면~~\r\n## 확인할 것\r\n- [x] 재현 절차 정리\r\n- [ ] `auth/middleware.ts`의 토큰\r\n  - 안쪽 [링크](http://x.com)\r\n> 인용\r\n\r\n---\r\n```\r\n# 코드\r\n```\r\n제목\r\n===\r\n| a | b |\r\n|---|---|\r\n| 1 | 2 |\r\n끝'
 
@@ -1109,13 +1112,17 @@ EOF
   cfg_has 'font_size = 15  # 글자' || return 1
   sclick 531 327                       # 코드 블록 문법 강조 끄기 (SYN-3)
   cfg_has 'syntax_highlight = false' || return 1
-  sclick 531 475                       # 마지막 크기 기억 끄기
+  sclick 540 377                       # 긴 코드 블록 접기 + (MD-14): 30 → 40줄
+  cfg_has 'fold_code_lines = 40' || return 1
+  sclick 531 521                       # 마지막 크기 기억 끄기 (긴 코드 블록 접기 줄(MD-14)이 생겨 한 줄 아래)
   cfg_has 'remember_size = false' || return 1
   sclick 302 27                        # 편집 페이지
   shot settings_edit
   sclick 531 123                       # 리스트 자동 이어쓰기 끄기
   cfg_has 'list_continuation = false' || return 1
-  sclick 533 321                       # 버리고 닫기 [변경]
+  sclick 531 225                       # @ 파일 경로 자동 완성 끄기 (EDIT-10)
+  cfg_has 'path_complete = false' || return 1
+  sclick 533 372                       # 버리고 닫기 [변경]
   grep -q '단축키 캡처 시작: DiscardClose' "$T/slog" || { echo "  캡처 상태가 아님"; return 1; }
   shot settings_capture
   key Escape
@@ -1127,11 +1134,11 @@ EOF
   shot settings_capture_rejected
   key ctrl+shift+q
   cfg_has 'discard_and_close = "Ctrl+Shift+Q"' || return 1
-  sclick 533 372; key ctrl+h           # 기록 열기 [변경] → Ctrl+H는 찾아 바꾸기라 거부 (D55), 이어서 Ctrl+J
+  sclick 533 423; key ctrl+h           # 기록 열기 [변경] → Ctrl+H는 찾아 바꾸기라 거부 (D55), 이어서 Ctrl+J
   grep -qF '단축키 거부: Ctrl+H은(는) 찾아 바꾸기와(과) 겹쳐요' "$T/slog" || { echo "  Ctrl+H를 거부하지 않음 (찾아 바꾸기)"; return 1; }
   key ctrl+j
   cfg_has 'open_history = "Ctrl+J"' || return 1
-  sclick 533 372; sclick 533 372       # 다시 [변경] → [취소]
+  sclick 533 423; sclick 533 423       # 다시 [변경] → [취소]
   grep -q '단축키 캡처 끝: OpenHistory' "$T/slog" || { echo "  [취소]"; return 1; }
   sclick 360 27                        # 보관 페이지
   sclick 531 123                       # 기록 남기기 끄기
@@ -1153,13 +1160,19 @@ EOF
   grep -q 'size: 15' "$T/log" || { echo "  글자 크기 15가 반영되지 않음"; return 1; }
 }
 
+CLEAR_Y=503   # 굴린 뒤 [모두 지우기] (창 기준)
 t_settings_clear_all() {   # SET-4: [모두 지우기]는 확인 대화상자를 거친다
   new_case clear_all
   mkdir -p "$T/data/lmp/history" "$T/home/.cache/lmp/images"
   printf '{}\nx' >"$T/data/lmp/history/a.entry"; printf '{}\ny' >"$T/data/lmp/history/b.entry"
   head -c 3000 /dev/zero >"$T/home/.cache/lmp/images/1.png"
-  EXTRA_ENV="LMP_SETTINGS_PAGE=storage" start_settings || return 1
-  sclick 515 470                       # [모두 지우기]
+  # 프로젝트 폴더의 .lmp는 지우지 않는다 (IMG-9).
+  mkdir -p "$T/work/.lmp/images"; printf 'x' >"$T/work/.lmp/images/20261101-000000-0001.png"
+  pushd "$T/work" >/dev/null; EXTRA_ENV="LMP_SETTINGS_PAGE=storage" start_settings; local r=$?; popd >/dev/null; [[ $r = 0 ]] || return 1
+  # 보관 페이지는 창보다 길다 (IMG-9 저장 위치 줄): 맨 아래로 굴린 뒤 누른다.
+  xdotool mousemove --window "$SWID" 300 300 click 5 click 5 click 5 click 5; sleep 0.3
+  shot settings_clear_scrolled
+  sclick 515 "$CLEAR_Y"                # [모두 지우기]
   grep -q '모두 지우기: 확인 대화상자' "$T/slog" || { echo "  대화상자 없음"; return 1; }
   sleep 0.5
   shot settings_clear_dialog
@@ -1169,7 +1182,7 @@ t_settings_clear_all() {   # SET-4: [모두 지우기]는 확인 대화상자를
   grep -q '모두 지우기: 취소' "$T/slog" || { echo "  취소되지 않음"; return 1; }
   [[ "$(ls "$T/data/lmp/history" | wc -l)" = 2 ]] || { echo "  취소했는데 지워짐"; return 1; }
   xdotool windowfocus --sync "$SWID"; sleep 0.2
-  sclick 515 470
+  sclick 515 "$CLEAR_Y"
   sleep 0.5
   dw=$(xdotool search --onlyvisible --pid "$SPID" 2>/dev/null | grep -v "^$SWID$" | tail -1)
   [[ -n "$dw" ]] && xdotool windowfocus --sync "$dw" 2>/dev/null
@@ -1177,6 +1190,7 @@ t_settings_clear_all() {   # SET-4: [모두 지우기]는 확인 대화상자를
   grep -q '모두 지우기: Ok' "$T/slog" || { echo "  지우지 않음"; tail -3 "$T/slog"; return 1; }
   [[ "$(ls -A "$T/data/lmp/history" | wc -l)" = 0 ]] || { echo "  기록이 남음"; return 1; }
   [[ ! -e "$T/home/.cache/lmp/images" ]] || { echo "  이미지 폴더가 남음"; return 1; }
+  [[ -e "$T/work/.lmp/images/20261101-000000-0001.png" ]] || { echo "  프로젝트 폴더의 이미지를 지움"; return 1; }
   kill "$SPID"; wait "$SPID" 2>/dev/null; true
 }
 
@@ -1744,6 +1758,7 @@ t_top_click_no_shift() {   # 결함 B2: 문서 맨 위에서 위쪽 원문 줄�
 
 t_fence_deferred() {   # 결함 B3, NFR-3: 구조가 크게 바뀌는 입력은 보이는 곳만 먼저, 나머지는 유휴 시간에 — 결과는 같아야 한다
   new_case fence_deferred
+  printf '[appearance]\nfold_code_lines = 0\n' | write_config   # 끝의 닫지 않은 45줄 블록이 접히지 않게 (MD-14): 이 시험은 미뤄 칠하기만 본다
   # 50줄마다 펜스: 맨 위에 펜스를 열면 아래쪽 펜스의 열고 닫힘이 모두 뒤집힌다 (원문 줄은 맨 위 몇 줄뿐).
   fence_doc() { local i; for i in $(seq 400); do if (( i % 50 == 5 )); then echo '```'; else printf '줄 %d **굵게**\n' "$i"; fi; done; }
   fence_doc >"$T/p.md"
@@ -3197,6 +3212,128 @@ t_image_cleanup_drafts() {   # D33 (L1): 이미지 정리는 복구 초안·방�
   key ctrl+Return; wait_exit; expect_rc 0
 }
 
+# --- IMG-9 이미지를 프로젝트 폴더(.lmp/images)에 저장 ---
+proj_cfg() { write_config <<'EOF2'
+[images]
+location = "project"
+EOF2
+}
+
+t_image_project_paste() {   # IMG-9: location = "project" → 작업 폴더/.lmp/images(0700, .gitignore *)에 저장, 절대 경로 링크, 썸네일·기록 메타데이터
+  new_case image_project_paste
+  proj_cfg
+  local W="$T/work"; mkdir -p "$W"
+  printf '보고서\n' >"$T/p.md"
+  make_png "$T/clip.png" 40 30 || return 1
+  pushd "$W" >/dev/null; start "$T/p.md"; local r=$?; popd >/dev/null; [[ $r = 0 ]] || return 1
+  grep -aqF "이미지 저장 위치: project $W/.lmp/images" "$T/log" || { echo "  저장 위치 로그:"; grep -a '저장 위치' "$T/log"; return 1; }
+  [[ ! -e "$W/.lmp" ]] || { echo "  붙여넣기 전에 .lmp를 만듦"; return 1; }
+  clip_xclip -t image/png -i "$T/clip.png"
+  key ctrl+End ctrl+v
+  wait_log '이미지 링크 넣음' || { clip_stop; return 1; }
+  clip_stop
+  local P="$W/.lmp/images" f; f=$(ls "$P" 2>/dev/null)
+  [[ $(echo "$f" | wc -l) = 1 && "$f" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}\.png$ ]] || { echo "  프로젝트 폴더 파일: $f"; return 1; }
+  [[ -z "$(img_files)" ]] || { echo "  캐시에도 저장함: $(img_files)"; return 1; }
+  local m; m=$(stat -c %a "$W/.lmp"); [[ "$m" = 700 ]] || { echo "  .lmp 권한 $m"; return 1; }
+  m=$(stat -c %a "$P"); [[ "$m" = 700 ]] || { echo "  images 권한 $m"; return 1; }
+  m=$(stat -c %a "$P/$f"); [[ "$m" = 600 ]] || { echo "  파일 권한 $m"; return 1; }
+  expect_bytes "$W/.lmp/.gitignore" '*\n' || return 1
+  grep -aq '안내 줄 알림: 이미지를 저장하고 링크를 넣었어요 · 40×30 · [^·]*$' "$T/log" || { echo "  알림:"; grep -a '안내 줄 알림' "$T/log"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  expect_bytes "$T/p.md" "보고서\n![이미지 1]($P/$f)" || return 1
+  # HIST-2: 기록 메타데이터 images에 새 위치의 절대 경로.
+  head -1 "$(hist_latest)" | grep -qF "\"images\":[\"$P/$f\"]" || { echo "  기록 메타데이터:"; head -1 "$(hist_latest)"; return 1; }
+  # 다시 열면 썸네일 (IMG-5), 이미 있는 .lmp/.gitignore는 그대로.
+  printf 'mine\n' >"$W/.lmp/.gitignore"
+  pushd "$W" >/dev/null; start "$T/p.md"; r=$?; popd >/dev/null; [[ $r = 0 ]] || return 1
+  wait_log "썸네일: $P/$f 40×30" || return 1
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  expect_bytes "$W/.lmp/.gitignore" 'mine\n'
+}
+
+t_image_project_fallback() {   # IMG-9: 프로젝트 폴더에 쓸 수 없거나 작업 폴더가 홈이면 캐시 폴더에 저장하고 알림에 적는다
+  new_case image_project_fallback
+  proj_cfg
+  local W="$T/work"; mkdir -p "$W"; printf 'x' >"$W/.lmp"   # .lmp 자리에 파일: 폴더를 만들 수 없다
+  printf '' >"$T/p.md"
+  make_png "$T/clip.png" 20 20 || return 1
+  pushd "$W" >/dev/null; start "$T/p.md"; local r=$?; popd >/dev/null; [[ $r = 0 ]] || return 1
+  clip_xclip -t image/png -i "$T/clip.png"
+  key ctrl+v
+  wait_log '이미지 링크 넣음' || { clip_stop; return 1; }
+  clip_stop
+  local f; f=$(img_files)
+  [[ $(echo "$f" | wc -l) = 1 && -n "$f" ]] || { echo "  캐시에 저장하지 않음: $f"; return 1; }
+  grep -aq '이미지 저장 위치: 캐시로 (.*\.lmp' "$T/log" || { echo "  대체 이유 로그 없음"; grep -a '저장 위치' "$T/log"; return 1; }
+  grep -aq '안내 줄 알림: 이미지를 저장하고 링크를 넣었어요 · .* · 프로젝트 폴더에 쓸 수 없어 캐시 폴더에 저장했어요' "$T/log" || { echo "  알림:"; grep -a '안내 줄 알림' "$T/log"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  expect_bytes "$T/p.md" "![이미지 1]($(img_dir)/$f)" || return 1
+  # 작업 폴더가 홈 그 자체: 홈에 .lmp를 만들지 않는다.
+  printf '' >"$T/q.md"
+  pushd "$T/home" >/dev/null; start "$T/q.md"; r=$?; popd >/dev/null; [[ $r = 0 ]] || return 1
+  grep -aq '이미지 저장 위치: 캐시로 (작업 폴더가 홈 폴더)' "$T/log" || { echo "  홈 폴더 로그 없음"; grep -a '저장 위치' "$T/log"; return 1; }
+  clip_xclip -t image/png -i "$T/clip.png"
+  key ctrl+v
+  wait_log '프로젝트 폴더에 쓸 수 없어 캐시' || { clip_stop; return 1; }
+  clip_stop
+  [[ ! -e "$T/home/.lmp" ]] || { echo "  홈에 .lmp를 만듦"; return 1; }
+  [[ $(img_files | wc -l) = 2 ]] || { echo "  캐시 파일: $(img_files)"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0
+}
+
+t_image_project_cleanup() {   # IMG-7·9: 지금 작업 폴더의 .lmp/images도 정리한다 (다른 프로젝트·다른 이름·참조 중인 것은 남김, 폴더·.gitignore 유지)
+  new_case image_project_cleanup
+  proj_cfg
+  local W="$T/work" O="$T/other"
+  mkdir -p "$W/.lmp/images" "$O/.lmp/images"; printf '*\n' >"$W/.lmp/.gitignore"
+  local P="$W/.lmp/images" f
+  for f in 20261101-000000-0001.png 20261101-000000-0002.png notes.png; do printf 'x' >"$P/$f"; done
+  printf 'x' >"$O/.lmp/images/20261101-000000-0009.png"
+  printf 'x' >"$P/20261215-000000-0003.png"   # 최근
+  touch -d '10 days ago' "$P/20261101-000000-0001.png" "$P/20261101-000000-0002.png" "$P/notes.png" "$O/.lmp/images/20261101-000000-0009.png"
+  printf '지금 문서 ![a](%s)\n' "$P/20261101-000000-0002.png" >"$T/p.md"
+  pushd "$W" >/dev/null; start "$T/p.md"; local r=$?; popd >/dev/null; [[ $r = 0 ]] || return 1
+  wait_log "이미지 정리 (보관 7일, $P)" || return 1
+  grep -aF "이미지 정리 (보관 7일, $P)" "$T/log" | grep -q 'removed: 1, kept_protected: 1, kept_recent: 1' || { echo "  정리 결과:"; grep -a '이미지 정리' "$T/log"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  [[ ! -e "$P/20261101-000000-0001.png" ]] || { echo "  오래된 이미지가 남음"; return 1; }
+  for f in "$P/20261101-000000-0002.png" "$P/20261215-000000-0003.png" "$P/notes.png" "$O/.lmp/images/20261101-000000-0009.png" "$W/.lmp/.gitignore"; do
+    [[ -e "$f" ]] || { echo "  $f가 지워짐"; return 1; }
+  done
+  # 위치가 캐시면 프로젝트 폴더는 보지 않는다.
+  write_config </dev/null
+  touch -d '10 days ago' "$P/20261215-000000-0003.png"
+  printf 'y' >"$T/q.md"
+  pushd "$W" >/dev/null; start "$T/q.md"; r=$?; popd >/dev/null; [[ $r = 0 ]] || return 1
+  for _ in $(seq 60); do [[ "$(grep -ac '이미지 정리 (보관 7일):' "$T/log")" -ge 2 ]] && break; sleep 0.05; done
+  [[ "$(grep -acF "이미지 정리 (보관 7일, $P)" "$T/log")" = 1 ]] || { echo "  위치가 캐시인데 프로젝트 폴더 정리 로그"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  [[ -e "$P/20261215-000000-0003.png" ]] || { echo "  위치가 캐시인데 프로젝트 폴더를 정리함"; return 1; }
+}
+
+t_image_project_settings() {   # IMG-9, SET-3: 설정 창 보관 페이지 "저장 위치"를 바꾸면 config.toml에 써진다
+  new_case image_project_settings
+  write_config <<'EOF2'
+# 내 설정
+[images]
+keep_days = 7
+EOF2
+  EXTRA_ENV="LMP_SETTINGS_PAGE=storage" start_settings || return 1
+  shot image_project_settings
+  sclick 508 322                       # 저장 위치 드롭다운
+  sleep 0.3
+  shot image_project_settings_open
+  key Down Return
+  sleep 0.3
+  shot image_project_settings_chosen
+  cfg_has 'location = "project"' || return 1
+  cfg_has 'keep_days = 7' || return 1
+  [[ "$(head -1 "$(config_file)")" = "# 내 설정" ]] || { echo "  첫 줄 주석이 사라짐"; return 1; }
+  kill "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null; true
+}
+
 # --- M4-A 코드 블록 문법 강조 (MD-11, SYN-1~4) ---
 # 찍은 화면의 띠(창 기준 y0..y1, x0..x1)에서 색 #rrggbb에 가까운(거리 < 32) 픽셀 수. 글자 획 가운데는 그 색 그대로다.
 color_px() {   # color_px <png> <y0> <y1> <#rrggbb> [x0 x1]
@@ -3294,6 +3431,8 @@ t_syntax_fence_lang() {   # SYN-1: 펜스 언어를 바꾸면 블록을 다시 �
 
 t_syntax_long_block() {   # SYN-4: 긴 블록은 보이는 곳만 먼저 칠하고 나머지는 유휴 시간에 — 결과는 같아야 한다
   new_case syntax_long_block
+  # 블록 전체(접히는 뒷줄까지)의 강조를 보는 시험: 긴 코드 블록 접기(MD-14)는 끈다 (접기 쪽은 t_code_fold_big_insert).
+  printf '[appearance]\nfold_code_lines = 0\n' | write_config
   long_doc() { echo '```c'; local i; for i in $(seq 300); do printf 'int v%d = %d; // 줄 %d\n' "$i" "$i" "$i"; done; echo '```'; }
   long_doc >"$T/p.md"
   export LMP_LOG_TAGS=1
@@ -3607,7 +3746,7 @@ max_bytes = 262144
 EOF2
   EXTRA_ENV="LMP_SETTINGS_PAGE=edit" start_settings || return 1
   shot file_settings_edit
-  sclick 533 423                       # 파일 넣기 [변경]
+  sclick 533 474                       # 파일 넣기 [변경]
   grep -q '단축키 캡처 시작: InsertFile' "$T/slog" || { echo "  캡처 상태가 아님"; return 1; }
   key ctrl+r
   grep -qF "단축키 거부: Ctrl+R은(는) 이미 '기록 열기'" "$T/slog" || { echo "  겹치는 조합을 거부하지 않음"; return 1; }
@@ -3973,7 +4112,8 @@ t_git_code_block() {   # INT-11 + SYN-1, D43 ①: 커밋 메시지(한국어 git
 
 t_syntax_big_insert() {   # D43 ②: 큰 파일을 넣어도 지금은 보이는 곳·커서 근처만 칠하고(줄 수 상한) 나머지는 유휴 시간에 — 끝 줄까지 칠해진다
   new_case syntax_big_insert
-  printf '[files]\nmax_lines = 20000\nmax_bytes = 524288\n' | write_config
+  # 넣은 블록 끝 줄의 강조까지 보므로 긴 코드 블록 접기(MD-14)는 끈다 (접은 채로 넣기는 t_code_fold_big_insert).
+  printf '[files]\nmax_lines = 20000\nmax_bytes = 524288\n[appearance]\nfold_code_lines = 0\n' | write_config
   local i
   for i in $(seq 4000); do printf 'fn f%d() { let s = "줄 %d"; } // 주석\n' "$i" "$i"; done >"$T/big.rs"
   printf '설명:\n\n끝\n' >"$T/p.md"
@@ -4036,6 +4176,231 @@ t_syntax_cache_partial_sweep() {   # 리뷰 12c: 중간부터 시작한 훑기�
   [[ "$n1" = 1 ]] || { echo "  Python 블록을 다시 나눔 ($n1번): 캐시를 버림"; return 1; }
   key ctrl+Return; wait_exit
   expect_rc 0
+}
+
+# --- 안내 줄 글자 수 (WIN-7, D60) ------------------------------------------------
+last_count() { grep -a '안내 줄 글자 수: ' "$T/log" | tail -1 | sed 's/.*안내 줄 글자 수: //'; }
+# expect_count '3줄 · 12자': 마지막 글자 수 줄이 그것이 될 때까지 기다린다.
+expect_count() {
+  local i; for i in $(seq 40); do [[ "$(last_count)" = "$1" ]] && return 0; sleep 0.05; done
+  echo "  글자 수 기대 '$1', 실제 '$(last_count)'"; return 1
+}
+
+t_char_count() {   # WIN-7, D60: 한글·영문 글자 수 (줄바꿈은 빼고 공백은 셈), 치면 바뀜, 선택하면 "(선택 N자)", 천 단위 쉼표
+  new_case char_count
+  printf '# 제목\n한글 abc\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  expect_count '2줄 · 10자' || return 1
+  typ 'xy'
+  expect_count '3줄 · 12자' || return 1
+  key shift+Home
+  expect_count '3줄 · 12자 (선택 2자)' || return 1
+  key ctrl+a
+  expect_count '3줄 · 12자 (선택 12자)' || return 1
+  key ctrl+End
+  expect_count '3줄 · 12자' || return 1
+  key shift+Left shift+Left shift+Left shift+Left   # 줄을 걸친 선택 "c\nxy": 줄바꿈은 세지 않는다
+  expect_count '3줄 · 12자 (선택 3자)' || return 1
+  key ctrl+End BackSpace
+  expect_count '3줄 · 11자' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '# 제목\n한글 abc\nx' || return 1
+  # 천 단위 쉼표
+  new_case char_count_big
+  { printf 'a%.0s' $(seq 1234); printf '\n'; } >"$T/p.md"
+  start "$T/p.md" || return 1
+  expect_count '1줄 · 1,234자' || return 1
+  key shift+Escape; wait_exit; expect_rc 0
+}
+
+t_char_count_crlf() {   # WIN-7, D60: CRLF 문서는 \r도 세지 않는다. 지우면 바뀐 부분만 반영
+  new_case char_count_crlf
+  printf 'a\r\nb\r\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  expect_count '2줄 · 2자' || return 1
+  typ 'c'; key Return; typ 'd'
+  expect_count '4줄 · 4자' || return 1
+  key ctrl+a
+  expect_count '4줄 · 4자 (선택 4자)' || return 1
+  key ctrl+End BackSpace BackSpace   # d와 CRLF 줄바꿈(\r\n 함께)
+  expect_count '3줄 · 3자' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'a\r\nb\r\nc'
+}
+
+last_level() { grep -a '안내 줄 글자 수 칸: ' "$T/log" | tail -1 | sed 's/.*안내 줄 글자 수 칸: //'; }
+# expect_level '0 (마크다운 · 60줄 · 1,320자)': 마지막 칸 줄이 그것이 될 때까지 기다린다.
+expect_level() {
+  local i; for i in $(seq 40); do [[ "$(last_level)" = "$1" ]] && return 0; sleep 0.05; done
+  echo "  칸 기대 '$1', 실제 '$(last_level)'"; return 1
+}
+# 마지막 글자 수가 저장된 파일 기준 글자 수(BOM·줄바꿈 뺌)와 같은지. 저장한 뒤 부른다.
+expect_count_file() {
+  local want got
+  want=$(python3 -I -c 'import sys;t=open(sys.argv[1],encoding="utf-8-sig").read();print(len(t)-t.count("\r")-t.count("\n"))' "$T/p.md")
+  got=$(last_count | sed -n 's/.*· \([0-9,]*\)자.*/\1/p' | tr -d ,)
+  [[ "$want" = "$got" ]] || { echo "  마지막 글자 수 $got, 파일 기준 $want ($(last_count))"; return 1; }
+}
+
+t_char_count_states() {   # WIN-7, D60: 찾기·기록 패널을 닫고 기본 상태로 돌아오면 600px 창에서 다시 다 보인다
+  new_case char_count_states
+  { for _ in $(seq 60); do printf '가나다라마바사아자차카타파하 가나다라마바사\n'; done; } >"$T/p.md"
+  start "$T/p.md" || return 1
+  expect_level '0 (마크다운 · 60줄 · 1,320자)' || return 1
+  key ctrl+f; wait_log '안내 줄 상태: find' || return 1
+  key ctrl+f; wait_log '찾기 닫기' || return 1
+  sleep 0.3; expect_level '0 (마크다운 · 60줄 · 1,320자)' || return 1
+  key ctrl+r; wait_log '안내 줄 상태: panel' || return 1
+  key ctrl+r; sleep 0.3
+  grep -a '안내 줄 상태' "$T/log" | tail -1 | grep -q default || { echo "  기본 상태로 돌아오지 않음"; return 1; }
+  expect_level '0 (마크다운 · 60줄 · 1,320자)' || return 1
+  key shift+Escape; wait_exit; expect_rc 0 && expect_quiet
+}
+
+t_char_count_indent() {   # WIN-7, D60: 여러 줄을 선택한 채 Tab·Shift+Tab으로 들여쓰면 선택 글자 수도 바뀐다
+  new_case char_count_indent
+  printf 'a\nb\nc' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+a
+  expect_count '3줄 · 3자 (선택 3자)' || return 1
+  key Tab
+  # 줄마다 공백 2개 (spaces-2). 선택 시작 자리에 넣은 첫 줄 공백은 선택 밖에 남는다 (GTK 표지 자리) → 실제 선택 7자.
+  expect_count '3줄 · 9자 (선택 7자)' || return 1
+  key shift+Tab
+  expect_count '3줄 · 3자 (선택 3자)' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_count_file
+}
+
+t_char_count_edits() {   # WIN-7, D60: 실행 취소·다시 실행·모두 바꾸기·붙여넣기 뒤에도 글자 수 = 저장된 파일의 글자 수
+  new_case char_count_edits
+  printf -- '- 하나\r\n- 둘 cat\r\ncat cat\r\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home End Return; typ 'abc'
+  key ctrl+z ctrl+z ctrl+shift+z
+  key ctrl+h; wait_log '찾기 열기: 바꾸기' || return 1
+  typ 'cat'; key Tab; typ 'dog x'
+  click_at "$REPL_ALL_X" "$REPL_ROW_Y"
+  wait_log '찾기: 모두 바꾸기' || return 1
+  key ctrl+h; sleep 0.2
+  key ctrl+End shift+Up ctrl+c End ctrl+v
+  key ctrl+Home Delete BackSpace
+  sleep 0.3
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_count_file
+}
+
+t_char_count_first_frame() {   # WIN-7, D60: 첫 프레임부터 맞는 줄 수·글자 수 (창을 띄우기 전에 문구를 넣는다)
+  new_case char_count_first_frame
+  printf '# 제목\n한글 abc\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  local before; before=$(sed -n '1,/첫 프레임/p' "$T/log")
+  grep -aqF '안내 줄 글자 수 칸: 0 (마크다운 · 2줄 · 10자)' <<<"$before" ||
+    { echo "  첫 프레임 전에 글자 수 문구가 없음: $(grep -a '안내 줄 글자 수 칸' "$T/log" | head -2)"; return 1; }
+  key shift+Escape; wait_exit; expect_rc 0
+}
+
+t_char_count_narrow_big() {   # WIN-7, D60: 가장 좁은 창에서 1만 자가 넘는 선택도 숫자가 잘리지 않는다 (만 단위로 줄임)
+  new_case char_count_narrow_big
+  write_config <<'EOF'
+[window]
+width = 360
+height = 300
+remember_size = false
+EOF
+  python3 -I -c 'import sys
+open(sys.argv[1],"w").write(("가"*200+"\n")*600)' "$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+a
+  expect_count '600줄 · 120,000자 (선택 120,000자)' || return 1
+  sleep 0.3
+  shot char_count_narrow_big
+  grep -aq '안내 줄 글자 수 칸: .*말줄임' "$T/log" && { echo "  말줄임: $(grep -a '말줄임' "$T/log" | tail -1)"; return 1; }
+  [[ "$(last_level)" == *'선택 12'* ]] ||
+    { echo "  선택 수가 보이지 않음: $(last_level)"; return 1; }
+  key shift+Escape; wait_exit 10; expect_rc 0
+}
+
+# 보이는 override-redirect 창(툴팁·팝업) 수.
+visible_popups() {
+  local n=0 w
+  for w in $(xwininfo -root -children 2>/dev/null | awk '/^ +0x/{print $1}'); do
+    xwininfo -id "$w" 2>/dev/null | grep -q 'Map State: IsViewable' || continue
+    xwininfo -id "$w" 2>/dev/null | grep -q 'Override Redirect State: yes' || continue
+    n=$((n + 1))
+  done
+  echo "$n"
+}
+
+t_char_count_tooltip() {   # WIN-7, D60: 버튼 툴팁이 떠 있어도 칸 다시 고르기가 돌지 않고, 키를 치면 툴팁이 내려간다
+  command -v xwininfo >/dev/null || return 77
+  new_case char_count_tooltip
+  printf 'abc\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  xdotool mousemove --window "$WID" "$IMG_BTN_X" "$BAR_Y"; sleep 1.5
+  [[ "$(visible_popups)" -ge 1 ]] || { echo "  버튼 툴팁이 뜨지 않음 (시험 조건)"; return 1; }
+  local n0; n0=$(grep -ac '안내 줄 글자 수 칸 다시 고름' "$T/log")
+  sleep 1
+  local n1; n1=$(grep -ac '안내 줄 글자 수 칸 다시 고름' "$T/log")
+  [[ "$n0" = "$n1" ]] || { echo "  가만히 있는데 칸을 다시 고름 ($n0 → $n1)"; return 1; }
+  xdotool key --delay 40 x; sleep 1
+  [[ "$(visible_popups)" = 0 ]] || { echo "  키를 친 뒤에도 툴팁이 남음"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'abc\nx'
+}
+
+t_char_count_tooltip_widen() {   # WIN-7, D60: 좁은 창에서 칸 툴팁(전체 문구)이 뜬 채 창을 넓히면 칸이 다 보이고 툴팁이 내려간다
+  command -v xwininfo >/dev/null || return 77
+  new_case char_count_tooltip_widen
+  write_config <<'EOF'
+[window]
+width = 360
+height = 300
+remember_size = false
+EOF
+  { for _ in $(seq 60); do printf '가나다라마바사아자차카타파하 가나다라마바사\n'; done; } >"$T/p.md"
+  start "$T/p.md" || return 1
+  expect_level '2 (1,320자)' || return 1
+  local h; h=$(win_geom "$WID" | awk '{print $4}')
+  xdotool mousemove --window "$WID" 20 $((h - 12)); sleep 1.5
+  [[ "$(visible_popups)" -ge 1 ]] || { echo "  칸 툴팁이 뜨지 않음 (시험 조건)"; return 1; }
+  xdotool windowsize "$WID" 700 "$h"
+  expect_level '0 (마크다운 · 60줄 · 1,320자)' || return 1
+  sleep 1
+  [[ "$(visible_popups)" = 0 ]] || { echo "  칸이 다 보이는데 툴팁이 남음"; return 1; }
+  key shift+Escape; wait_exit; expect_rc 0 && expect_quiet
+}
+
+t_char_count_narrow() {   # WIN-7, D60: 좁은 창에서는 글자 수 칸의 문구를 줄여 단축키 칩과 겹치거나 잘리지 않고, 창을 넓히지 않는다
+  new_case char_count_narrow
+  write_config <<'EOF'
+[window]
+width = 360
+height = 300
+remember_size = false
+EOF
+  { for _ in $(seq 60); do printf '가나다라마바사아자차카타파하 가나다라마바사\n'; done; } >"$T/p.md"
+  start "$T/p.md" || return 1
+  wait_log '안내 줄 글자 수 칸: [12] ' || return 1   # "마크다운 · "을 뺌 (또는 줄 수까지)
+  local g0; g0=$(win_geom "$WID")
+  shot char_count_narrow
+  key ctrl+a
+  expect_count '60줄 · 1,320자 (선택 1,320자)' || return 1
+  wait_log '안내 줄 글자 수 칸: [23] ' || return 1   # 선택이 붙으면 더 줄인다
+  sleep 0.3
+  shot char_count_narrow_sel
+  local g1; g1=$(win_geom "$WID")
+  [[ "$g0" = "$g1" ]] || { echo "  선택하니 창 크기가 바뀜: $g0 → $g1"; return 1; }
+  key ctrl+End
+  xdotool windowsize "$WID" 600 400; sleep 0.4
+  wait_log '안내 줄 글자 수 칸: 0 (마크다운 · 60줄 · 1,320자)' || return 1   # 기본 크기(600px)에서는 다 보인다
+  key ctrl+a
+  expect_count '60줄 · 1,320자 (선택 1,320자)' || return 1
+  sleep 0.3
+  local lv; lv=$(grep -a '안내 줄 글자 수 칸: ' "$T/log" | tail -1)
+  [[ "$lv" == *'칸: 0 ('* ]] || { echo "  600px에서 선택 글자 수까지 다 보이지 않음: $lv"; return 1; }
+  shot char_count_600
+  key shift+Escape; wait_exit; expect_rc 0 && expect_quiet
 }
 
 # --- 찾기·바꾸기 상자 (EDIT-9, D55) ---------------------------------------------
@@ -4192,6 +4557,581 @@ t_find_preedit_open() {   # EDIT-9: 편집 영역에서 조합 중 Ctrl+F는 조
   expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'ab´'
 }
 
+# --- @ 파일 경로 자동 완성 (EDIT-10, D57) ----------------------------------------
+
+# pc_proj <폴더> <파일...>: 빈 파일들로 작업 폴더를 만든다.
+pc_proj() { local d="$1" f; shift; for f in "$@"; do mkdir -p "$d/$(dirname "$f")"; : >"$d/$f"; done; }
+# pc_start <작업 폴더> <인자...>: 그 폴더를 작업 폴더로 lmp를 띄운다 (CLI가 프로젝트 루트에서 띄우는 것과 같음).
+pc_start() { local d="$1"; shift; pushd "$d" >/dev/null || return 1; start "$@"; local r=$?; popd >/dev/null; return $r; }
+log_count() { grep -ac -- "$1" "$T/log" 2>/dev/null; }
+
+t_path_complete_git() {   # EDIT-10: git 저장소에서 @ma → Enter = @src/main.rs + 공백, 실행 취소 뒤에는 안 뜸, 기록 패널이 닫음, Esc 뒤 커서 이동·↑·Enter는 그대로
+  new_case path_complete_git
+  pc_proj "$T/proj" src/main.rs src/lib.rs docs/guide.md README.md build/out.o
+  printf 'build/\n' >"$T/proj/.gitignore"
+  git -C "$T/proj" init -q && git -C "$T/proj" add src/lib.rs || { echo "  git init 실패"; return 1; }
+  printf 'line1\n' >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  typ 'see @ma'
+  wait_log '경로 완성: 모음 git 7개' || return 1   # src/ main.rs lib.rs docs/ guide.md README.md .gitignore (build/는 무시됨)
+  wait_log '"ma" 1개' || return 1
+  key Return
+  wait_log '경로 완성: 넣기 src/main.rs' || return 1
+  typ 'x'
+  key ctrl+z; key ctrl+z                 # x, 넣기를 차례로 되돌림 → "see @ma". 실행 취소는 친 글자가 아니라 목록을 열지 않는다
+  sleep 0.3
+  [[ "$(log_count '경로 완성: 열기')" = 1 ]] || { echo "  실행 취소 뒤 목록이 뜸"; return 1; }
+  typ 'i'                                # 그 낱말에서 다시 치면 뜬다
+  wait_log '경로 완성: 열기 "mai" 1개' || return 1
+  local closed; closed=$(log_count '경로 완성: 닫기')
+  key ctrl+r                             # 기록 패널이 목록을 닫는다
+  wait_log '기록 패널 만듦' || return 1
+  [[ "$(log_count '경로 완성: 닫기')" -gt "$closed" ]] || { echo "  기록 패널이 목록을 닫지 않음"; return 1; }
+  key ctrl+r
+  typ 'n'
+  wait_log '경로 완성: 열기 "main" 1개' || return 1
+  key Escape                             # 목록만 닫고(EXIT-3) 같은 낱말에서 커서만 옮기면 다시 뜨지 않음
+  sleep 0.2
+  alive || { echo "  Esc로 창이 닫힘"; return 1; }
+  key Left; sleep 0.3
+  [[ "$(log_count '경로 완성: 열기')" = 3 ]] || { echo "  Esc 뒤 커서 이동으로 목록이 다시 뜸"; return 1; }
+  key Up; typ 'Z'                        # ↑는 줄 이동
+  key ctrl+End; key Return; typ 'y'      # Enter는 줄바꿈
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'line1Z\nsee @main\ny'
+}
+
+t_path_complete_noopen() {   # EDIT-10: 친 글자가 아닌 `@낱말`(시작 문서, Alt+↑ 기록)에서는 뜨지 않음. 낱말 가운데서 넣기, 정확한 파일 경로
+  new_case path_complete_noopen
+  pc_proj "$T/proj" src/main.rs examples/src/main.rs notes.md
+  printf 'fix @src/main.rs' >"$T/p.md"   # Claude Code 프롬프트에 이미 있던 @경로 끝에 커서
+  pc_start "$T/proj" "$T/p.md" || return 1
+  key Return; typ 'see @notes.md'
+  key Escape
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'fix @src/main.rs\nsee @notes.md' || return 1
+  local opened; opened=$(log_count '경로 완성: 열기')
+  printf 'see @notes.md' >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  key ctrl+End; key Return
+  key alt+Up                             # 기록 "fix @src/main.rs\nsee @notes.md" 불러오기: 커서가 @notes.md 끝
+  sleep 0.3; key Return; typ 'a'
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'fix @src/main.rs\nsee @notes.md\na' || return 1
+  [[ "$(log_count '경로 완성: 열기')" = "$opened" ]] || { echo "  친 글자가 아닌 @낱말에서 목록이 뜸"; return 1; }
+  : >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  typ '@src/main.rs'                     # 정확한 경로: 더 긴 examples/src/main.rs로 바뀌지 않는다
+  wait_log '"src/main.rs" 2개' || return 1
+  key Return
+  wait_log '경로 완성: 넣기 src/main.rs' || return 1
+  typ '@main.rs'; wait_log '"main.rs" 2개' || return 1
+  key Left Left Left                     # 낱말 가운데 "@mai|n.rs"에서 넣어도 뒤 조각까지 바꾼다
+  wait_log '"main" 2개' || return 1
+  key Return
+  typ '@ex'; wait_log '"ex" 3개' || return 1
+  xdotool key --delay 0 BackSpace BackSpace BackSpace Return; sleep 0.3   # 몰려 온 키: @ex를 다 지운 뒤 Enter는 줄바꿈 (낡은 목록으로 넣지 않음)
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '@src/main.rs @src/main.rs \n'
+}
+
+t_path_complete_click_preedit() {   # EDIT-10, D43 ③: 조합 중 목록을 누르면 조합을 먼저 끝낸 뒤 넣는다 (Ctrl+Shift+U 유니코드 입력으로 흉내)
+  new_case path_complete_click_preedit
+  pc_proj "$T/proj" src/main.rs
+  : >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  typ '@ma'
+  wait_log '"ma" 1개' || return 1
+  key ctrl+shift+u; typ '4'              # 조합 중 "u4"
+  xdotool mousemove --window "$WID" 100 96 click 1; sleep 0.5   # 첫 줄 (src/main.rs)
+  wait_log '조합 중 경로 넣기' || return 1
+  wait_log '경로 완성: 넣기 src/main.rs' || return 1
+  typ 'z'
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '@src/main.rs z'
+}
+
+t_path_complete_paste() {   # EDIT-10: 붙여넣기(Shift+Insert, Ctrl+Shift+V를 Shift 먼저, 친 뒤 바로 가운데 클릭)로 들어온 @낱말에서는 뜨지 않는다
+  new_case path_complete_paste
+  pc_proj "$T/proj" src/main.rs
+  : >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  printf 'see @src/ma' >"$T/clip.txt"; clip_xclip -i "$T/clip.txt"
+  typ 'a '; key shift+Insert; sleep 0.4
+  key Return
+  typ 'b '; xdotool keydown shift keydown ctrl key v keyup ctrl keyup shift; sleep 0.4
+  key Return
+  clip_stop
+  printf ' @src/ma' | xclip -quiet -selection primary >/dev/null 2>&1 & local P=$!; sleep 0.3
+  typ 'c'; xdotool mousemove --window "$WID" 300 120 click 2; sleep 0.5
+  kill "$P" 2>/dev/null; wait "$P" 2>/dev/null
+  key ctrl+End; key Return; typ 'z'
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  ! grep -aq '경로 완성: 열기' "$T/log" || { echo "  붙여넣기로 목록이 뜸"; grep -a '경로 완성' "$T/log"; return 1; }
+  grep -qF 'a see @src/ma' "$T/p.md" && grep -qF 'b see @src/ma' "$T/p.md" && grep -qF 'c @src/ma' "$T/p.md" \
+    || { echo "  붙여 넣지 않음:"; cat "$T/p.md"; return 1; }
+}
+
+t_path_complete_join() {   # EDIT-10: 줄 합치기(BackSpace·Delete)는 낱말 안을 고친 것이 아니라 열지 않고, 넣기는 줄을 넘지 않으며 문장 부호를 남긴다
+  new_case path_complete_join
+  pc_proj "$T/proj" src/main.rs Makefile
+  printf 'fix @src/main.rs\nabc def\nfix @ma\nxyz\n' >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  key ctrl+Home Down; key BackSpace; sleep 0.3; key Return     # 둘째 줄 처음에서 BackSpace → 합침, Enter는 줄바꿈
+  key Down End; key Delete; sleep 0.3; key Return               # 셋째 줄 끝에서 Delete → 합침
+  ! grep -aq '경로 완성: 열기' "$T/log" || { echo "  줄 합치기로 목록이 뜸"; return 1; }
+  key ctrl+End; typ 'Look at .'; key Left; typ ' @ma'           # "Look at  @ma|." → 마침표는 남는다
+  wait_log '"ma" 2개' || return 1
+  key Return
+  wait_log '경로 완성: 넣기 Makefile' || return 1
+  key End; typ ' A , B'; key Left Left Left; typ '@ma'          # 쉼표 앞
+  sleep 0.4; key Return
+  for _ in $(seq 20); do [[ "$(log_count '경로 완성: 넣기 Makefile')" = 2 ]] && break; sleep 0.05; done
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'fix @src/main.rs\nabc def\nfix @ma\nxyz\nLook at  @Makefile . A @Makefile , B'
+}
+
+t_path_complete_rest() {   # EDIT-10 (리뷰 3): 넣을 때 커서 뒤는 고른 경로 끝과 겹치는 부분만 바꾸고 붙은 사용자 글(문장 부호·조사)은 남긴다
+  new_case path_complete_rest
+  pc_proj "$T/proj" src/main.rs Makefile
+  printf '(see .)\n@m를 봐\n@sr/main.rs 봐\n' >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  key ctrl+Home End Left Left; typ '@ma'                        # "(see @ma|.)"
+  wait_log '"ma" 2개' || return 1
+  key Return; wait_log '경로 완성: 넣기 Makefile' || return 1
+  key Down Home Right Right; typ 'a'                            # "@ma|를 봐"
+  for _ in $(seq 40); do [[ "$(log_count '열기 "ma" 2개')" = 2 ]] && break; sleep 0.05; done
+  key Return
+  for _ in $(seq 20); do [[ "$(log_count '경로 완성: 넣기 Makefile')" = 2 ]] && break; sleep 0.05; done
+  key Down Home Right Right Right; typ 'c'                       # "@src|/main.rs 봐" → 폴더 src/는 "/"만 바꿈
+  wait_log '열기 "src"' || return 1
+  key Return; wait_log '경로 완성: 넣기 src/' || return 1
+  key Escape
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '(see @Makefile .)\n@Makefile 를 봐\n@src/main.rs 봐\n'
+}
+
+t_path_complete_undo_empty() {   # EDIT-10 (리뷰 3): 빈 질의로 넣어도 Ctrl+Z는 뒤에 친 글만, 그다음 넣기만 되돌린다 (앞뒤 입력과 합치지 않음)
+  new_case path_complete_undo_empty
+  pc_proj "$T/proj" zz.md d/x
+  : >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  typ ' @'; wait_log '"" 3개' || return 1
+  key Down Down Return; wait_log '경로 완성: 넣기 zz.md' || return 1   # d/, d/x, zz.md 순
+  typ 'abc'; key ctrl+z; sleep 0.2                                  # abc만 되돌림
+  key Return; typ 'see @'
+  for _ in $(seq 40); do [[ "$(log_count '"" 3개')" = 2 ]] && break; sleep 0.05; done
+  key Tab; wait_log '경로 완성: 넣기 d/' || return 1
+  key Escape; key ctrl+z; sleep 0.2                                 # 넣은 d/만 되돌림 ("see @"는 남음)
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" ' @zz.md \nsee @'
+}
+
+t_path_complete_click_dir() {   # EDIT-10: 조합 중 폴더 줄을 누르면 확정 뒤 폴더를 넣고 목록이 그 안을 이어 거른다
+  new_case path_complete_click_dir
+  pc_proj "$T/proj" src/main.rs
+  : >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  typ '@sr'
+  wait_log '"sr" 2개' || return 1
+  key dead_acute; sleep 0.2
+  xdotool mousemove --window "$WID" 100 96 click 1; sleep 0.5   # 첫 줄 (src/)
+  wait_log '경로 완성: 넣기 src/' || return 1
+  wait_log '"src/" 1개' || return 1
+  key Return
+  wait_log '경로 완성: 넣기 src/main.rs' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '@src/main.rs '
+}
+
+t_path_complete_git_hang() {   # EDIT-10, INT-2: git이 멈추면 2초 뒤 직접 훑기로 가고, 모으는 중에 닫아도 바로 끝나며 git이 남지 않는다
+  new_case path_complete_git_hang
+  pc_proj "$T/proj" src/main.rs
+  mkdir -p "$T/bin"; printf '#!/bin/sh\nexec sleep 37\n' >"$T/bin/git"; chmod +x "$T/bin/git"
+  : >"$T/p.md"
+  EXTRA_ENV="PATH=$T/bin:$PATH" pc_start "$T/proj" "$T/p.md" || return 1
+  typ '@sr'
+  wait_log '경로 완성: 모음 walk 2개' 80 || return 1
+  wait_log '"sr" 2개' || return 1
+  key Escape; key ctrl+Return; wait_exit
+  expect_rc 0 || return 1
+  EXTRA_ENV="PATH=$T/bin:$PATH" pc_start "$T/proj" "$T/p.md" || return 1
+  key ctrl+End; typ ' @'
+  wait_log '경로 완성: 열기 "" (찾는 중)' || return 1
+  local t0; t0=$(date +%s%N)
+  key ctrl+Return; wait_exit
+  expect_rc 0 || return 1
+  local ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+  [[ "$ms" -lt 1500 ]] || { echo "  닫기가 늦음 (${ms}ms)"; return 1; }
+  sleep 0.3
+  ! pgrep -f 'sleep 37' >/dev/null || { echo "  git이 남음"; pkill -f 'sleep 37'; return 1; }
+}
+
+t_path_complete_dir() {   # EDIT-10: git이 아닌 폴더(직접 훑기)에서 Tab으로 폴더를 넣으면 목록이 열린 채 그 안을 거르고, ↓(돎)·마우스로 고른다
+  new_case path_complete_dir
+  pc_proj "$T/proj" src/main.rs src/util.rs notes.md node_modules/x/y.js .hidden/z.md
+  : >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  typ '- (@sr'
+  wait_log '경로 완성: 모음 walk 4개' || return 1
+  wait_log '"sr" 3개' || return 1
+  key Tab                                # 들여쓰기가 아니라 넣기
+  wait_log '경로 완성: 넣기 src/' || return 1
+  wait_log '경로 완성: 거르기 "src/" 2개' || return 1
+  shot path_complete_dir
+  key Down; key Down                     # 끝에서 처음으로 돈다
+  # 둘째 줄(src/util.rs)을 누른다 (창 기준 좌표, 600px 창: 목록은 커서 줄 아래, 줄 높이 24px. 배치를 바꾸면 다시 잴 것).
+  xdotool mousemove --window "$WID" 100 120 click 1; sleep 0.3
+  wait_log '경로 완성: 넣기 src/util.rs' || return 1
+  typ ')'
+  key Return; typ 'b'                    # 목록이 닫혔으니 Enter는 리스트 이어쓰기
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '- (@src/util.rs )\n- b'
+}
+
+t_path_complete_code() {   # EDIT-10: 코드 블록(펜스)·인라인 코드 안과 이메일에서는 뜨지 않는다
+  new_case path_complete_code
+  pc_proj "$T/proj" src/main.rs
+  printf '```\n' >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  typ '@sr'; key Return
+  typ 'a `@sr'; key Return
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '```\n@sr\na `@sr\n' || return 1
+  printf 'x\n' >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  typ 'mail a@sr b `@sr`'; key Return
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'x\nmail a@sr b `@sr`\n' || return 1
+  printf 'ab @ma\n' >"$T/p.md"           # 같은 줄 앞에 백틱을 넣어 인라인 코드가 된 `@` (리뷰 8: 낡은 판단 쓰지 않기)
+  pc_start "$T/proj" "$T/p.md" || return 1
+  key ctrl+Home; typ '`'; key End; typ 'x'; key Return
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '`ab @max\n\n' || return 1
+  ! grep -aq '경로 완성: 열기' "$T/log" || { echo "  코드 안에서 목록이 뜸"; return 1; }
+  ! grep -aq '경로 완성: 모음' "$T/log" || { echo "  쓰지 않는데 목록을 모음"; return 1; }
+}
+
+t_path_complete_preedit() {   # EDIT-10: 조합 중에는 목록이 키를 받지 않는다 (Enter는 입력기 먼저, 확정한 글자로 다시 거름)
+  # GTK 기본 입력기의 데드 키(´) 조합 (find_preedit_open과 같은 방법).
+  new_case path_complete_preedit
+  pc_proj "$T/proj" src/main.rs
+  : >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  typ '@sr'
+  wait_log '"sr" 2개' || return 1
+  key dead_acute
+  sleep 0.2
+  key Return
+  sleep 0.3
+  ! grep -aq '경로 완성: 넣기' "$T/log" || { echo "  조합 중 Enter로 넣음"; return 1; }
+  key space                              # 이 입력기는 조합 중 Enter를 먹고 조합을 이어 간다. Space로 ´ 확정
+  wait_log '경로 완성: 닫기' || return 1     # 확정한 글자로 다시 거름: "sr´"에 맞는 것 없음
+  key BackSpace
+  wait_log '경로 완성: 열기 "sr" 2개' || return 1
+  key Return; key Return                 # src/ → 그 안의 main.rs
+  wait_log '경로 완성: 넣기 src/main.rs' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '@src/main.rs '
+}
+
+t_path_complete_scrolled() {   # EDIT-10: `@` 줄이 스크롤로 보이는 영역 밖이면 목록을 숨기고 키를 먹지 않는다, 창 크기가 바뀌면 다시 놓는다
+  new_case path_complete_scrolled
+  pc_proj "$T/proj" src/main.rs
+  local i; : >"$T/p.md"; for i in $(seq 40); do printf 'line %s\n' "$i" >>"$T/p.md"; done
+  pc_start "$T/proj" "$T/p.md" || return 1
+  typ '@sr'
+  wait_log '"sr" 2개' || return 1
+  xdotool mousemove --window "$WID" 300 150 click 4 click 4 click 4 click 4 click 4; sleep 0.4
+  shot path_complete_scrolled
+  key Return                             # 목록이 숨었으니 줄바꿈
+  ! grep -aq '경로 완성: 넣기' "$T/log" || { echo "  숨은 목록이 Enter를 먹음"; return 1; }
+  key BackSpace; typ 'c'                 # 다시 보이는 자리에서 치면 뜬다
+  wait_log '"src" 2개' || return 1
+  xdotool windowsize "$WID" 420 300; sleep 0.5
+  shot path_complete_resized
+  key Return
+  wait_log '경로 완성: 넣기 src/' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  [[ "$(tail -c 5 "$T/p.md")" = '@src/' ]] || { echo "  끝: $(tail -c 20 "$T/p.md" | od -c | head -2)"; return 1; }
+}
+
+t_path_complete_off() {   # EDIT-10: 설정으로 끔, git 커밋 메시지(INT-11), 작업 폴더가 홈이면 뜨지 않는다
+  new_case path_complete_off
+  pc_proj "$T/proj" src/main.rs
+  write_config <<'EOF2'
+[editing]
+path_complete = false
+EOF2
+  : >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  typ '@sr'; key Return; typ 'a'
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '@sr\na' || return 1
+  rm -f "$(config_file)"
+  : >"$T/COMMIT_EDITMSG"
+  pc_start "$T/proj" "$T/COMMIT_EDITMSG" || return 1
+  typ '@sr'; key Return; typ 'a'
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/COMMIT_EDITMSG" '@sr\na' || return 1
+  ! grep -aq '경로 완성' "$T/log" || { echo "  꺼졌는데 경로 완성이 돎"; return 1; }
+  pc_proj "$T/home" a.md
+  : >"$T/p.md"
+  pc_start "$T/home" "$T/p.md" || return 1
+  typ '@a'; key Return
+  wait_log '경로 완성: 작업 폴더가 없거나 너무 넓어' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '@a\n' || return 1
+  ! grep -aq '경로 완성: 열기' "$T/log" || { echo "  홈 폴더에서 목록이 뜸"; return 1; }
+}
+
+# --- 긴 코드 블록 접기 (MD-14, D59) ------------------------------------------------
+
+# fold_doc <내용 줄 수>: 첫 줄, ```rust 블록(내용 N줄), 닫는 펜스, 끝 줄 (끝 줄바꿈 없음). 내용 줄마다 고유 낱말 needleK.
+fold_doc() { local i; printf '로그를 보고 고쳐 줘\n```rust\n'; for i in $(seq "$1"); do printf 'let v%d = %d; // needle%d 줄\n' "$i" "$i" "$i"; done; printf '```\n이 부분을 먼저 봐 줘'; }
+
+t_code_fold_basic() {   # MD-14: 커서 밖 긴 블록은 앞 5줄 + 막대, 막대 클릭 → 숨은 첫 줄로 커서·펼침(그 자리 그대로), 밖으로 나가면 다시 접힘, 바이트 그대로
+  new_case code_fold_basic
+  fold_doc 100 >"$T/p.md"
+  cp "$T/p.md" "$T/orig.md"
+  export LMP_LOG_TAGS=1 LMP_LOG_LINE_Y=6,7,102,103
+  start "$T/p.md" || return 1
+  sleep 0.4
+  # 줄 1 여는 펜스, 2~101 내용, 102 닫는 펜스, 103 끝 줄. 접는 줄 = 7..103 (숨은 내용 95줄).
+  grep -aq '코드 접기: 줄 1 숨김 95줄 (접은 줄 7..103)' "$T/log" || { echo "  접기 로그 없음: $(grep -a '코드 접기' "$T/log" | tail -2)"; return 1; }
+  local t; t=$(tags_at 6:0)
+  [[ "$t" != *lmp-Hidden* && "$t" == *lmp-CodeBlock* ]] || { echo "  보이는 다섯째 줄이 숨음: $t"; return 1; }
+  grep -a '태그 ' "$T/log" | tail -1 | grep -q '\[6:[0-9]* [^]]*lmp-Syn(' || { echo "  보이는 다섯째 줄에 강조 없음"; return 1; }
+  t=$(tags_at 7:0)
+  [[ "$t" == *lmp-Hidden* && "$t" == *lmp-Collapse* && "$t" == *lmp-blockh-* && "$t" != *'lmp-Syn('* ]] || { echo "  숨은 첫 줄이 막대 상태가 아님: $t"; return 1; }
+  grep -a '태그 ' "$T/log" | tail -1 | grep -q '\[\(7\|[1-9][0-9]\):[0-9]* [^]]*lmp-Syn(' && { echo "  접은 줄에 강조 태그"; return 1; }
+  t=$(tags_at 102:0)
+  [[ "$t" == *lmp-Hidden* && "$t" != *lmp-blockh-* ]] || { echo "  닫는 펜스가 접히지 않음: $t"; return 1; }
+  local y6 y7 y103; y6=$(line_y 6); y7=$(line_y 7); y103=$(line_y 103)
+  [[ -n "$y7" && -n "$y103" && "$y103" != "?" ]] || { echo "  줄 위치 로그 없음"; return 1; }
+  # 막대는 한 줄 높이(본문 14px에 26px): 아래 줄은 막대 바로 아래에서 시작한다 (접은 줄이 빈칸으로 남지 않음).
+  (( y103 - y7 >= 24 && y103 - y7 <= 30 && y7 - y6 >= 12 && y7 - y6 <= 24 )) || { echo "  막대 자리: 줄 6=$y6 7=$y7 103=$y103"; return 1; }
+  shot code_fold
+  # 막대 클릭 → 숨은 첫 줄(7) 처음으로 커서, 블록 전체 원문, 그 줄은 막대가 있던 자리에.
+  click_at $(( WIN_X0 + 80 )) $(( WIN_Y0 + y7 + 13 ))
+  grep -aq '코드 접기 막대 클릭 → 7:0$' "$T/log" || { echo "  막대 클릭: $(grep -a '막대 클릭\|블록 클릭' "$T/log" | tail -1)"; return 1; }
+  sleep 0.4
+  t=$(tags_at 7:0)
+  [[ "$t" != *lmp-Hidden* && "$t" != *lmp-blockh-* && "$t" == *lmp-CodeBlock* ]] || { echo "  클릭 뒤 펼쳐지지 않음: $t"; return 1; }
+  local a7; a7=$(line_y 7)
+  (( a7 - y7 <= 2 && y7 - a7 <= 2 )) || { echo "  펼친 줄이 화면에서 움직임: $y7 → $a7"; return 1; }
+  shot code_fold_open
+  # 블록 밖(끝 줄)으로 → 다시 접힌다 (접힘 상태를 따로 기억하지 않음).
+  key ctrl+End; sleep 0.4
+  t=$(tags_at 7:0)
+  [[ "$t" == *lmp-blockh-* ]] || { echo "  밖으로 나갔는데 접히지 않음: $t"; return 1; }
+  ! grep -aq '줄 안 위치 보정' "$T/log" || { echo "  위치 보정 로그"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && cmp -s "$T/p.md" "$T/orig.md" || { echo "  바이트가 바뀜"; return 1; }
+}
+
+t_code_fold_up_down() {   # MD-14 + MD-R3: 아래에서 ↑로 들어오면 펼치고(커서 줄 그대로), 블록을 지나 아래로 나가면 접는다(커서 줄 그대로)
+  new_case code_fold_up_down
+  { fold_doc 100; printf '\n뒤 1\n뒤 2'; } >"$T/p.md"
+  cp "$T/p.md" "$T/orig.md"
+  export LMP_LOG_TAGS=1 LMP_LOG_LINE_Y=7,102,103,104
+  start "$T/p.md" || return 1
+  key ctrl+End Up Up; sleep 0.4    # 줄 103 (블록 바로 아래)
+  local t b102 a102 p103 n103
+  t=$(tags_at 7:0); [[ "$t" == *lmp-blockh-* ]] || { echo "  처음에 접혀 있지 않음: $t"; return 1; }
+  b102=$(line_y 102)
+  key Up; sleep 0.5                # 닫는 펜스(102)로 → 펼침
+  t=$(tags_at 102:0)
+  [[ "$t" != *lmp-Hidden* && "$t" == *lmp-CodeFence* ]] || { echo "  ↑로 들어왔는데 펼쳐지지 않음: $t"; return 1; }
+  grep -aq '커서 줄 위치 고정: 줄 102 ' "$T/log" || { echo "  커서 줄 고정 로그 없음"; return 1; }
+  a102=$(line_y 102)
+  (( a102 - b102 <= 2 && b102 - a102 <= 2 )) || { echo "  들어온 줄이 화면에서 움직임: $b102 → $a102"; return 1; }
+  shot code_fold_up
+  # 펼친 블록 끝에서 아래로 나가면 접히고, 나간 줄(103)은 화면에서 그대로.
+  p103=$(line_y 103)
+  key Down; sleep 0.5
+  t=$(tags_at 7:0); [[ "$t" == *lmp-blockh-* ]] || { echo "  아래로 나갔는데 접히지 않음: $t"; return 1; }
+  n103=$(line_y 103)
+  (( n103 - p103 <= 2 && p103 - n103 <= 2 )) || { echo "  나간 줄이 화면에서 움직임: $p103 → $n103"; return 1; }
+  ! grep -aq '줄 안 위치 보정' "$T/log" || { echo "  위치 보정 로그"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && cmp -s "$T/p.md" "$T/orig.md" || { echo "  바이트가 바뀜"; return 1; }
+}
+
+t_code_fold_limits() {   # MD-14: 30줄 이하 블록은 접지 않고 31줄은 접는다, 닫는 펜스 없는 블록도, 설정 0이면 끔
+  new_case code_fold_limits
+  # 줄: 0 첫 줄, 1 펜스, 2~31 내용, 32 펜스, 33 끝 | 34 빈 | 35 첫 줄, 36 펜스, 37~67, 68 펜스, 69 끝 | 70 빈 | 71 ~~~, 72~111 (닫지 않음), 112 빈
+  { fold_doc 30; printf '\n\n'; fold_doc 31; printf '\n\n~~~\n'; seq 40; } >"$T/p.md"
+  cp "$T/p.md" "$T/orig.md"
+  export LMP_LOG_TAGS=1
+  start "$T/p.md" || return 1
+  key ctrl+Home; sleep 0.5
+  grep -aq '코드 접기: 줄 1 ' "$T/log" && { echo "  30줄 블록을 접음"; return 1; }
+  grep -aq '코드 접기: 줄 36 숨김 26줄 (접은 줄 42..69)' "$T/log" || { echo "  31줄 블록: $(grep -a '코드 접기' "$T/log")"; return 1; }
+  grep -aq '코드 접기: 줄 71 숨김 35줄 (접은 줄 77..112)' "$T/log" || { echo "  닫지 않은 블록: $(grep -a '코드 접기' "$T/log")"; return 1; }
+  local t; t=$(tags_at 7:0); [[ "$t" != *lmp-Hidden* ]] || { echo "  30줄 블록 줄이 숨음: $t"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && cmp -s "$T/p.md" "$T/orig.md" || { echo "  바이트가 바뀜"; return 1; }
+  # 설정 0 = 끔.
+  new_case code_fold_off
+  fold_doc 100 >"$T/p.md"
+  printf '[appearance]\nfold_code_lines = 0\n' | write_config
+  start "$T/p.md" || return 1
+  sleep 0.4
+  grep -aq '코드 접기' "$T/log" && { echo "  설정 0인데 접음"; return 1; }
+  t=$(tags_at 7:0); [[ "$t" != *lmp-Hidden* && "$t" == *lmp-CodeBlock* ]] || { echo "  설정 0인데 숨음: $t"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && cmp -s "$T/p.md" <(fold_doc 100) || { echo "  바이트가 바뀜"; return 1; }
+}
+
+t_code_fold_big_insert() {   # MD-14 + D43 ②: 4,000줄 파일을 넣어 접혀도 지금 칠하는 줄은 상한 안, 가운데 줄은 한꺼번에 숨김
+  new_case code_fold_big_insert
+  printf '[files]\nmax_lines = 20000\nmax_bytes = 524288\n' | write_config
+  local i
+  for i in $(seq 4000); do printf 'fn f%d() { let s = "줄 %d"; } // 주석\n' "$i" "$i"; done >"$T/big.rs"
+  printf '설명:\n\n끝\n' >"$T/p.md"
+  export LMP_LOG_TAGS=1
+  start "$T/p.md" || return 1
+  key ctrl+Home Down
+  clip_uris "$T/big.rs"
+  local from painted
+  from=$(grep -ac . "$T/log")
+  key ctrl+v
+  wait_log '파일 넣음 (내용 1, 경로 0)' || { clip_stop; return 1; }
+  clip_stop
+  wait_log '코드 접기: 줄 2 숨김 3995줄' || return 1
+  sleep 1
+  painted=$(tail -n +"$((from + 1))" "$T/log" | awk '/파일 넣음/{f=1} f && /프리뷰:/ {print; exit}' | sed 's/.*다시 칠한 줄 \([0-9]*\)\/.*/\1/')
+  [[ -n "$painted" ]] && (( painted <= 400 )) || { echo "  한 번에 칠한 줄 ${painted:-?} (상한 400)"; return 1; }
+  # 보이는 앞 5줄(3~7)은 강조, 가운데 줄(9~4002)은 강조 없이 invisible 한 덩어리 (태그 기록은 태그가 바뀌는 곳만:
+  # 9번 다음이 닫는 펜스 4003), 받침 줄(8)·닫는 펜스(4003)는 숨김+접기.
+  local t
+  t=$(tags_at 3:0); [[ "$t" == *'lmp-Syn(Keyword)'* ]] || { echo "  3번 줄 강조 없음: $t"; return 1; }
+  t=$(tags_at 9:0); [[ "$t" == *lmp-Invisible* && "$t" != *lmp-Syn* ]] || { echo "  9번 줄: $t"; return 1; }
+  grep -a '태그 ' "$T/log" | tail -1 | grep -q "\]\[4003:0 '\`' \[[^]]*lmp-Collapse" || { echo "  9~4002번 줄이 한 덩어리가 아님"; return 1; }
+  key ctrl+Return; wait_exit
+  unset LMP_LOG_TAGS
+  expect_rc 0 || return 1
+  cmp -s <(sed -n "4,4003p" "$T/p.md") "$T/big.rs" || { echo "  넣은 내용이 다름"; return 1; }
+}
+
+fold_quote_doc() { local i; printf '앞 줄\n\n> ```rust\n'; for i in $(seq "$1"); do printf '> let v%d = %d; // 줄 %d\n' "$i" "$i" "$i"; done; printf '> ```\n\n뒤 1\n뒤 2'; }
+
+t_code_fold_quote() {   # MD-14 리뷰 1-1: 인용 안 긴 블록도 블록 밖 입력마다 가운데 줄을 다시 칠하지 않는다
+  new_case code_fold_quote
+  fold_quote_doc 1000 >"$T/p.md"
+  cp "$T/p.md" "$T/orig.md"
+  start "$T/p.md" || return 1
+  wait_log '코드 접기: 줄 2 숨김 995줄' || return 1
+  key ctrl+End; sleep 0.5
+  local from; from=$(grep -ac . "$T/log")
+  typ 'abcde'; sleep 0.5
+  local max; max=$(tail -n +"$((from + 1))" "$T/log" | grep -a '프리뷰:' | sed 's/.*다시 칠한 줄 \([0-9]*\)\/.*/\1/' | sort -n | tail -1)
+  [[ -n "$max" ]] && (( max <= 20 )) || { echo "  블록 밖 입력에 다시 칠한 줄 ${max:-?} (20 이하여야)"; return 1; }
+  key BackSpace BackSpace BackSpace BackSpace BackSpace; sleep 0.3
+  key ctrl+Return; wait_exit
+  expect_rc 0 && cmp -s "$T/p.md" "$T/orig.md" || { echo "  바이트가 바뀜"; return 1; }
+}
+
+t_code_fold_undo() {   # MD-14 리뷰 1-2: 실행 취소로 커서가 화면 아래 접힌 블록 깊은 곳에 들어가도 커서 줄이 화면에 보인다
+  new_case code_fold_undo
+  { fold_doc 2000; printf '\n뒤 1\n뒤 2'; } >"$T/p.md"
+  cp "$T/p.md" "$T/orig.md"
+  export LMP_LOG_LINE_Y=1501
+  start "$T/p.md" || return 1
+  key ctrl+Home ctrl+f
+  wait_log '찾기 열기: 찾기' || return 1
+  typ 'needle1500 '; sleep 0.3
+  key ctrl+f; wait_log '찾기 닫기' || return 1
+  key End; typ 'X'; sleep 0.5
+  key ctrl+Home; sleep 0.8
+  key ctrl+z; sleep 2
+  local y; y=$(line_y 1501)
+  unset LMP_LOG_LINE_Y
+  [[ "$y" != "?" && -n "$y" ]] && (( y >= 0 && y < 280 )) || { echo "  Ctrl+Z 뒤 커서 줄 y=$y (화면 밖)"; return 1; }
+  key ctrl+Return; wait_exit 10
+  expect_rc 0 && cmp -s "$T/p.md" "$T/orig.md" || { echo "  바이트가 다름"; return 1; }
+}
+
+t_code_fold_word() {   # MD-14 리뷰 1-3: 접힌 블록 아래 줄 맨 앞에서 Ctrl+←·Shift+Ctrl+←는 마지막 내용 줄까지만, 위에서 Ctrl+→는 첫 숨은 줄까지만
+  new_case code_fold_word
+  { fold_doc 100; printf '\n뒤 1\n뒤 2'; } >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+End Up Up Home; sleep 0.4
+  key shift+ctrl+Left; sleep 0.4
+  key ctrl+c; sleep 0.2
+  local clip; clip=$(xclip -o -selection clipboard 2>/dev/null | wc -l)
+  (( clip <= 2 )) || { echo "  Shift+Ctrl+←가 $clip줄을 선택"; return 1; }
+  key ctrl+End Up Up Home; sleep 0.4
+  key ctrl+Left; sleep 0.4
+  typ '@@'; sleep 0.3
+  # 선택이 있을 때 Shift 없는 Ctrl+←는 선택 앞끝에서 센다 (리뷰 2-1): 블록 아래 줄 맨 앞에서 Shift+End 뒤.
+  key ctrl+End Up Up Home shift+End; sleep 0.4
+  key ctrl+Left; sleep 0.4
+  typ '%%'
+  key ctrl+Return; wait_exit
+  local a c; a=$(grep -n '@@' "$T/p.md" | cut -d: -f1); c=$(grep -n '%%' "$T/p.md" | cut -d: -f1)
+  [[ "$a" == 102 ]] || { echo "  Ctrl+← 뒤 @@가 $a번째 줄 (102여야)"; return 1; }
+  [[ "$c" == 102 ]] || { echo "  선택 뒤 Ctrl+← 뒤 %%가 $c번째 줄 (102여야)"; return 1; }
+  # 접힌 채 Ctrl+→: 여는 펜스와 앞 내용 줄·받침 줄에 낱말이 없으면 GTK는 숨은 가운데 줄을 건너 블록 뒤로 갔다.
+  # 모든 낱말로 세면 첫 가운데 줄(파일 9번째 줄)의 `let` 끝.
+  { printf '앞 글\n```\n'; local i; for i in $(seq 6); do printf '// ----\n'; done
+    for i in $(seq 7 100); do printf 'let v%d = %d;\n' "$i" "$i"; done; printf '```\n뒤 글\n'; } >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home End; sleep 0.4
+  key ctrl+Right; sleep 0.4
+  typ '##'
+  key ctrl+Return; wait_exit
+  local b; b=$(grep -n '##' "$T/p.md" | cut -d: -f1)
+  [[ "$b" == 9 ]] || { echo "  접힌 채 Ctrl+→ 뒤 ##가 $b번째 줄 (9여야): $(grep '##' "$T/p.md")"; return 1; }
+}
+
+t_code_fold_copy() {   # MD-14 리뷰 1-7: Ctrl+A 바로 뒤 Ctrl+C·Ctrl+X도 접힌 줄까지 원문 그대로
+  new_case code_fold_copy
+  { fold_doc 100; printf '\n뒤 1\n뒤 2\n'; } >"$T/p.md"
+  cp "$T/p.md" "$T/orig.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home; sleep 0.3
+  xdotool key --delay 0 ctrl+a ctrl+c; sleep 0.3
+  xclip -o -selection clipboard >"$T/clip" 2>/dev/null
+  cmp -s "$T/clip" "$T/orig.md" || { echo "  복사한 글 $(wc -l <"$T/clip")줄 (원문 $(wc -l <"$T/orig.md")줄)"; return 1; }
+  key ctrl+Home; sleep 0.3
+  xdotool key --delay 0 ctrl+a ctrl+x; sleep 0.4
+  xclip -o -selection clipboard >"$T/clip" 2>/dev/null
+  cmp -s "$T/clip" "$T/orig.md" || { echo "  잘라낸 글 $(wc -l <"$T/clip")줄"; return 1; }
+  key ctrl+v; sleep 0.4
+  key ctrl+Return; wait_exit
+  expect_rc 0 && cmp -s "$T/p.md" "$T/orig.md" || { echo "  잘라내고 붙인 결과가 원문과 다름"; return 1; }
+}
+
+t_code_fold_find() {   # MD-14 + EDIT-9: 숨은 줄의 결과로 가면 커서가 들어가 펼쳐지고, 개수는 원문 기준 그대로
+  new_case code_fold_find
+  fold_doc 100 >"$T/p.md"
+  export LMP_LOG_TAGS=1
+  start "$T/p.md" || return 1
+  key ctrl+Home ctrl+f
+  wait_log '찾기 열기: 찾기' || return 1
+  typ 'needle80 '
+  expect_find '"needle80 " 1/1' || return 1    # 줄 81 (숨은 줄)
+  sleep 0.4
+  local t; t=$(tags_at 81:0)
+  [[ "$t" != *lmp-Hidden* && "$t" == *lmp-CodeBlock* ]] || { echo "  결과로 갔는데 펼쳐지지 않음: $t"; return 1; }
+  key ctrl+f; wait_log '찾기 닫기' || return 1
+  key ctrl+Home; sleep 0.4
+  t=$(tags_over 81); [[ "$t" == *lmp-Invisible* ]] || { echo "  나왔는데 접히지 않음: $t"; return 1; }
+  # 결과가 접힌 줄에만 있어도 개수는 원문 기준 (막대에는 "찾은 결과 N개").
+  key ctrl+f; wait_log '찾기 열기: 찾기' || return 1
+  key ctrl+a; typ 'needle9'
+  expect_find '"needle9" 1/11' || return 1   # needle9 (줄 10, 숨음), needle90~99
+  key Escape; sleep 0.2
+  shot code_fold_find
+  key ctrl+f; wait_log '찾기 닫기' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && cmp -s "$T/p.md" <(fold_doc 100) || { echo "  바이트가 바뀜"; return 1; }
+}
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
@@ -4214,6 +5154,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   table_indent_first_line table_twin_prefix table_quoted lone_cr_paste
   hist_search_preedit_enter hist_paste_in_panel
   image_close_wait image_panel_defer image_doc_replaced image_cleanup_drafts
+  image_project_paste image_project_fallback image_project_cleanup image_project_settings
   syntax_highlight syntax_off syntax_fence_lang syntax_long_block
   file_button_dialog file_shortcut file_drop file_paste_uri file_too_big file_reject file_crlf file_undo
   file_panel_defer file_close_wait file_settings syntax_inserted_file
@@ -4222,7 +5163,12 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep table_click_big table_click_tall table_grid_gap table_grid_scale_live table_grid_scale_keys table_grid_plain_keys table_grid_startup_scrollbar table_grid_resize
 
   update_notice update_notice_foreign_link update_notice_rate_limit update_check_off update_no_notice update_state_corrupt
-  find_basic find_replace find_covered find_panel find_preedit_enter find_preedit_open find_preedit_close)
+  char_count char_count_crlf char_count_narrow char_count_states char_count_indent char_count_edits
+  char_count_first_frame char_count_narrow_big char_count_tooltip char_count_tooltip_widen
+  find_basic find_replace find_covered find_panel find_preedit_enter find_preedit_open find_preedit_close
+  path_complete_git path_complete_noopen path_complete_dir path_complete_code path_complete_preedit path_complete_click_preedit
+  path_complete_paste path_complete_join path_complete_rest path_complete_undo_empty path_complete_click_dir path_complete_git_hang path_complete_scrolled path_complete_off
+  code_fold_basic code_fold_up_down code_fold_limits code_fold_big_insert code_fold_find code_fold_quote code_fold_undo code_fold_word code_fold_copy)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")

@@ -14,6 +14,7 @@
 //! mono_font = ""          # 고정폭 글꼴 (비우면 monospace)
 //! font_size = 14          # 본문 px (제목·코드는 비율대로)
 //! syntax_highlight = true # 코드 블록 문법 강조 (SYN-3)
+//! fold_code_lines = 30    # 내용이 이보다 긴 코드 블록은 커서 밖에서 접음 (MD-14, 0이면 끔)
 //!
 //! [window]
 //! width = 600
@@ -22,6 +23,7 @@
 //!
 //! [editing]
 //! list_continuation = true
+//! path_complete = true   # `@` 뒤 파일 경로 자동 완성 (EDIT-10)
 //! indent = "spaces-2"     # spaces-2 | spaces-4 | tab
 //!
 //! [shortcuts]
@@ -36,6 +38,7 @@
 //!
 //! [images]
 //! keep_days = 7
+//! location = "cache"    # cache | project  (IMG-9: 작업 폴더의 .lmp/images)
 //!
 //! [files]
 //! insert = "content"      # content | path  (FILE-3)
@@ -53,6 +56,7 @@ use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item, Table, Value};
 
 use crate::files::InsertMode;
+use crate::images::Location;
 use crate::shortcut::{Action, Shortcut, Shortcuts};
 use crate::theme::ThemeChoice;
 
@@ -66,6 +70,26 @@ pub const HISTORY_LIMIT_MIN: usize = 10;
 pub const HISTORY_LIMIT_MAX: usize = 10_000;
 pub const KEEP_DAYS_MIN: u32 = 1;
 pub const KEEP_DAYS_MAX: u32 = 365;
+/// 코드 블록 접기 기준 줄 수 (MD-14). 0은 끔, 그 밖에는 이 범위.
+pub const FOLD_CODE_MIN: u32 = 10;
+pub const FOLD_CODE_MAX: u32 = 1000;
+/// 설정 창 − / + 한 번에 바뀌는 줄 수.
+pub const FOLD_CODE_STEP: u32 = 10;
+
+/// 설정 창의 코드 블록 접기 − / +: 10줄씩, 10 아래는 0(끔), 0에서 +는 10 (MD-14).
+pub fn fold_code_step(v: u32, up: bool) -> u32 {
+    if up {
+        if v == 0 {
+            FOLD_CODE_MIN
+        } else {
+            (v / FOLD_CODE_STEP * FOLD_CODE_STEP + FOLD_CODE_STEP).min(FOLD_CODE_MAX)
+        }
+    } else if v <= FOLD_CODE_MIN {
+        0
+    } else {
+        (v.div_ceil(FOLD_CODE_STEP) * FOLD_CODE_STEP - FOLD_CODE_STEP).max(FOLD_CODE_MIN)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Indent {
@@ -125,16 +149,22 @@ pub struct Config {
     pub font_size: u32,
     /// 코드 블록 문법 강조 (SYN-3, `[appearance] syntax_highlight`).
     pub syntax_highlight: bool,
+    /// 내용 줄이 이보다 많은 코드 블록을 커서 밖에서 접는다 (MD-14, `[appearance] fold_code_lines`). 0 = 끔.
+    pub fold_code_lines: u32,
     pub width: i32,
     pub height: i32,
     pub remember_size: bool,
     pub list_continuation: bool,
+    /// `@` 뒤 파일 경로 자동 완성 (EDIT-10, `[editing] path_complete`). 기본 켬.
+    pub path_complete: bool,
     pub indent: Indent,
     pub shortcuts: Shortcuts,
     pub history_enabled: bool,
     pub history_limit: usize,
     /// 이미지 보관 기간 (일, IMG-7). 이미지 기능은 다음 단계에서 쓴다.
     pub image_keep_days: u32,
+    /// 이미지 저장 위치 (IMG-9). 기본 캐시 폴더.
+    pub image_location: Location,
     /// 파일 넣기 방식 (FILE-3).
     pub file_insert: InsertMode,
     /// 파일 넣기 크기 한도 (FILE-4).
@@ -152,15 +182,18 @@ impl Default for Config {
             mono_font: None,
             font_size: 14,
             syntax_highlight: true,
+            fold_code_lines: crate::preview::FOLD_CODE_DEFAULT as u32,
             width: 600,
             height: 320,
             remember_size: true,
             list_continuation: true,
+            path_complete: true,
             indent: Indent::Spaces2,
             shortcuts: Shortcuts::default(),
             history_enabled: true,
             history_limit: crate::history::DEFAULT_LIMIT,
             image_keep_days: 7,
+            image_location: Location::Cache,
             file_insert: InsertMode::Content,
             file_max_bytes: crate::files::DEFAULT_MAX_BYTES,
             file_max_lines: crate::files::DEFAULT_MAX_LINES,
@@ -177,15 +210,18 @@ pub enum Field {
     MonoFont,
     FontSize,
     SyntaxHighlight,
+    FoldCodeLines,
     Width,
     Height,
     RememberSize,
     ListContinuation,
+    PathComplete,
     Indent,
     Shortcut(Action),
     HistoryEnabled,
     HistoryLimit,
     ImageKeepDays,
+    ImageLocation,
     FileInsert,
     FileMaxBytes,
     FileMaxLines,
@@ -200,15 +236,18 @@ impl Field {
             Field::MonoFont => ("appearance", "mono_font"),
             Field::FontSize => ("appearance", "font_size"),
             Field::SyntaxHighlight => ("appearance", "syntax_highlight"),
+            Field::FoldCodeLines => ("appearance", "fold_code_lines"),
             Field::Width => ("window", "width"),
             Field::Height => ("window", "height"),
             Field::RememberSize => ("window", "remember_size"),
             Field::ListContinuation => ("editing", "list_continuation"),
+            Field::PathComplete => ("editing", "path_complete"),
             Field::Indent => ("editing", "indent"),
             Field::Shortcut(a) => ("shortcuts", a.config_key()),
             Field::HistoryEnabled => ("history", "enabled"),
             Field::HistoryLimit => ("history", "limit"),
             Field::ImageKeepDays => ("images", "keep_days"),
+            Field::ImageLocation => ("images", "location"),
             Field::FileInsert => ("files", "insert"),
             Field::FileMaxBytes => ("files", "max_bytes"),
             Field::FileMaxLines => ("files", "max_lines"),
@@ -325,6 +364,15 @@ pub fn parse(src: &str) -> Loaded {
             "true 또는 false",
             |v| v.as_bool(),
         ),
+        fold_code_lines: r.get(
+            Field::FoldCodeLines,
+            d.fold_code_lines,
+            &format!("0(끔) 또는 {FOLD_CODE_MIN}~{FOLD_CODE_MAX} 사이 정수"),
+            |v| match v.as_integer() {
+                Some(0) => Some(0),
+                _ => int_in(v, FOLD_CODE_MIN as i64, FOLD_CODE_MAX as i64).map(|i| i as u32),
+            },
+        ),
         width: r.get(
             Field::Width,
             d.width,
@@ -346,6 +394,12 @@ pub fn parse(src: &str) -> Loaded {
         list_continuation: r.get(
             Field::ListContinuation,
             d.list_continuation,
+            "true 또는 false",
+            |v| v.as_bool(),
+        ),
+        path_complete: r.get(
+            Field::PathComplete,
+            d.path_complete,
             "true 또는 false",
             |v| v.as_bool(),
         ),
@@ -373,6 +427,12 @@ pub fn parse(src: &str) -> Loaded {
             d.image_keep_days,
             &format!("{KEEP_DAYS_MIN}~{KEEP_DAYS_MAX} 사이 정수"),
             |v| int_in(v, KEEP_DAYS_MIN as i64, KEEP_DAYS_MAX as i64).map(|i| i as u32),
+        ),
+        image_location: r.get(
+            Field::ImageLocation,
+            d.image_location,
+            "cache, project 중 하나",
+            |v| v.as_str().and_then(Location::parse),
         ),
         file_insert: r.get(
             Field::FileInsert,
@@ -520,15 +580,18 @@ impl Config {
             Field::MonoFont => Value::from(self.mono_font.clone().unwrap_or_default()),
             Field::FontSize => Value::from(self.font_size as i64),
             Field::SyntaxHighlight => Value::from(self.syntax_highlight),
+            Field::FoldCodeLines => Value::from(self.fold_code_lines as i64),
             Field::Width => Value::from(self.width as i64),
             Field::Height => Value::from(self.height as i64),
             Field::RememberSize => Value::from(self.remember_size),
             Field::ListContinuation => Value::from(self.list_continuation),
+            Field::PathComplete => Value::from(self.path_complete),
             Field::Indent => Value::from(self.indent.as_str()),
             Field::Shortcut(a) => Value::from(self.shortcuts.get(a).to_string()),
             Field::HistoryEnabled => Value::from(self.history_enabled),
             Field::HistoryLimit => Value::from(self.history_limit as i64),
             Field::ImageKeepDays => Value::from(self.image_keep_days as i64),
+            Field::ImageLocation => Value::from(self.image_location.as_str()),
             Field::FileInsert => Value::from(self.file_insert.as_str()),
             Field::FileMaxBytes => Value::from(self.file_max_bytes as i64),
             Field::FileMaxLines => Value::from(self.file_max_lines as i64),
@@ -671,12 +734,14 @@ font = "NanumGothic"
 mono_font = " JetBrains Mono "
 font_size = 16
 syntax_highlight = false
+fold_code_lines = 0
 [window]
 width = 800
 height = 400
 remember_size = false
 [editing]
 list_continuation = false
+path_complete = false
 indent = "tab"
 [shortcuts]
 save_and_close = "Ctrl+S"
@@ -687,6 +752,7 @@ enabled = false
 limit = 50
 [images]
 keep_days = 30
+location = "project"
 [files]
 insert = "path"
 max_bytes = 4096
@@ -702,15 +768,47 @@ check = false
         assert_eq!(c.mono_font.as_deref(), Some("JetBrains Mono"));
         assert_eq!((c.font_size, c.width, c.height), (16, 800, 400));
         assert!(!c.remember_size && !c.list_continuation && !c.history_enabled);
-        assert!(!c.syntax_highlight);
+        assert!(!c.syntax_highlight && !c.path_complete);
+        assert_eq!(c.fold_code_lines, 0);
         assert_eq!(c.indent, Indent::Tab);
         assert_eq!(c.shortcuts.save_close.to_string(), "Ctrl+S");
         assert_eq!(c.shortcuts.discard_close.to_string(), "Ctrl+Shift+Q");
         assert_eq!(c.shortcuts.open_history.to_string(), "Alt+H");
         assert_eq!((c.history_limit, c.image_keep_days), (50, 30));
         assert_eq!(c.file_insert, InsertMode::Path);
+        assert_eq!(c.image_location, Location::Project);
         assert_eq!((c.file_max_bytes, c.file_max_lines), (4096, 100));
         assert!(!c.update_check);
+    }
+
+    #[test]
+    fn fold_code_lines_values() {
+        // MD-14: 기본 30, 0은 끔, 범위 밖·문자열은 기본값 + 경고.
+        assert_eq!(Config::default().fold_code_lines, 30);
+        for (src, want, warn) in [
+            ("0", 0, false),
+            ("10", 10, false),
+            ("1000", 1000, false),
+            ("9", 30, true),
+            ("1001", 30, true),
+            ("-1", 30, true),
+            ("\"30\"", 30, true),
+        ] {
+            let l = parse(&format!("[appearance]\nfold_code_lines = {src}\n"));
+            assert_eq!(l.config.fold_code_lines, want, "{src}");
+            assert_eq!(l.warnings.is_empty(), !warn, "{src}");
+        }
+        // 설정 창 − / +
+        assert_eq!(fold_code_step(30, true), 40);
+        assert_eq!(fold_code_step(30, false), 20);
+        assert_eq!(fold_code_step(20, false), 10);
+        assert_eq!(fold_code_step(10, false), 0);
+        assert_eq!(fold_code_step(0, false), 0);
+        assert_eq!(fold_code_step(0, true), 10);
+        assert_eq!(fold_code_step(35, true), 40);
+        assert_eq!(fold_code_step(35, false), 30);
+        assert_eq!(fold_code_step(1000, true), 1000);
+        assert_eq!(fold_code_step(15, false), 10);
     }
 
     #[test]
@@ -743,6 +841,7 @@ check = false
 theme = "purple"
 font_size = 300
 syntax_highlight = "yes"
+fold_code_lines = 5
 [window]
 width = "wide"
 [editing]
@@ -765,6 +864,7 @@ open_history = "Ctrl+Banana"
                 "appearance.theme",
                 "appearance.font_size",
                 "appearance.syntax_highlight",
+                "appearance.fold_code_lines",
                 "window.width",
                 "editing.indent",
                 "shortcuts.save_and_close",
@@ -772,9 +872,42 @@ open_history = "Ctrl+Banana"
             ]
         );
         assert!(l.config.syntax_highlight);
-        assert!(l.warnings[5].reason.contains("입력기"));
+        assert_eq!(l.config.fold_code_lines, d.fold_code_lines);
+        assert!(
+            l.warnings[3].reason.contains("0(끔)"),
+            "{:?}",
+            l.warnings[3]
+        );
+        assert!(l.warnings[6].reason.contains("입력기"));
         let n = l.notice().unwrap();
-        assert!(n.contains("7개"), "{n}");
+        assert!(n.contains("8개"), "{n}");
+    }
+
+    #[test]
+    fn image_location_values() {
+        assert_eq!(Config::default().image_location, Location::Cache);
+        let l = parse("[images]\nlocation = \"Project\"\n");
+        assert_eq!(l.config.image_location, Location::Project);
+        assert!(l.warnings.is_empty());
+        // 잘못된 값은 경고 + 기본값 (캐시).
+        let l = parse("[images]\nlocation = \"repo\"\n");
+        assert_eq!(l.config.image_location, Location::Cache);
+        assert_eq!(l.warnings.len(), 1);
+        assert_eq!(l.warnings[0].key, "images.location");
+        let l = parse("[images]\nlocation = 1\n");
+        assert_eq!(l.config.image_location, Location::Cache);
+        assert_eq!(l.warnings.len(), 1);
+        // 쓰기는 그 키만, 주석은 남긴다.
+        let out = edit_str(
+            "[images]\nkeep_days = 7 # 일\nlocation = \"cache\" # 위치\n",
+            Field::ImageLocation,
+            Value::from("project"),
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            "[images]\nkeep_days = 7 # 일\nlocation = \"project\" # 위치\n"
+        );
     }
 
     #[test]
@@ -865,10 +998,13 @@ open_history = "Ctrl+Banana"
             indent: Indent::Spaces4,
             history_limit: 300,
             syntax_highlight: false,
+            fold_code_lines: 120,
             file_insert: InsertMode::Path,
+            image_location: Location::Project,
             file_max_bytes: 65536,
             file_max_lines: 1000,
             update_check: false,
+            path_complete: false,
             ..Config::default()
         };
         c.shortcuts.insert_file = Shortcut::parse("Alt+O").unwrap();
@@ -879,10 +1015,12 @@ open_history = "Ctrl+Banana"
             Field::MonoFont,
             Field::FontSize,
             Field::SyntaxHighlight,
+            Field::FoldCodeLines,
             Field::Width,
             Field::Height,
             Field::RememberSize,
             Field::ListContinuation,
+            Field::PathComplete,
             Field::Indent,
             Field::Shortcut(Action::SaveClose),
             Field::Shortcut(Action::DiscardClose),
@@ -890,6 +1028,7 @@ open_history = "Ctrl+Banana"
             Field::HistoryEnabled,
             Field::HistoryLimit,
             Field::ImageKeepDays,
+            Field::ImageLocation,
             Field::Shortcut(Action::InsertFile),
             Field::FileInsert,
             Field::FileMaxBytes,

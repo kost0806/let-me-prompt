@@ -46,6 +46,24 @@ pub struct FileOptions {
     pub crlf: bool,
 }
 
+/// 프로젝트 폴더 대신 캐시에 저장했을 때 알림에 붙이는 말 (IMG-9).
+pub const FALLBACK_NOTICE: &str = "프로젝트 폴더에 쓸 수 없어 캐시 폴더에 저장했어요";
+
+/// 설정 위치(IMG-9)와 지금 작업 폴더·홈으로 저장할 곳을 정한다. 파일 시스템은 읽기만 (홈 정규화).
+pub fn save_target(location: images::Location) -> images::SaveTarget {
+    let cwd = std::env::current_dir().ok();
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .map(|h| std::fs::canonicalize(&h).unwrap_or(h));
+    images::SaveTarget::new(
+        location,
+        crate::paths::image_dir(&crate::paths::real_env),
+        cwd.as_deref(),
+        home.as_deref(),
+    )
+}
+
 /// 넣은 것 요약.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Summary {
@@ -61,6 +79,8 @@ pub struct Summary {
     pub rejected: usize,
     /// 읽기·복사에 실패해 넣지 못한 것의 수 (D43 ⑧).
     pub failed: usize,
+    /// 프로젝트 폴더에 쓸 수 없어 캐시 폴더에 저장함 (IMG-9).
+    pub fallback: bool,
 }
 
 impl Summary {
@@ -75,6 +95,10 @@ impl Summary {
         }
         if self.failed > 0 {
             s.push_str(&format!(" · {}개는 읽지 못해 넣지 않았어요", self.failed));
+        }
+        if self.fallback && self.images > 0 {
+            s.push_str(" · ");
+            s.push_str(FALLBACK_NOTICE);
         }
         s
     }
@@ -150,18 +174,7 @@ fn group_u64(n: u64) -> String {
     group(n as usize)
 }
 
-/// 천 단위 쉼표.
-fn group(n: usize) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
+use crate::counts::group_thousands as group;
 
 /// 너무 커서 넣지 않은 파일 (FILE-4).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -326,6 +339,8 @@ struct JobResult {
     errors: Vec<String>,
     /// 처리한 파일 수 (안내용).
     total: usize,
+    /// 프로젝트 폴더 대신 캐시에 저장한 이유 (IMG-9).
+    fallback: Option<String>,
 }
 
 type NotifyFn = Box<dyn Fn(Notice)>;
@@ -360,7 +375,8 @@ pub enum Chooser {
 
 pub struct ImageInput {
     view: gtk::TextView,
-    dir: Option<PathBuf>,
+    /// 이미지를 저장할 곳 (IMG-1·9).
+    target: images::SaveTarget,
     state: Rc<EditState>,
     opts: FileOptions,
     notify: RefCell<Option<NotifyFn>>,
@@ -407,13 +423,14 @@ pub fn shift_held(w: &impl IsA<gtk::Widget>) -> bool {
 impl ImageInput {
     pub fn attach(
         view: &gtk::TextView,
-        dir: Option<PathBuf>,
+        target: images::SaveTarget,
         state: &Rc<EditState>,
         opts: FileOptions,
     ) -> Rc<Self> {
+        crate::logging::log(&format!("이미지 저장 위치: {}", target.describe()));
         let this = Rc::new_cyclic(|me| Self {
             view: view.clone(),
-            dir,
+            target,
             state: state.clone(),
             opts,
             notify: RefCell::new(None),
@@ -822,7 +839,10 @@ impl ImageInput {
 
     /// 무거운 일을 메인 스레드 밖에서 하고, 끝나면 자리표 자리에 넣는다.
     fn run(&self, job: Job, mut t: Ticket) {
-        if matches!(job, Job::Texture(_)) && self.dir.is_none() {
+        if matches!(job, Job::Texture(_))
+            && self.target.cache.is_none()
+            && self.target.project_dir().is_none()
+        {
             self.abandon(t);
             self.notify(Notice::Failed(
                 "이미지 폴더를 정할 수 없음 (HOME 없음)".into(),
@@ -833,7 +853,7 @@ impl ImageInput {
             t.counted = true;
             self.pending.set(self.pending.get() + 1);
         }
-        let dir = self.dir.clone();
+        let target = self.target.clone();
         let opts = FileOptions {
             mode: t.mode,
             ..self.opts
@@ -841,7 +861,7 @@ impl ImageInput {
         let w = self.me.clone();
         glib::MainContext::default().spawn_local(async move {
             let started = std::time::Instant::now();
-            let r = gio::spawn_blocking(move || do_job(dir.as_deref(), job, opts))
+            let r = gio::spawn_blocking(move || do_job(&target, job, opts))
                 .await
                 .unwrap_or_else(|_| JobResult {
                     items: Vec::new(),
@@ -849,6 +869,7 @@ impl ImageInput {
                     too_big: Vec::new(),
                     errors: vec!["작업 중 패닉".into()],
                     total: 0,
+                    fallback: None,
                 });
             let Some(this) = w.upgrade() else { return };
             crate::logging::log(&format!(
@@ -996,6 +1017,7 @@ impl ImageInput {
         let mut summary = Summary {
             rejected: r.rejected.len(),
             failed: r.errors.len(),
+            fallback: r.fallback.is_some(),
             ..Default::default()
         };
         let mut pieces = Vec::with_capacity(r.items.len());
@@ -1096,7 +1118,7 @@ fn local_paths(paths: impl IntoIterator<Item = Option<PathBuf>>) -> Option<Vec<P
 }
 
 /// 파일 하나를 가른다 (작업 스레드).
-fn do_file(dir: Option<&Path>, f: &Path, opts: FileOptions, out: &mut JobResult) {
+fn do_file(dir: &images::SaveTarget, f: &Path, opts: FileOptions, out: &mut JobResult) {
     let name = files::display_name(f);
     if opts.mode == InsertMode::Path {
         do_path(dir, f, name, out);
@@ -1155,7 +1177,7 @@ fn do_file(dir: Option<&Path>, f: &Path, opts: FileOptions, out: &mut JobResult)
 
 /// 경로만 넣기 (D43 ⑤): 내용은 열지 않는다. 메타데이터(링크는 따라감)로 일반 파일인지만 본다.
 /// 이미지(§4.9, 넣는 방식과 상관없음)인지는 열 수 있을 때만 머리를 보고, 못 열거나 못 읽으면 그냥 경로로 넣는다.
-fn do_path(dir: Option<&Path>, f: &Path, name: String, out: &mut JobResult) {
+fn do_path(dir: &images::SaveTarget, f: &Path, name: String, out: &mut JobResult) {
     match std::fs::metadata(f) {
         Ok(m) if m.is_file() => {}
         Ok(_) => {
@@ -1181,14 +1203,20 @@ fn do_path(dir: Option<&Path>, f: &Path, name: String, out: &mut JobResult) {
 }
 
 /// 이미지 파일을 이미지 폴더로 복사한다 (§4.9).
-fn copy_image(dir: Option<&Path>, h: &mut std::fs::File, fmt: images::Format, out: &mut JobResult) {
-    let Some(dir) = dir else {
-        out.errors
-            .push("이미지 폴더를 정할 수 없음 (HOME 없음)".into());
-        return;
-    };
-    match images::copy_open(dir, h, fmt) {
-        Ok((path, bytes)) => {
+fn copy_image(
+    target: &images::SaveTarget,
+    h: &mut std::fs::File,
+    fmt: images::Format,
+    out: &mut JobResult,
+) {
+    match target.save(|dir| images::copy_open_to(dir, h, fmt)) {
+        Ok(images::Saved {
+            value: (path, bytes),
+            fallback,
+        }) => {
+            if fallback.is_some() {
+                out.fallback = fallback;
+            }
             let size = super::image_decode::dimensions(&path);
             out.items.push(Item::Image { path, size, bytes });
         }
@@ -1212,7 +1240,7 @@ fn test_delay() {
 }
 
 /// 작업 스레드: 그림은 PNG로 인코딩해 저장, 파일은 차례대로 가른다.
-fn do_job(dir: Option<&Path>, job: Job, opts: FileOptions) -> JobResult {
+fn do_job(dir: &images::SaveTarget, job: Job, opts: FileOptions) -> JobResult {
     test_delay();
     let mut out = JobResult {
         items: Vec::new(),
@@ -1220,22 +1248,24 @@ fn do_job(dir: Option<&Path>, job: Job, opts: FileOptions) -> JobResult {
         too_big: Vec::new(),
         errors: Vec::new(),
         total: 0,
+        fallback: None,
     };
     match job {
         Job::Texture(t) => {
             out.total = 1;
-            let Some(dir) = dir else {
-                out.errors
-                    .push("이미지 폴더를 정할 수 없음 (HOME 없음)".into());
-                return out;
-            };
             let png = t.save_to_png_bytes();
-            match images::save_png(dir, &png) {
-                Ok(path) => out.items.push(Item::Image {
-                    path,
-                    size: Some((t.width() as u32, t.height() as u32)),
-                    bytes: png.len() as u64,
-                }),
+            match dir.save(|d| images::save_png_to(d, &png)) {
+                Ok(images::Saved {
+                    value: path,
+                    fallback,
+                }) => {
+                    out.fallback = fallback;
+                    out.items.push(Item::Image {
+                        path,
+                        size: Some((t.width() as u32, t.height() as u32)),
+                        bytes: png.len() as u64,
+                    });
+                }
                 Err(e) => out.errors.push(e.to_string()),
             }
         }
@@ -1350,7 +1380,7 @@ mod tests {
             crlf: false,
         };
         let r = do_job(
-            None,
+            &images::SaveTarget::default(),
             Job::Files(vec![
                 secret.clone(),
                 link.clone(),
@@ -1375,7 +1405,7 @@ mod tests {
         // SAFETY: geteuid는 부작용이 없다.
         if unsafe { libc::geteuid() } != 0 {
             let r = do_job(
-                None,
+                &images::SaveTarget::default(),
                 Job::Files(vec![secret.clone()]),
                 FileOptions {
                     mode: InsertMode::Content,
@@ -1394,6 +1424,18 @@ mod tests {
         }
         .message();
         assert_eq!(m, "이미지를 저장하고 링크를 넣었어요 · 390×844 · 96KB");
+        // IMG-9: 프로젝트 폴더에 쓸 수 없어 캐시에 저장.
+        let m = Notice::Inserted {
+            summary: Summary {
+                fallback: true,
+                ..img(1, Some((10, 10)), 100)
+            },
+        }
+        .message();
+        assert_eq!(
+            m,
+            "이미지를 저장하고 링크를 넣었어요 · 10×10 · 100B · 프로젝트 폴더에 쓸 수 없어 캐시 폴더에 저장했어요"
+        );
         let m = Notice::Inserted {
             summary: Summary {
                 rejected: 1,

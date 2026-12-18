@@ -304,6 +304,7 @@ impl HistoryPanel {
                 compact: true,
                 doc_dir: None,
                 width_hint: 0,
+                fold_code: 0,
             },
         );
 
