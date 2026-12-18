@@ -2,11 +2,11 @@
 # 홍보 페이지(site/)에 쓰는 스크린샷과 데모 영상을 실제 lmp 창으로 다시 찍는다.
 #
 #   cargo build --release && site/tools/shots.sh            # site/img/ 에 저장
-#   site/tools/shots.sh main history                        # 일부만 (main, history, image, syntax, file, find, demo, og)
+#   site/tools/shots.sh main history                        # 일부만 (main, history, image, syntax, file, find, mention, demo, og)
 #   LMP_BIN=target/debug/lmp OUT=/tmp/shots site/tools/shots.sh
 #   KEEP=1 site/tools/shots.sh                               # 임시 폴더(원본 캡처 포함)를 지우지 않음
 #
-# 필요한 것: Xvfb, xdotool, xclip(file 장면), ImageMagick(import·convert), ffmpeg(libx264·libvpx-vp9·libwebp), 한글 글꼴(Noto Sans CJK).
+# 필요한 것: Xvfb, xdotool, xclip(file 장면), git(mention 장면), ImageMagick(import·convert), ffmpeg(libx264·libvpx-vp9·libwebp), 한글 글꼴(Noto Sans CJK).
 # tests/integration.sh와 같이 GDK_BACKEND=x11로 Xvfb에 띄우고, GDK_SCALE=2로 찍어 HiDPI용 2배 이미지를 만든 뒤
 # 절반으로 줄인 1배 이미지도 만든다. 창 관리자가 없어서 GTK가 창 둘레에 그리는 4px 틀은 잘라 낸다.
 set -euo pipefail
@@ -35,7 +35,7 @@ BORDER=$(( 1 * SCALE ))  # 그 안쪽 1px 창 테두리 (잘라 냄). 화면이 
 WORK="$(mktemp -d /tmp/lmp-shots.XXXXXX)"
 XVFB_PID=""
 PID=""
-FAKE_HOME=""   # image·file 장면이 만든 /home/you* (끝나면 지움)
+FAKE_HOME=""   # image·file·mention 장면이 만든 /home/you* (끝나면 지움)
 CLIP_PID=""    # file 장면의 xclip (클립보드 주인)
 cleanup() {
   [[ -n "$PID" ]] && kill "$PID" 2>/dev/null || true
@@ -349,6 +349,39 @@ EOF
   done
 }
 
+# `@` 경로 자동 완성 (EDIT-10): git 저장소인 프로젝트 폴더를 작업 폴더로 띄우고, 프롬프트를 쓰다 `@src/ma`까지 친 상태.
+# 목록은 `git ls-files` 목록에서 경로가 src/ma로 시작하는 파일·폴더 (폴더 부분은 흐린 색, 첫 줄이 골라져 있음).
+s_mention() {
+  command -v git >/dev/null || { echo "  mention: git이 없어 건너뜀"; return 0; }
+  local theme proj f
+  pick_fake_home
+  for theme in light dark; do
+    new_case "mention_$theme"
+    rm -rf "$FAKE_HOME"; mkdir -p "$FAKE_HOME/.config"
+    cp -r "$T/home/.config/lmp" "$FAKE_HOME/.config/"
+    CASE_HOME="$FAKE_HOME"
+    proj="$FAKE_HOME/mailer"
+    for f in Cargo.toml README.md .gitignore src/main.rs src/macros.rs src/manifest.rs src/map.rs \
+      src/mail/mod.rs src/mail/retry.rs src/mail/smtp.rs src/config.rs src/queue.rs tests/retry.rs; do
+      mkdir -p "$(dirname "$proj/$f")"; printf '// %s\n' "$f" >"$proj/$f"
+    done
+    printf 'target/\n' >"$proj/.gitignore"
+    git -C "$proj" init -q
+    printf '' >"$T/claude-prompt-9a4f.md"
+    pushd "$proj" >/dev/null   # lmp의 작업 폴더 = 프로젝트 폴더 (CLI가 물려주는 것과 같게)
+    start --theme "$theme" "$T/claude-prompt-9a4f.md"
+    popd >/dev/null
+    xdotool type --delay 30 -- '## 메일 발송 재시도'; key Return Return
+    xdotool type --delay 30 -- '시간 초과로 실패하면 재시도하게 고쳐 줘. 진입점은 '
+    xdotool type --delay 80 -- '@src/ma'
+    sleep 0.6   # 처음 `@`에서 목록을 모은다 (git ls-files)
+    shot "mention-$theme"
+    stop
+    CASE_HOME=""
+  done
+  rm -rf "$FAKE_HOME"; FAKE_HOME=""
+}
+
 # 데모 영상: 빈 문서에 한글 마크다운을 치면 줄을 떠날 때마다 렌더링된 모양으로 바뀐다.
 s_demo() {
   local theme
@@ -419,7 +452,7 @@ s_og() {
 }
 
 SCENES=("$@")
-[[ ${#SCENES[@]} -gt 0 ]] || SCENES=(main history image syntax file find demo og)
+[[ ${#SCENES[@]} -gt 0 ]] || SCENES=(main history image syntax file find mention demo og)
 for s in "${SCENES[@]}"; do
   echo "$s"
   "s_$s"
