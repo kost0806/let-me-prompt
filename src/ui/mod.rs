@@ -185,12 +185,36 @@ struct Editor {
     panel_open: Cell<bool>,
     /// `Alt+↑`/`Alt+↓` 바로 불러오기 상태 (HIST-9).
     nav: RefCell<Option<HistNav>>,
+    /// 문서의 줄바꿈 글자 수 (`\n`, `\r`). 안내 줄 글자 수(WIN-7, D59)에 쓴다.
+    /// 문서 전체를 다시 훑지 않게 `insert-text`·`delete-range`에서 바뀐 부분만 더하고 뺀다.
+    breaks: Cell<Breaks>,
+    /// 선택한 글자 수 (선택이 없으면 `None`).
+    sel_chars: Cell<Option<usize>>,
+    /// 선택 글자 수 다시 세기가 예약됨 (선택 변화를 짧게 몰아서 센다).
+    sel_pending: Cell<bool>,
     /// 복구 초안 갱신 대기 (D30: 편집 뒤 2초 무입력).
     draft_timer: RefCell<Option<glib::SourceId>>,
     /// 조합 확정을 기다리는 사이에 온 신호 (INT-3 ②: 버리지 않고 기다림이 끝나면 처리).
     signal_pending: Cell<bool>,
     /// 시작할 때 비정상 종료된 글을 복구했다는 안내 (기록 패널을 열면 내린다).
     recovered_notice: RefCell<Option<String>>,
+}
+
+/// 문서의 줄바꿈 글자 수.
+#[derive(Debug, Clone, Copy, Default)]
+struct Breaks {
+    lf: usize,
+    cr: usize,
+}
+
+impl Breaks {
+    fn of(text: &str) -> Self {
+        let lf = text.bytes().filter(|&b| b == b'\n').count();
+        Self {
+            lf,
+            cr: hintbar::break_chars(text) - lf,
+        }
+    }
 }
 
 /// `Alt+↑`/`Alt+↓` 바로 불러오기 (HIST-9, 셸 기록처럼).
@@ -382,6 +406,9 @@ impl Editor {
             panel: RefCell::new(None),
             panel_open: Cell::new(false),
             nav: RefCell::new(None),
+            breaks: Cell::new(Breaks::default()),
+            sel_chars: Cell::new(None),
+            sel_pending: Cell::new(false),
             draft_timer: RefCell::new(None),
             signal_pending: Cell::new(false),
             recovered_notice: RefCell::new(None),
@@ -404,7 +431,31 @@ impl Editor {
             });
         }
 
-        // 안내 줄 줄 수, 복구 초안 (D30).
+        // 안내 줄 줄 수·글자 수 (WIN-7, D59), 복구 초안 (D30).
+        // 처음 글의 줄바꿈 글자 수는 시작할 때 한 번만 센다 (메모리에 있는 원문을 훑을 뿐 복사하지 않는다).
+        ed.breaks
+            .set(Breaks::of(ed.session.borrow().initial_text()));
+        ed.attach_counts(&buffer);
+        // 좁은 창에서는 글자 수 칸의 문구를 줄인다 (D59). 배치가 끝난 뒤의 너비로 고르므로
+        // 창이 뜬 뒤와 창 너비가 바뀐 뒤(크기 조절, 최대화)에 한 번씩 다시 고른다.
+        {
+            let refit = {
+                let w = Rc::downgrade(&ed);
+                move || {
+                    let w = w.clone();
+                    glib::idle_add_local_once(move || {
+                        if let Some(ed) = w.upgrade() {
+                            ed.hint.fit_counts();
+                        }
+                    });
+                }
+            };
+            let r = refit.clone();
+            ed.window.connect_map(move |_| r());
+            let r = refit.clone();
+            ed.window.connect_default_width_notify(move |_| r());
+            ed.window.connect_maximized_notify(move |_| refit());
+        }
         {
             let w = Rc::downgrade(&ed);
             buffer.connect_changed(move |_| {
@@ -487,13 +538,103 @@ impl Editor {
         ed
     }
 
+    /// 안내 줄 왼쪽 "N줄 · M자 (선택 K자)". 버퍼가 아는 줄 수·글자 수와 따로 세 둔 줄바꿈 글자 수만 쓴다 (NFR-3).
     fn update_line_count(&self) {
         let b = self.view.buffer();
-        let n = crate::markdown::line_count_from_buffer(
+        let lines = crate::markdown::line_count_from_buffer(
             b.line_count().max(0) as usize,
             b.end_iter().starts_line(),
         );
-        self.hint.set_line_count(n);
+        let br = self.breaks.get();
+        let chars = (b.char_count().max(0) as usize).saturating_sub(br.lf + br.cr);
+        if !b.has_selection() {
+            self.sel_chars.set(None);
+        }
+        self.hint.set_counts(hintbar::Counts {
+            lines,
+            chars,
+            selected: self.sel_chars.get(),
+        });
+    }
+
+    /// 줄바꿈 글자 수를 바뀐 부분만으로 맞추고, 선택이 바뀌면 선택 글자 수를 다시 센다 (WIN-7, D59).
+    /// 둘 다 기본 처리 전(`insert-text`·`delete-range`의 앞)에 센다. 그래야 그 뒤 `changed`에서 맞는 값을 본다.
+    fn attach_counts(self: &Rc<Self>, buffer: &gtk::TextBuffer) {
+        let w = Rc::downgrade(self);
+        buffer.connect_local("insert-text", false, move |args| {
+            let ed = w.upgrade()?;
+            let text = args.get(2)?.get::<&str>().ok()?;
+            let len = args.get(3)?.get::<i32>().ok()?;
+            let text = usize::try_from(len)
+                .ok()
+                .and_then(|n| text.get(..n))
+                .unwrap_or(text);
+            let add = Breaks::of(text);
+            let mut br = ed.breaks.get();
+            br.lf += add.lf;
+            br.cr += add.cr;
+            ed.breaks.set(br);
+            None
+        });
+        let w = Rc::downgrade(self);
+        buffer.connect_local("delete-range", false, move |args| {
+            let ed = w.upgrade()?;
+            let a = args.get(1)?.get::<gtk::TextIter>().ok()?;
+            let c = args.get(2)?.get::<gtk::TextIter>().ok()?;
+            // 지우는 범위만 읽는다 (키 하나면 한두 글자).
+            let gone = Breaks::of(&a.buffer().slice(&a, &c, true));
+            let mut br = ed.breaks.get();
+            br.lf = br.lf.saturating_sub(gone.lf);
+            br.cr = br.cr.saturating_sub(gone.cr);
+            ed.breaks.set(br);
+            None
+        });
+        let w = Rc::downgrade(self);
+        buffer.connect_mark_set(move |b, _, mark| {
+            // 선택 없이 커서만 움직이면(글을 칠 때마다) 할 일이 없다.
+            if let Some(ed) = w.upgrade()
+                && (mark == &b.get_insert() || mark == &b.selection_bound())
+                && (b.has_selection() || ed.sel_chars.get().is_some())
+            {
+                ed.schedule_selection_count();
+            }
+        });
+        let w = Rc::downgrade(self);
+        buffer.connect_has_selection_notify(move |_| {
+            if let Some(ed) = w.upgrade() {
+                ed.schedule_selection_count();
+            }
+        });
+    }
+
+    /// 선택 글자 수를 50ms 뒤 한 번 센다 (Shift+화살표를 누르고 있어도 몰아서).
+    fn schedule_selection_count(self: &Rc<Self>) {
+        if self.sel_pending.replace(true) {
+            return;
+        }
+        let w = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(50), move || {
+            if let Some(ed) = w.upgrade() {
+                ed.sel_pending.set(false);
+                ed.sel_chars.set(ed.selection_chars());
+                ed.update_line_count();
+            }
+        });
+    }
+
+    /// 선택한 글자 수 (글자 수와 같은 규칙). 문서에 `\r`이 없고 줄바꿈이 모두 `\n`이면 줄 번호 차이로 바로 구하고,
+    /// 아니면 선택한 글만 읽어 센다.
+    fn selection_chars(&self) -> Option<usize> {
+        let b = self.view.buffer();
+        let (s, e) = b.selection_bounds()?;
+        let br = self.breaks.get();
+        let span = (e.offset() - s.offset()).max(0) as usize;
+        if br.cr == 0 && br.lf + 1 == b.line_count().max(1) as usize {
+            let lines = (e.line() - s.line()).max(0) as usize;
+            Some(span.saturating_sub(lines))
+        } else {
+            Some(hintbar::text_chars(&b.slice(&s, &e, true)))
+        }
     }
 
     /// D30: 편집할 때마다 다시 맞추는 2초 타이머. 끝나면 초안을 갱신한다 (같은 내용이면 세션이 건너뜀).

@@ -951,6 +951,14 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   기록 패널이 열린 동안은 잠깐 알림의 `Ctrl+Z 되돌리기` 칩을 숨긴다 (그때 `Ctrl+Z`는 검색 칸으로 간다).
   잠깐 알림에 동작 버튼을 하나 둘 수 있다 (`HintBar::flash_with_action` + `flash_action` 버튼, M4-B "너무 커요 · [경로만 넣기]", 경고 색 `lmp-flash-btn`).
   경고는 쌓이고 먼저 온 것을 보인다. `remove_warning`으로 내릴 수 있다 (복구 안내, 6a절).
+- 기본 상태 왼쪽 칸 "마크다운 · N줄 · M자 (선택 K자)" (WIN-7, D59): 문구는 순수 함수 `hintbar::count_variants`(긴 것부터,
+  단위 테스트 `hintbar::tests::counts_text`), 글자 세기 규칙은 `hintbar::text_chars`(줄바꿈 `\n`·`\r`을 뺀 char 수).
+  편집 창(`ui/mod.rs` `attach_counts`)은 줄바꿈 글자 수(`Breaks`)를 시작할 때 원문에서 한 번 세고, 그 뒤로는 `insert-text`·`delete-range`의
+  기본 처리 전에 넣는 글·지우는 범위만 보고 더하고 뺀다. 그래서 그 뒤 `changed`에서 `char_count() - 줄바꿈`으로 바로 맞는 값이 나온다.
+  선택 글자 수는 `mark-set`·`has-selection`이 바뀐 뒤 50ms에 한 번 센다. `HintBar::fit_counts`는 칸에 줄 수 있는 너비
+  (안내 줄 너비 − 칸 말고 나머지의 자연 너비)에 들어가는 가장 긴 문구를 고른다. 창이 뜬 뒤, 창 너비·최대화가 바뀐 뒤, 단축키 칩이 바뀐 뒤, 기본 상태로 돌아올 때 다시 고른다.
+  칸은 최소 너비(`COUNT_MIN_CHARS`) + 말줄임이라 창을 넓히지 않는다.
+  로그: "안내 줄 글자 수: 12줄 · 340자 (선택 25자)"(값이 바뀔 때), "안내 줄 글자 수 칸: N (보이는 문구)"(줄인 정도가 바뀔 때). 테스트 `t_char_count*`.
 - 첫 프레임의 `after-paint` 뒤 낮은 우선순위 idle에서 `run_checks` (실측 1ms 미만, 첫 프레임을 늦추지 않는다):
   1. 한글 글꼴: 본문 글꼴 fontset에서 '가'를 가진 글꼴이 있는지 (`ui/checks.rs`). 없으면 경고.
      **경고 문구에 영어를 앞에 둔 이유**: 한글 글꼴이 없으면 한글 문구가 두부(□)로 보이기 때문이다.

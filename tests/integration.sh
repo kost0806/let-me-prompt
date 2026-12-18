@@ -4167,6 +4167,88 @@ t_syntax_cache_partial_sweep() {   # 리뷰 12c: 중간부터 시작한 훑기�
   expect_rc 0
 }
 
+# --- 안내 줄 글자 수 (WIN-7, D59) ------------------------------------------------
+last_count() { grep -a '안내 줄 글자 수: ' "$T/log" | tail -1 | sed 's/.*안내 줄 글자 수: //'; }
+# expect_count '3줄 · 12자': 마지막 글자 수 줄이 그것이 될 때까지 기다린다.
+expect_count() {
+  local i; for i in $(seq 40); do [[ "$(last_count)" = "$1" ]] && return 0; sleep 0.05; done
+  echo "  글자 수 기대 '$1', 실제 '$(last_count)'"; return 1
+}
+
+t_char_count() {   # WIN-7, D59: 한글·영문 글자 수 (줄바꿈은 빼고 공백은 셈), 치면 바뀜, 선택하면 "(선택 N자)", 천 단위 쉼표
+  new_case char_count
+  printf '# 제목\n한글 abc\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  expect_count '2줄 · 10자' || return 1
+  typ 'xy'
+  expect_count '3줄 · 12자' || return 1
+  key shift+Home
+  expect_count '3줄 · 12자 (선택 2자)' || return 1
+  key ctrl+a
+  expect_count '3줄 · 12자 (선택 12자)' || return 1
+  key ctrl+End
+  expect_count '3줄 · 12자' || return 1
+  key shift+Left shift+Left shift+Left shift+Left   # 줄을 걸친 선택 "c\nxy": 줄바꿈은 세지 않는다
+  expect_count '3줄 · 12자 (선택 3자)' || return 1
+  key ctrl+End BackSpace
+  expect_count '3줄 · 11자' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '# 제목\n한글 abc\nx' || return 1
+  # 천 단위 쉼표
+  new_case char_count_big
+  { printf 'a%.0s' $(seq 1234); printf '\n'; } >"$T/p.md"
+  start "$T/p.md" || return 1
+  expect_count '1줄 · 1,234자' || return 1
+  key shift+Escape; wait_exit; expect_rc 0
+}
+
+t_char_count_crlf() {   # WIN-7, D59: CRLF 문서는 \r도 세지 않는다. 지우면 바뀐 부분만 반영
+  new_case char_count_crlf
+  printf 'a\r\nb\r\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  expect_count '2줄 · 2자' || return 1
+  typ 'c'; key Return; typ 'd'
+  expect_count '4줄 · 4자' || return 1
+  key ctrl+a
+  expect_count '4줄 · 4자 (선택 4자)' || return 1
+  key ctrl+End BackSpace BackSpace   # d와 CRLF 줄바꿈(\r\n 함께)
+  expect_count '3줄 · 3자' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'a\r\nb\r\nc'
+}
+
+t_char_count_narrow() {   # WIN-7, D59: 좁은 창에서는 글자 수 칸의 문구를 줄여 단축키 칩과 겹치거나 잘리지 않고, 창을 넓히지 않는다
+  new_case char_count_narrow
+  write_config <<'EOF'
+[window]
+width = 360
+height = 300
+remember_size = false
+EOF
+  { for _ in $(seq 60); do printf '가나다라마바사아자차카타파하 가나다라마바사\n'; done; } >"$T/p.md"
+  start "$T/p.md" || return 1
+  wait_log '안내 줄 글자 수 칸: [12] ' || return 1   # "마크다운 · "을 뺌 (또는 줄 수까지)
+  local g0; g0=$(win_geom "$WID")
+  shot char_count_narrow
+  key ctrl+a
+  expect_count '60줄 · 1,320자 (선택 1,320자)' || return 1
+  wait_log '안내 줄 글자 수 칸: [23] ' || return 1   # 선택이 붙으면 더 줄인다
+  sleep 0.3
+  shot char_count_narrow_sel
+  local g1; g1=$(win_geom "$WID")
+  [[ "$g0" = "$g1" ]] || { echo "  선택하니 창 크기가 바뀜: $g0 → $g1"; return 1; }
+  key ctrl+End
+  xdotool windowsize "$WID" 600 400; sleep 0.4
+  wait_log '안내 줄 글자 수 칸: 0 (마크다운 · 60줄 · 1,320자)' || return 1   # 기본 크기(600px)에서는 다 보인다
+  key ctrl+a
+  expect_count '60줄 · 1,320자 (선택 1,320자)' || return 1
+  sleep 0.3
+  local lv; lv=$(grep -a '안내 줄 글자 수 칸: ' "$T/log" | tail -1)
+  [[ "$lv" == *'칸: 0 ('* ]] || { echo "  600px에서 선택 글자 수까지 다 보이지 않음: $lv"; return 1; }
+  shot char_count_600
+  key shift+Escape; wait_exit; expect_rc 0 && expect_quiet
+}
+
 # --- 찾기·바꾸기 상자 (EDIT-9, D55) ---------------------------------------------
 # 상자 좌표 (창 기준, 600px 창, 상단 바 버튼과 같은 조건에서 잰 값). 상자는 편집 영역 오른쪽 위에 뜬다. 배치를 바꾸면 다시 잴 것.
 FIND_BTN_X=396     # 상단 바 찾기 버튼 (BAR_Y)
@@ -4352,6 +4434,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep table_click_big table_click_tall table_grid_gap table_grid_scale_live table_grid_scale_keys table_grid_plain_keys table_grid_startup_scrollbar table_grid_resize
 
   update_notice update_notice_foreign_link update_notice_rate_limit update_check_off update_no_notice update_state_corrupt
+  char_count char_count_crlf char_count_narrow
   find_basic find_replace find_covered find_panel find_preedit_enter find_preedit_open find_preedit_close)
 
 CASES=("$@")
