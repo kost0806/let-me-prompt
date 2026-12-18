@@ -1,4 +1,4 @@
-# Let Me Prompt (`lmp`) 요구사항 (v1.0, M1~M4 구현 · 첫 릴리스 v0.1.0(M4까지) 공개, 최신 v0.2.1)
+# Let Me Prompt (`lmp`) 요구사항 (v1.0, M1~M4 구현 · 첫 릴리스 v0.1.0(M4까지) 공개, 최신 v0.3.0)
 
 > 상태: **확정 후보**. 사용자에게 물을 미결 사항은 없다. §10은 M0 스파이크에서 확인할 기술 검증 항목이다.
 > 화면 디자인은 [UI 시안 캔버스](https://claude.ai/artifact/MWzKTSpmuboe6KKtcKcjsU)를 기준으로 한다 (§4.7).
