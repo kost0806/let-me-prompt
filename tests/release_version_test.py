@@ -521,6 +521,78 @@ class ClassifyCommits(unittest.TestCase):
         self.assertIn("BREAKING CHANGE:", doc)
 
 
+class UnlabeledFallback(unittest.TestCase):
+    """라벨 없이 합쳐진 PR은 커밋 메시지로 자리를 정한다 (D54, 라벨러가 돌지 못한 PR #2 같은 경우)."""
+
+    def test_pr_kind(self):
+        fix = [commit("a", "fix(update): 저장소 이름"), commit("b", "docs: 주소")]
+        self.assertEqual(rv.pr_kind(pr(2), rv.pr_commits([fix])), ("patch", None, "라벨 없음: 커밋 메시지로 정함"))
+        # 라벨이 있으면 라벨이 먼저 (커밋은 보지 않음).
+        self.assertEqual(rv.pr_kind(pr(2, ["release:minor"]), rv.pr_commits([fix])), ("minor", None, "라벨"))
+        self.assertEqual(rv.pr_kind(pr(2, ["release:none"]), rv.pr_commits([fix]))[0], "none")
+        # 라벨이 여러 개면 커밋이 있어도 멈춘다.
+        kind, problem, _ = rv.pr_kind(pr(2, ["release:patch", "release:minor"]), rv.pr_commits([fix]))
+        self.assertIsNone(kind)
+        self.assertIn("여러 개", problem)
+        # 커밋이 규칙에 맞지 않거나 합치기 커밋뿐이면 멈춘다.
+        kind, problem, _ = rv.pr_kind(pr(2), rv.pr_commits([[commit("c", "옛 모양 커밋")]]))
+        self.assertIsNone(kind)
+        self.assertIn("커밋 메시지도 규칙에 맞지 않음", problem)
+        self.assertIn('ccccccc "옛 모양 커밋"', problem)
+        kind, problem, _ = rv.pr_kind(pr(2), rv.pr_commits([[commit("m", "Merge x", parents=2)]]))
+        self.assertIn("합치기 커밋 말고는", problem)
+        self.assertEqual(rv.pr_kind(pr(2))[1], "릴리스 라벨 없음")  # 커밋을 받지 않았으면
+
+    def test_bump(self):
+        prs = [pr(1, ["release:none"]), pr(2), pr(3, ["release:patch"])]
+        commits = {2: rv.pr_commits([[commit("a", "feat: 기능")]])}
+        self.assertEqual(rv.unlabeled_prs(prs), [2])
+        self.assertEqual(rv.bump_from_prs(prs, commits), "minor")
+        with self.assertRaisesRegex(rv.Stop, r"#2 \(릴리스 라벨 없음\)"):
+            rv.bump_from_prs(prs)
+        self.assertIsNone(rv.bump_from_prs([pr(1), pr(2)], {1: rv.pr_commits([[commit("a", "ci: x")]]),
+                                                            2: rv.pr_commits([[commit("b", "docs: y")]])}))
+        self.assertEqual(rv.summary_lines(prs, commits),
+                         ["- #1 제목 → none", "- #2 제목 → minor (라벨 없음: 커밋 메시지로 정함)", "- #3 제목 → patch"])
+
+    def test_cli(self):
+        tool = os.path.join(ROOT, "tools", "release_version.py")
+        tmp = tempfile.mkdtemp(prefix="lmp-relver.")
+        self.addCleanup(shutil.rmtree, tmp)
+        prs, summary, cdir = os.path.join(tmp, "prs.json"), os.path.join(tmp, "summary.md"), os.path.join(tmp, "commits")
+        os.mkdir(cdir)
+        values = [[pr(1, ["release:none"])], [pr(2), pr(9, merged=False)], [pr(3, ["release:patch"]), pr(4)]]
+        with open(prs, "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(v, ensure_ascii=False) + "\n" for v in values))
+        r = subprocess.run([sys.executable, "-I", tool, "unlabeled-prs", "--prs-file", prs, "--base", "main"],
+                           capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (0, "2\n4\n"))
+
+        def write(n, *pages):
+            with open(os.path.join(cdir, f"{n}.json"), "w", encoding="utf-8") as f:
+                f.write("".join(json.dumps(p, ensure_ascii=False) + "\n" for p in pages))
+
+        def bump():
+            return subprocess.run([sys.executable, "-I", tool, "bump-from-prs", "--prs-file", prs, "--base", "main",
+                                   "--last-tag", "v0.1.3", "--commits-dir", cdir, "--summary-out", summary],
+                                  capture_output=True, text=True)
+
+        write(2, [commit("a", "fix: 고침")], [], [])
+        r = bump()  # #4의 커밋 파일이 없음 → 멈춤
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("#4 (릴리스 라벨 없음)", r.stderr)
+        write(4, [commit("b", "feat!: 주요 변경")])
+        r = bump()
+        self.assertEqual((r.returncode, r.stdout), (0, "minor\n"))  # 1.0 전 major → minor
+        self.assertEqual(read(summary).splitlines()[:4], [
+            "- #1 제목 → none", "- #2 제목 → patch (라벨 없음: 커밋 메시지로 정함)", "- #3 제목 → patch",
+            "- #4 제목 → major (라벨 없음: 커밋 메시지로 정함)"])
+        write(4, [commit("b", "wip")])
+        r = bump()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("#4 (릴리스 라벨 없음, 커밋 메시지도 규칙에 맞지 않음", r.stderr)
+
+
 class WorkflowLabels(unittest.TestCase):
     """labeler.yml(PR 라벨러)과 bump.yml이 RELEASE_LABELS와 같은 이름·명령을 쓰는지."""
 
@@ -533,9 +605,14 @@ class WorkflowLabels(unittest.TestCase):
         m = re.search(r"grep -xE '\^release:\(([a-z|]+)\)\$'", wf)
         self.assertIsNotNone(m, "labeler.yml의 라벨 정규식")
         self.assertEqual(sorted(set(rv.COMMIT_TYPES.values()) | {"major"}), sorted(k.split(":")[1] for k in rv.RELEASE_LABELS))
-        for needle in ("classify-commits", "pull_request_target", 'labels[]=$want', "persist-credentials: false"):
+        for needle in ("classify-commits", 'labels[]=$want', "persist-credentials: false",
+                       "FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}",
+                       'if [ "$FORK" = true ]; then'):
             self.assertIn(needle, wf)
-        self.assertNotIn("github.event.pull_request.head", wf)  # PR 쪽 코드를 받지 않는다
+        # pull_request로 돈다: GitHub이 2026-12-02부터 공개 저장소의 pull_request_target을 기본으로 막는다 (D54).
+        self.assertRegex(wf, r"(?m)^on:\n  pull_request:\n")
+        self.assertNotRegex(wf, r"(?m)^  pull_request_target:")
+        self.assertNotIn("ref:", wf)  # PR의 병합 커밋 그대로 (기본 checkout)
         self.assertEqual(sorted("release:" + k for k in m.group(1).split("|")), sorted(rv.RELEASE_LABELS))
         for name in rv.RELEASE_LABELS:
             self.assertIn(name, wf)
@@ -544,8 +621,12 @@ class WorkflowLabels(unittest.TestCase):
         wf = self.wf("bump.yml")
         for needle in ("bump-from-prs", "mark-latest", "release-notes", "--base", '"$DEFAULT_BRANCH"', "docs/releases/next.md",
                        'case "$notes" in', '--last-tag "$prev"', "gh workflow run pages.yml --ref \"$DEFAULT_BRANCH\"",
-                       "needs.plan.outputs.site == 'true'"):
+                       "needs.plan.outputs.site == 'true'", "unlabeled-prs", '--commits-dir "$RUNNER_TEMP/pr-commits"'):
             self.assertIn(needle, wf)
+        # 라벨 없는 PR의 커밋은 라벨러와 같은 모양으로 받는다 (D54).
+        jq = "--jq '[.[] | {sha, message: .commit.message, parents: (.parents | length)}]'"
+        self.assertIn(jq, wf)
+        self.assertIn(jq, self.wf("labeler.yml"))
         # site 잡(릴리스 없이 페이지 배포)은 pages.yml 실행 권한만, 저장소 코드를 받지 않는다 (D53).
         site = wf[wf.index("\n  site:\n"):wf.index("\n  release:\n")]
         self.assertIn("actions: write", site)

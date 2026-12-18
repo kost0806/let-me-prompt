@@ -1553,7 +1553,7 @@ src/fallback.rs  화면 없을 때 대체 에디터 exec (INS-6)
 tests/install.sh        설치·삭제·대체 에디터 통합 테스트 (화면 필요 없음, 임시 HOME, 가짜 gsettings·vi)
 tests/gtk_min_version.py 실행 파일이 부르는 GTK·GLib·Pango 함수의 도입 버전 (INS-5)
 .github/workflows/ci.yml       push·PR: fmt, clippy -D warnings, test, 릴리스 버전 시험, 최소 GTK 확인, install.sh, integration.sh(Xvfb)
-.github/workflows/labeler.yml  PR(pull_request_target): 커밋 메시지(Conventional Commits, AGENTS.md)로 릴리스 라벨 하나 붙이기 (D52·D53)
+.github/workflows/labeler.yml  PR(pull_request): 커밋 메시지(Conventional Commits, AGENTS.md)로 릴리스 라벨 하나 붙이기 (D52·D53·D54)
 .github/workflows/bump.yml     "릴리스 만들기"(PR을 합친 커밋의 CI 성공 뒤 자동, 또는 수동): plan 잡(읽기 권한) 합쳐진 PR의 라벨로 자리 정하기 →
                                release 잡 새 버전 계산 → 버전 커밋·주석 태그 → 한 번에 push → release.yml을 태그 ref로 실행 (D48·D51).
                                릴리스하지 않을 때(모두 release:none) site/가 바뀌었으면 site 잡이 pages.yml 실행 (D53)
@@ -1696,22 +1696,30 @@ actionlint .github/workflows/*.yml
 
 PR을 합치면 릴리스한다 (D51). PR마다 릴리스 종류 라벨 `release:major`·`release:minor`·`release:patch`·`release:none` 가운데
 **정확히 하나**가 붙는다. 라벨은 라벨러(`labeler.yml`)가 PR의 커밋 메시지로 정한다 (D52, 규칙은 [`AGENTS.md`](../AGENTS.md)).
+라벨 없이 합쳐진 PR(라벨러가 실패했거나 포크 PR)은 합칠 때 `bump.yml`이 그 PR의 커밋 메시지로 정한다 (D54).
 라벨이 붙은 PR을 사람이 합치는 것이 외부 공개 확인이다 (D27). `release:none` PR(문서·CI·시험 등, 내려받는 프로그램이 그대로)만으로는,
 그리고 기본 브랜치에 PR 없이 push한 커밋만으로는 릴리스하지 않는다 (D53). 1.0 전에는 major도 minor만큼 올린다 (D53). aarch64는 아직 없다.
 
-- 라벨러: PR을 열거나 push하거나 누가 라벨을 바꿀 때 돈다 (`pull_request_target`). PR의 커밋(`pulls/<번호>/commits`, 250개까지,
+- 라벨러: PR을 열거나 push하거나 누가 라벨을 바꿀 때 돈다 (`pull_request`, D54). PR의 커밋(`pulls/<번호>/commits`, 250개까지,
   합치기 커밋은 뺌)마다 제목을 Conventional Commits로 읽어 주요 변경(type 뒤 `!` 또는 꼬리말 `BREAKING CHANGE:`) major,
   `feat` minor, `fix`·`perf`·`refactor`·`build`·`revert` patch, `docs`·`style`·`test`·`ci`·`chore` none (`revert`는 되돌린 커밋의 type이 none이면 none),
   그 가운데 가장 큰 자리 (major > minor > patch > none, `tools/release_version.py classify-commits`의 `COMMIT_TYPES`).
   `release:<자리>`를 붙이고 다른 릴리스 라벨은 뗀다. 형식이 틀린 커밋이 하나라도 있으면
   릴리스 라벨을 모두 떼고 실패한다 (잡 요약에 커밋마다 판정). 라벨러가 GITHUB_TOKEN으로 바꾼 라벨은 이벤트를 만들지 않으므로 다시 돌지 않고,
-  사람이 바꾸면 다시 계산해 되돌린다. 기본 브랜치의 워크플로 파일로 돌므로, 이 파일을 더한 PR 자체에는 돌지 않는다.
+  사람이 바꾸면 다시 계산해 되돌린다. CI처럼 PR의 병합 커밋에 있는 이 파일과 스크립트로 돈다(라벨러를 고친 PR에는 고친 라벨러가 돈다).
+  포크에서 온 PR은 GitHub이 토큰을 읽기 전용으로 주므로 라벨은 바꾸지 않고 판정과 형식 확인만 한다 (잡 요약 "커밋 판정").
+  손으로 붙인 라벨이 판정과 다르면 경고한다 (합칠 때는 붙어 있는 라벨이 먼저).
+  처음에는 `pull_request_target`(포크 PR에도 쓰기 토큰)이었지만 GitHub이 2026-12-02부터 공개 저장소의 `pull_request_target`을
+  기본으로 막아 실행이 잡 없이 `startup_failure`로 끝났다 (PR #2가 라벨 없이 합쳐짐). 그래서 `pull_request`로 바꿨다.
 - 흐름: PR 합치기 → 기본 브랜치에 push된 그 커밋의 CI(`ci.yml`) 성공 → `bump.yml`(workflow_run) → plan 잡이 올릴 자리를 정하고 →
   release 잡이 버전 커밋·태그 → `release.yml`이 빌드·시험·공개 → Latest면 `pages.yml`이 그 태그의 홍보 페이지를 올린다.
 - 올릴 자리: 마지막 `vX.Y.Z` 태그 뒤 기본 브랜치의 커밋(`git rev-list --first-parent`: 합치기 커밋·squash 커밋·rebase한 커밋)마다
   GitHub의 "커밋에 연결된 PR"(`commits/<sha>/pulls`)로 PR을 찾고, 기본 브랜치에 합쳐진 PR만 번호로 하나씩 모아
-  라벨 가운데 가장 큰 자리 (major > minor > patch > none). 라벨이 없거나 여러 개인 PR이 하나라도 있으면 그 번호를 알리고 멈춘다:
-  그 PR에 라벨을 붙인 뒤 수동 실행(bump `auto`). 커밋이 300개를 넘으면 수동으로 고른다. 계산은 `tools/release_version.py bump-from-prs`.
+  라벨 가운데 가장 큰 자리 (major > minor > patch > none). 계산은 `tools/release_version.py bump-from-prs`.
+  릴리스 라벨이 없는 PR(`unlabeled-prs`)은 그 PR의 커밋(`pulls/<번호>/commits`, 라벨러와 같은 모양, 250개까지)을 받아
+  기본 브랜치의 스크립트로 라벨러와 같이 분류한다 (`--commits-dir`, 잡 요약에 "라벨 없음: 커밋 메시지로 정함", D54).
+  라벨이 여러 개이거나, 라벨이 없는데 커밋 메시지도 규칙에 맞지 않는 PR이 하나라도 있으면 그 번호를 알리고 멈춘다:
+  그 PR의 라벨을 하나만 남기거나 붙인 뒤 수동 실행(bump `auto`). 커밋이 300개를 넘으면 수동으로 고른다.
   1.0 전(마지막 태그가 `v0.x`이거나 아직 없음)에는 major를 minor로 바꿔 올린다 (`--last-tag`, 잡 요약에 적음).
 - 릴리스하지 않을 때: PR이 모두 `release:none`이거나 PR이 없으면 알리고 끝난다. 그때 마지막 릴리스 태그 뒤 `site/`(`site/tools` 빼고)가
   바뀌었으면 site 잡(`actions: write`만)이 `pages.yml`을 tag 없이 기본 브랜치에서 실행해 그 끝의 `site/`를 올린다. 마지막 릴리스 뒤에
@@ -1725,7 +1733,7 @@ PR을 합치면 릴리스한다 (D51). PR마다 릴리스 종류 라벨 `release
   없으면 0.0.0)을 그 자리만큼 올린 값. 수동으로 고른 major는 0.x에서도 1.0.0으로 간다.
 - 멈추는 경우 (잡 로그에 이유, 자동이면 알림만 남기고 성공으로 끝나는 것은 *): 기본 브랜치가 아닌 곳에서 실행, 실행한 커밋 뒤로 브랜치가 움직임*,
   실행한 커밋이 이 워크플로가 만든 릴리스 커밋이거나 이미 `vX.Y.Z` 태그가 붙음*, 그 커밋의 CI(push) 실행이 없거나 아직 실행 중이거나 성공이 아님,
-  합쳐진 PR이 없거나 모두 `release:none`*, 라벨이 맞지 않는 PR, 새 태그가 이미 있음, 새 버전이 Cargo.toml 버전보다 낮음, 홍보 페이지·요구사항의 최신 릴리스 표시를 못 찾음,
+  합쳐진 PR이 없거나 모두 `release:none`*, 라벨이 여러 개인 PR이나 라벨이 없는데 커밋 메시지도 규칙에 맞지 않는 PR, 새 태그가 이미 있음, 새 버전이 Cargo.toml 버전보다 낮음, 홍보 페이지·요구사항의 최신 릴리스 표시를 못 찾음,
   `docs/releases/next.md`와 `docs/releases/vX.Y.Z.md`가 둘 다 있음.
 - 릴리스 커밋 ("chore(release): vX.Y.Z", `github-actions[bot]`, v0.1.1까지는 "릴리스 vX.Y.Z"): `tools/release_version.py set`이 Cargo.toml `[package]` version 줄과 Cargo.lock의
   `name = "lmp"` version 줄만, `mark-latest`가 `site/index.html`의 최신 릴리스 표시(첫 화면 배지·바닥글의 `releases/tag/vX.Y.Z">vX.Y.Z</a>` 두 곳,
@@ -1776,9 +1784,11 @@ PR을 합치면 릴리스한다 (D51). PR마다 릴리스 종류 라벨 `release
   원격 태그·워크플로 확인, push, Release 실행)의 env에만 두고, 스크립트는 `env -u GH_TOKEN`으로 토큰 없이 돌린다.
   git에는 `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0`(extraheader)로 넘긴다 (`git -c`처럼 명령줄에 남지 않게).
   `concurrency`로 두 실행이 겹치지 않는다.
-- `labeler.yml`: `pull_request_target`(포크 PR에도 라벨을 붙이려면 쓰기 토큰이 필요)이라 기본 브랜치의 파일로 돌고, `contents: read`·
-  `pull-requests: write`만. checkout은 기본 브랜치(`github.sha`)이고 PR 쪽 코드는 받지도 실행하지도 않는다 (커밋 메시지만 API로 읽어 파일로
-  스크립트에 넘김, 셸 명령에 끼워 넣지 않음). 스크립트 단계에는 토큰이 없다. 잡 요약·오류에 넣는 커밋 제목은 제어 문자를 지운 한 줄.
+- `labeler.yml`: `pull_request`(D54)라 PR의 병합 커밋에 있는 워크플로와 `tools/release_version.py`(표준 라이브러리만)로 돈다.
+  빌드·의존성 설치는 없다. `contents: read`·`pull-requests: write`만이고, 같은 저장소의 PR(쓰기 권한이 있는 사람이 만든 것)에서만
+  라벨을 바꾼다. 포크 PR은 GitHub이 토큰을 읽기 전용으로 낮추므로 라벨을 바꾸지 않는다. 커밋 메시지는 API로 읽어 파일로
+  스크립트에 넘기고 셸 명령에 끼워 넣지 않는다. 스크립트 단계에는 토큰이 없다. 잡 요약·오류에 넣는 커밋 제목은 제어 문자를 지운 한 줄.
+  라벨이 PR 쪽 코드로 정해지므로 릴리스의 마지막 판단은 합친 뒤 기본 브랜치에서 도는 `bump.yml`이 한다 (라벨 없는 PR은 커밋으로).
 - `pages.yml`: `contents: read`·`pages: write`·`id-token: write`, checkout은 토큰을 남기지 않고 `site/`를 복사만 한다.
   release.yml의 site 잡은 `actions: write`만 갖고 저장소를 받지 않는다.
 - 최상위 `permissions: {}`(ci.yml은 `contents: read`). 저장소 코드(빌드 스크립트·테스트)를 돌리는 잡은 `contents: read`만,

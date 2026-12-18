@@ -1,8 +1,10 @@
-# 릴리스 만들기 (D48·D51·D53).
+# 릴리스 만들기 (D48·D51·D53·D54).
 # 자동: 기본 브랜치에 push된 커밋(PR 합치기)의 CI가 성공하면 돈다 (workflow_run). 마지막 vX.Y.Z 태그 뒤로 기본 브랜치에
 #   합쳐진 PR들의 릴리스 라벨(release:major·release:minor·release:patch·release:none, PR마다 정확히 하나) 가운데
 #   가장 큰 자리만큼 올린다. 라벨은 labeler.yml이 PR의 커밋 메시지(Conventional Commits, AGENTS.md)로 붙인다 (D52).
-#   라벨을 붙인 PR을 사람이 합치는 것이 외부 공개 확인이다 (D27·D51). 라벨이 없거나 여러 개인 PR이 있으면 멈춘다.
+#   라벨을 붙인 PR을 사람이 합치는 것이 외부 공개 확인이다 (D27·D51). 라벨이 없는 PR(라벨러가 실패했거나 포크 PR)은
+#   그 PR의 커밋 메시지를 기본 브랜치의 tools/release_version.py로 분류해 정한다 (D54). 라벨이 여러 개이거나,
+#   라벨이 없는데 커밋 메시지도 규칙에 맞지 않는 PR이 있으면 멈춘다.
 #   1.0 전(마지막 태그가 v0.x이거나 없음)에는 major도 minor만큼 올린다 (D53).
 #   PR이 모두 release:none이거나 PR 없이 push한 커밋만 있으면 릴리스하지 않는다. 그때 마지막 릴리스 뒤 site/가
 #   바뀌었으면 기본 브랜치의 site/를 홍보 페이지로 배포한다 (site 잡: pages.yml, D53).
@@ -73,7 +75,7 @@ jobs:
     permissions:
       contents: read        # checkout, 태그, 브랜치 끝
       actions: read         # CI 실행 결과
-      pull-requests: read   # 커밋에 연결된 PR과 라벨
+      pull-requests: read   # 커밋에 연결된 PR과 라벨, 라벨 없는 PR의 커밋
     outputs:
       sha: ${{ steps.decide.outputs.sha }}
       bump: ${{ steps.decide.outputs.bump }}
@@ -188,10 +190,27 @@ jobs:
             gh api "repos/$GH_REPO/commits/$c/pulls" \
               --jq '[.[] | {number, title, url: .html_url, merged_at, base: .base.ref, labels: [.labels[].name]}]' >>"$RUNNER_TEMP/prs.json"
           done <"$RUNNER_TEMP/commits"
+          # 릴리스 라벨이 없는 PR은 그 PR의 커밋 메시지로 정한다 (D54). 그 PR들의 커밋을 받아 둔다 (labeler.yml과 같은 모양, 250개까지).
           # 스크립트에는 토큰을 넘기지 않는다.
+          env -u GH_TOKEN python3 -I tools/release_version.py unlabeled-prs --prs-file "$RUNNER_TEMP/prs.json" \
+            --base "$DEFAULT_BRANCH" >"$RUNNER_TEMP/unlabeled" || {
+            echo "::error::합쳐진 PR 목록을 읽지 못했습니다 (위 문구 참고)."
+            exit 1
+          }
+          mkdir -p "$RUNNER_TEMP/pr-commits"
+          while read -r n; do
+            case "$n" in ''|*[!0-9]*) echo "::error::PR 번호가 뜻밖입니다: $n"; exit 1 ;; esac
+            echo "::notice::PR #$n 에 릴리스 라벨이 없어 커밋 메시지로 자리를 정합니다."
+            : >"$RUNNER_TEMP/pr-commits/$n.json"
+            for page in 1 2 3; do
+              gh api "repos/$GH_REPO/pulls/$n/commits?per_page=100&page=$page" \
+                --jq '[.[] | {sha, message: .commit.message, parents: (.parents | length)}]' >>"$RUNNER_TEMP/pr-commits/$n.json"
+            done
+          done <"$RUNNER_TEMP/unlabeled"
           # --last-tag: 1.0 전이면 major 대신 minor (D53).
           bump="$(env -u GH_TOKEN python3 -I tools/release_version.py bump-from-prs --prs-file "$RUNNER_TEMP/prs.json" \
-            --base "$DEFAULT_BRANCH" --last-tag "$prev" --summary-out "$RUNNER_TEMP/prs.md")" || {
+            --base "$DEFAULT_BRANCH" --last-tag "$prev" --commits-dir "$RUNNER_TEMP/pr-commits" \
+            --summary-out "$RUNNER_TEMP/prs.md")" || {
             cat "$RUNNER_TEMP/prs.md" 2>/dev/null || true
             echo "::error::올릴 자리를 정하지 못했습니다 (위 문구 참고)."
             exit 1
