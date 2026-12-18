@@ -1749,6 +1749,7 @@ t_top_click_no_shift() {   # 결함 B2: 문서 맨 위에서 위쪽 원문 줄�
 
 t_fence_deferred() {   # 결함 B3, NFR-3: 구조가 크게 바뀌는 입력은 보이는 곳만 먼저, 나머지는 유휴 시간에 — 결과는 같아야 한다
   new_case fence_deferred
+  printf '[appearance]\nfold_code_lines = 0\n' | write_config   # 끝의 닫지 않은 45줄 블록이 접히지 않게 (MD-14): 이 시험은 미뤄 칠하기만 본다
   # 50줄마다 펜스: 맨 위에 펜스를 열면 아래쪽 펜스의 열고 닫힘이 모두 뒤집힌다 (원문 줄은 맨 위 몇 줄뿐).
   fence_doc() { local i; for i in $(seq 400); do if (( i % 50 == 5 )); then echo '```'; else printf '줄 %d **굵게**\n' "$i"; fi; done; }
   fence_doc >"$T/p.md"
