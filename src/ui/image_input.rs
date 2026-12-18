@@ -775,11 +775,11 @@ impl ImageInput {
         }
         let d = gtk::FileDialog::builder()
             .title(match kind {
-                Chooser::Images => "이미지 넣기",
-                Chooser::Files => "파일 넣기",
+                Chooser::Images => "이미지 삽입",
+                Chooser::Files => "파일 삽입",
             })
             .modal(true)
-            .accept_label("넣기")
+            .accept_label("삽입")
             .build();
         if kind == Chooser::Images {
             let filter = gtk::FileFilter::new();

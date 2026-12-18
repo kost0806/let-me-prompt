@@ -746,7 +746,7 @@ impl SettingsWindow {
 
         // UPD-5: 편집 창의 하루 한 번 업데이트 확인.
         let upd = switch(cfg.update_check);
-        upd.update_property(&[gtk::accessible::Property::Label("새 버전 확인")]);
+        upd.update_property(&[gtk::accessible::Property::Label("업데이트 확인")]);
         {
             let w = Rc::downgrade(self);
             upd.connect_active_notify(move |sw| {
@@ -757,9 +757,9 @@ impl SettingsWindow {
             });
         }
         let upd_row = row(
-            "새 버전 확인",
+            "업데이트 확인",
             Some(&sub(
-                "편집 창이 하루 한 번 GitHub에서 확인하고 안내 줄에 알립니다 (lmp update로 바꿈)",
+                "편집 창이 하루 한 번 GitHub에서 확인하고 상태 표시줄에 알립니다 (lmp update로 업데이트)",
             )),
             &upd,
         );
@@ -1088,7 +1088,7 @@ impl SettingsWindow {
             Field::FileMaxLines,
         );
         let lines_row = row("줄 수 한도", None, &lines_drop);
-        section("파일 넣기", &[mode_row, bytes_row, lines_row])
+        section("파일 삽입", &[mode_row, bytes_row, lines_row])
     }
 
     /// 값 목록 드롭다운. 설정 값이 목록에 없으면 끼워 넣는다.
