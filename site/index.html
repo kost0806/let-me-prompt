@@ -7,9 +7,9 @@
 <meta name="referrer" content="no-referrer">
 <title data-ko="Let Me Prompt (lmp) · 터미널 에이전트를 위한 팝업 마크다운 에디터" data-en="Let Me Prompt (lmp) · A pop-up Markdown editor for terminal agents">Let Me Prompt (lmp) · 터미널 에이전트를 위한 팝업 마크다운 에디터</title>
 <meta name="description" data-i18n="content"
-  data-ko-content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 GTK4 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 넣기, @ 경로 자동 완성, 찾기·바꾸기, 한글 입력, 프롬프트 기록. 리눅스 전용."
+  data-ko-content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 GTK4 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 삽입, @ 경로 자동 완성, 찾기·바꾸기, 한글 입력, 프롬프트 기록. 리눅스 전용."
   data-en-content="A lightweight GTK4 Markdown editor that pops up when you press Ctrl+G in Claude Code or Codex CLI. Live preview, syntax highlighting, file insert, @ path completion, find and replace, Korean input, prompt history. Linux only."
-  content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 GTK4 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 넣기, @ 경로 자동 완성, 찾기·바꾸기, 한글 입력, 프롬프트 기록. 리눅스 전용.">
+  content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 GTK4 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 삽입, @ 경로 자동 완성, 찾기·바꾸기, 한글 입력, 프롬프트 기록. 리눅스 전용.">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1e1e22" media="(prefers-color-scheme: dark)">
@@ -19,7 +19,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Let Me Prompt">
 <meta property="og:title" content="Let Me Prompt (lmp)">
-<meta property="og:description" content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 넣기, @ 경로 자동 완성, 찾기·바꾸기, 한글 입력, 프롬프트 기록. 리눅스 전용.">
+<meta property="og:description" content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 삽입, @ 경로 자동 완성, 찾기·바꾸기, 한글 입력, 프롬프트 기록. 리눅스 전용.">
 <meta property="og:url" content="https://kost0806.github.io/let-me-prompt/">
 <meta property="og:image" content="https://kost0806.github.io/let-me-prompt/img/og.png">
 <meta property="og:image:width" content="1200">
@@ -48,7 +48,7 @@
     <nav class="nav" data-i18n="aria-label" data-ko-aria-label="주 메뉴" data-en-aria-label="Main" aria-label="주 메뉴">
       <a href="#why"><span class="ko">왜 필요한가</span><span class="en">Why</span></a>
       <a href="#features"><span class="ko">기능</span><span class="en">Features</span></a>
-      <a href="#keys"><span class="ko">키</span><span class="en">Keys</span></a>
+      <a href="#keys"><span class="ko">단축키</span><span class="en">Keys</span></a>
       <a href="#install"><span class="ko">설치</span><span class="en">Install</span></a>
       <a href="#requirements"><span class="ko">요구 사항</span><span class="en">Requirements</span></a>
     </nav>
@@ -126,7 +126,7 @@
         </div>
       </div>
       <figcaption class="caption" id="demo-caption">
-        <span class="ko">실제 lmp 창에서 녹화했습니다. 빈 문서에 한글 마크다운을 치면, 줄을 옮길 때마다 그 줄이 제목·굵게·체크박스·표로 바뀝니다.</span>
+        <span class="ko">실제 lmp 창에서 녹화했습니다. 빈 문서에 한글 마크다운을 입력하면, 커서가 다음 줄로 넘어갈 때마다 방금 쓴 줄이 제목·굵게·체크박스·표로 렌더링됩니다.</span>
         <span class="en">Recorded from the real lmp window: Korean Markdown is typed into an empty document, and each line turns into a heading, bold text, checkboxes or a table once the cursor moves on.</span>
       </figcaption>
     </figure>
@@ -139,7 +139,7 @@
     <p class="eyebrow"><span class="ko">왜 필요한가</span><span class="en">Why</span></p>
     <h2><span class="ko">터미널 안 vi 대신, 따로 뜨는 편집 창</span><span class="en">A separate window instead of vi inside the terminal</span></h2>
     <p class="section-lead">
-      <span class="ko">에이전트 입력창에서 <kbd>Ctrl+G</kbd>를 누르면 <code>$VISUAL</code>(없으면 <code>$EDITOR</code>)에 등록한 에디터가 열립니다. 보통은 터미널 안에서 도는 vi나 nano라서, 한글로 길게 쓰고 고치기가 번거롭습니다.</span>
+      <span class="ko">에이전트 입력창에서 <kbd>Ctrl+G</kbd>를 누르면 <code>$VISUAL</code>(없으면 <code>$EDITOR</code>)에 등록한 에디터가 열립니다. 보통은 터미널 안에서 실행되는 vi나 nano라서, 한글로 길게 쓰고 고치기가 번거롭습니다.</span>
       <span class="en">Pressing <kbd>Ctrl+G</kbd> in the agent prompt opens the editor set in <code>$VISUAL</code> (or <code>$EDITOR</code>). Usually that is vi or nano running inside the terminal, which makes writing and revising long prompts awkward — especially in Korean.</span>
     </p>
     <div class="compare">
@@ -151,7 +151,7 @@
         <ul>
           <li><span class="ko">모드 전환과 한글 입력기 전환을 번갈아 해야 합니다.</span><span class="en">You juggle editor modes and input-method switching.</span></li>
           <li><span class="ko">마크다운은 기호 그대로 보여서 표나 목록 모양을 머릿속으로 그려야 합니다.</span><span class="en">Markdown stays as raw symbols; you picture tables and lists in your head.</span></li>
-          <li><span class="ko">지난번에 쓴 프롬프트를 다시 쓰려면 직접 찾아야 합니다.</span><span class="en">Reusing an earlier prompt means digging it up yourself.</span></li>
+          <li><span class="ko">지난번에 쓴 프롬프트를 재사용하려면 직접 찾아야 합니다.</span><span class="en">Reusing an earlier prompt means digging it up yourself.</span></li>
         </ul>
       </div>
       <div class="card after">
@@ -175,21 +175,21 @@
     <p class="eyebrow"><span class="ko">기능</span><span class="en">Features</span></p>
     <h2><span class="ko">작고 빠르게, 쓰는 데만 집중</span><span class="en">Small, quick, and focused on writing</span></h2>
     <p class="section-lead">
-      <span class="ko">실행 파일 하나이고, 시스템 GTK 4 말고는 필요한 것이 없습니다. 파일에는 언제나 직접 친 마크다운 원문이 그대로 저장됩니다.</span>
+      <span class="ko">단일 실행 파일이며, 시스템 GTK 4 외에는 의존성이 없습니다. 파일에는 항상 입력한 마크다운 원문 그대로 저장됩니다.</span>
       <span class="en">A single executable that needs nothing but the system GTK 4. The file always gets exactly the Markdown you typed.</span>
     </p>
 
     <div class="feature">
       <div>
-        <h3><span class="ko">라이브 프리뷰와 표 격자</span><span class="en">Live preview with table grids</span></h3>
+        <h3><span class="ko">라이브 프리뷰와 표 렌더링</span><span class="en">Live preview with table grids</span></h3>
         <p><span class="ko">커서가 있는 줄(코드 블록과 표는 블록 전체)만 원문으로, 나머지는 렌더링된 모양으로 보여 줍니다. 줄이 바뀌어도 커서는 같은 원문 위치에 있습니다.</span>
           <span class="en">Only the cursor line (or the whole block for code and tables) is shown as raw Markdown; the rest is rendered. The cursor stays on the same source position as lines switch.</span></p>
         <ul>
           <li><span class="ko">제목, 굵게·기울임, 인라인 코드, 코드 블록</span><span class="en">Headings, bold/italic, inline code, code blocks</span></li>
           <li><span class="ko">목록과 체크박스 (상자를 누르면 체크)</span><span class="en">Lists and checkboxes (click the box to toggle)</span></li>
-          <li><span class="ko">GFM 표를 격자로 그리기</span><span class="en">GFM tables drawn as a grid</span></li>
-          <li><span class="ko">밝은·어두운 테마 (시스템 설정을 따르거나 직접 고르기)</span><span class="en">Light and dark themes (follow the system or pick one)</span></li>
-          <li><span class="ko">안내 줄 왼쪽에 <code>마크다운 · 12줄 · 340자</code>, 글을 선택하면 <code>(선택 25자)</code>도 (공백은 세고 줄바꿈은 세지 않음)</span><span class="en">Line and character counts on the left of the hint bar (<code>마크다운 · 12줄 · 340자</code>), plus the selection's count when text is selected (spaces count, line breaks do not)</span></li>
+          <li><span class="ko">GFM 표 렌더링</span><span class="en">GFM tables drawn as a grid</span></li>
+          <li><span class="ko">밝은·어두운 테마 (시스템 설정을 따르거나 직접 선택)</span><span class="en">Light and dark themes (follow the system or pick one)</span></li>
+          <li><span class="ko">상태 표시줄 왼쪽에 <code>마크다운 · 12줄 · 340자</code>, 글을 선택하면 <code>(선택 25자)</code>도 (공백은 세고 줄바꿈은 세지 않음)</span><span class="en">Line and character counts on the left of the hint bar (<code>마크다운 · 12줄 · 340자</code>), plus the selection's count when text is selected (spaces count, line breaks do not)</span></li>
         </ul>
       </div>
       <figure class="shot">
@@ -210,7 +210,7 @@
 
     <div class="feature flip">
       <div>
-        <h3><span class="ko">기록과 다시 쓰기 <kbd>Ctrl+R</kbd></span><span class="en">History and reuse <kbd>Ctrl+R</kbd></span></h3>
+        <h3><span class="ko">기록과 재사용 <kbd>Ctrl+R</kbd></span><span class="en">History and reuse <kbd>Ctrl+R</kbd></span></h3>
         <p><span class="ko">저장하고 닫았든 버리고 닫았든, 닫을 때마다 마지막 내용을 기록에 남깁니다. 에이전트가 넘긴 임시 파일이 사라져도 쓴 글을 잃지 않습니다.</span>
           <span class="en">Whether you save or discard, the last content is kept in history each time the window closes — so nothing is lost even if the agent's temporary file disappears.</span></p>
         <ul>
@@ -223,9 +223,9 @@
         <div class="stage">
           <div class="window">
             <img class="for-light" src="img/history-light.webp" srcset="img/history-light.webp 1x, img/history-light@2x.webp 2x" width="630" height="510" loading="lazy" decoding="async"
-              data-i18n="alt" data-ko-alt="lmp 기록 패널. 위에 검색 창, 왼쪽에 지난 프롬프트 목록, 오른쪽에 고른 항목의 미리 보기와 넣기 버튼"
+              data-i18n="alt" data-ko-alt="lmp 기록 패널. 위에 검색 창, 왼쪽에 지난 프롬프트 목록, 오른쪽에 선택한 항목의 미리 보기와 넣기 버튼"
               data-en-alt="The lmp history panel: a search box on top, past prompts on the left, and a preview with insert buttons on the right"
-              alt="lmp 기록 패널. 위에 검색 창, 왼쪽에 지난 프롬프트 목록, 오른쪽에 고른 항목의 미리 보기와 넣기 버튼">
+              alt="lmp 기록 패널. 위에 검색 창, 왼쪽에 지난 프롬프트 목록, 오른쪽에 선택한 항목의 미리 보기와 넣기 버튼">
             <img class="for-dark" src="img/history-dark.webp" srcset="img/history-dark.webp 1x, img/history-dark@2x.webp 2x" width="630" height="510" loading="lazy" decoding="async"
               data-i18n="alt" data-ko-alt="어두운 테마의 lmp 기록 패널"
               data-en-alt="The lmp history panel in the dark theme"
@@ -238,11 +238,11 @@
     <div class="feature">
       <div>
         <h3><span class="ko">이미지 붙여넣기 <kbd>Ctrl+V</kbd></span><span class="en">Paste images <kbd>Ctrl+V</kbd></span></h3>
-        <p><span class="ko">클립보드의 이미지를 <code>~/.cache/lmp/images/</code>에 PNG로 저장하고, 커서 자리에 절대 경로 마크다운 링크를 넣습니다. 파일 경로로 이미지를 읽는 에이전트에 그대로 넘길 수 있습니다.</span>
+        <p><span class="ko">클립보드의 이미지를 <code>~/.cache/lmp/images/</code>에 PNG로 저장하고, 커서 위치에 절대 경로 마크다운 링크를 넣습니다. 파일 경로로 이미지를 읽는 에이전트에 그대로 넘길 수 있습니다.</span>
           <span class="en">A clipboard image is saved as PNG under <code>~/.cache/lmp/images/</code> and a Markdown link with its absolute path goes in at the cursor, ready to hand to agents that read images from file paths.</span></p>
         <ul>
           <li><span class="ko">이미지 줄은 썸네일로, 커서가 들어가면 원문 링크로</span><span class="en">Image lines show as thumbnails; the raw link appears when the cursor enters</span></li>
-          <li><span class="ko">파일을 끌어다 놓거나 상단 바의 이미지 버튼으로 골라도 복사해서 넣기</span><span class="en">Drag a file in, or pick one with the image button; it is copied in</span></li>
+          <li><span class="ko">파일을 끌어다 놓거나 상단 바의 이미지 버튼으로 선택해도 복사해서 넣기</span><span class="en">Drag a file in, or pick one with the image button; it is copied in</span></li>
           <li><span class="ko">넣은 직후 <kbd>Ctrl+Z</kbd>로 링크 되돌리기, 보관 기간(기본 7일)이 지난 이미지는 정리</span><span class="en"><kbd>Ctrl+Z</kbd> right after removes the link; images older than the retention period (7 days by default) are cleaned up</span></li>
           <li><span class="ko">에이전트가 작업 폴더 밖 파일을 읽지 못하는 환경이면 저장 위치를 프로젝트 폴더로: 작업 폴더의 <code>.lmp/images/</code>에 저장하고, 처음 만들 때 git이 무시하도록 <code>.gitignore</code>도 함께</span><span class="en">If your agent cannot read files outside the working directory, set the location to the project folder: images go to <code>.lmp/images/</code> there, with a <code>.gitignore</code> created the first time so git ignores them</span></li>
         </ul>
@@ -270,10 +270,10 @@
           <span class="en">Name the language on the fence (<code>```rust</code>, <code>```py</code>, <code>```sh</code>) and keywords, strings, comments, numbers, types and function names each get a color. The colors stay when the cursor enters the block and it switches to raw text.</span></p>
         <ul>
           <li><span class="ko">16개 언어: Rust, Python, JavaScript, TypeScript, JSON, TOML, YAML, 셸, Go, C, C++, Java, SQL, HTML, CSS, diff</span><span class="en">16 languages: Rust, Python, JavaScript, TypeScript, JSON, TOML, YAML, shell, Go, C, C++, Java, SQL, HTML, CSS, diff</span></li>
-          <li><span class="ko"><code>js</code>, <code>ts</code>, <code>py</code>, <code>yml</code> 같은 줄임말도 알아봄</span><span class="en">Short names such as <code>js</code>, <code>ts</code>, <code>py</code> and <code>yml</code> work too</span></li>
+          <li><span class="ko"><code>js</code>, <code>ts</code>, <code>py</code>, <code>yml</code> 같은 약어도 인식</span><span class="en">Short names such as <code>js</code>, <code>ts</code>, <code>py</code> and <code>yml</code> work too</span></li>
           <li><span class="ko">밝은·어두운 테마에 맞춘 차분한 색, 설정에서 끌 수 있음</span><span class="en">Muted colors tuned for both themes; can be turned off in settings</span></li>
           <li><span class="ko">30줄보다 긴 블록은 커서가 밖에 있을 때 앞 5줄과 “⋯ N줄 더 보기” 막대로 접어 보이고, 커서가 들어가거나 막대를 누르면 펼침 (기준 줄 수는 설정에서, 0이면 끔)</span><span class="en">Blocks longer than 30 lines fold to their first 5 lines and a “⋯ N줄 더 보기” (N more lines) bar while the cursor is outside; move the cursor in or click the bar to unfold (the threshold is a setting; 0 turns it off)</span></li>
-          <li><span class="ko">색은 화면에만 칠하고, 파일에는 친 원문만 저장</span><span class="en">Colors are on screen only; the file keeps exactly what you typed</span></li>
+          <li><span class="ko">강조는 화면에만 표시하고, 파일에는 입력한 원문만 저장</span><span class="en">Colors are on screen only; the file keeps exactly what you typed</span></li>
         </ul>
       </div>
       <figure class="shot">
@@ -294,13 +294,13 @@
 
     <div class="feature">
       <div>
-        <h3><span class="ko">파일 넣기 <kbd>Ctrl+O</kbd></span><span class="en">Insert files <kbd>Ctrl+O</kbd></span></h3>
-        <p><span class="ko">로그, 설정, 코드 조각을 보여 주려고 파일을 열어 복사할 필요가 없습니다. 고른 파일의 경로 한 줄과 내용을 담은 코드 블록이 커서 자리에 들어가고, 언어는 확장자를 보고 정하므로 바로 색이 입혀집니다.</span>
+        <h3><span class="ko">파일 삽입 <kbd>Ctrl+O</kbd></span><span class="en">Insert files <kbd>Ctrl+O</kbd></span></h3>
+        <p><span class="ko">로그, 설정, 코드 조각을 보여 주려고 파일을 열어 복사할 필요가 없습니다. 선택한 파일의 경로 한 줄과, 내용을 담은 코드 블록이 커서 위치에 삽입됩니다. 언어는 확장자로 판별해 바로 문법 강조가 적용됩니다.</span>
           <span class="en">No more opening a file just to copy a log, a config or a code snippet. The file's path goes in at the cursor, followed by its contents in a code block; the language comes from the extension, so it is highlighted right away.</span></p>
         <ul>
           <li><span class="ko">상단 바 파일 버튼, <kbd>Ctrl+O</kbd>, 끌어다 놓기, 파일 관리자에서 복사한 파일 붙여넣기</span><span class="en">The file button in the top bar, <kbd>Ctrl+O</kbd>, drag and drop, or pasting files copied in a file manager</span></li>
           <li><span class="ko">내용 대신 Claude Code·Codex가 읽는 <code>@/경로</code> 참조만 넣도록 설정 가능. <kbd>Shift</kbd>를 누른 채 넣으면 반대 방식으로</span><span class="en">Or insert just an <code>@/path</code> reference that Claude Code and Codex read; hold <kbd>Shift</kbd> to use the other mode</span></li>
-          <li><span class="ko">UTF-8 텍스트만, 기본 256KB·5,000줄까지 (설정에서 512KB·20,000줄까지). 넘으면 안내 줄의 [경로만 넣기]로</span><span class="en">UTF-8 text only, up to 256&nbsp;KB or 5,000 lines by default (512&nbsp;KB / 20,000 lines max in settings); beyond that, [Insert path only] in the hint bar</span></li>
+          <li><span class="ko">UTF-8 텍스트만, 기본 256KB·5,000줄까지 (설정에서 512KB·20,000줄까지). 넘으면 상태 표시줄의 [경로만 넣기]로</span><span class="en">UTF-8 text only, up to 256&nbsp;KB or 5,000 lines by default (512&nbsp;KB / 20,000 lines max in settings); beyond that, [Insert path only] in the hint bar</span></li>
           <li><span class="ko"><kbd>Ctrl+Z</kbd> 한 번에 넣은 것 전체를 되돌리고, 원본 파일은 읽기만 함</span><span class="en">One <kbd>Ctrl+Z</kbd> undoes the whole insert; the original file is only read</span></li>
         </ul>
       </div>
@@ -308,9 +308,9 @@
         <div class="stage">
           <div class="window">
             <img class="for-light" src="img/file-light.webp" srcset="img/file-light.webp 1x, img/file-light@2x.webp 2x" width="630" height="510" loading="lazy" decoding="async"
-              data-i18n="alt" data-ko-alt="밝은 테마의 lmp 창. 문장 안에 @/home/you/project/retry.toml 참조가 들어가 있고, 그 아래 retry.py의 경로 줄과 내용이 문법 강조된 Python 코드 블록으로 들어가 있다. 안내 줄에 파일 내용을 넣었다는 알림과 Ctrl+Z 되돌리기가 보인다"
+              data-i18n="alt" data-ko-alt="밝은 테마의 lmp 창. 문장 안에 @/home/you/project/retry.toml 참조가 들어가 있고, 그 아래 retry.py의 경로 줄과 내용이 문법 강조된 Python 코드 블록으로 들어가 있다. 상태 표시줄에 파일 내용을 넣었다는 알림과 Ctrl+Z 되돌리기가 보인다"
               data-en-alt="lmp in the light theme: a sentence contains an @/home/you/project/retry.toml reference, followed by the path of retry.py and its contents as a highlighted Python code block. The hint bar confirms the insert and offers Ctrl+Z to undo"
-              alt="밝은 테마의 lmp 창. 문장 안에 @/home/you/project/retry.toml 참조가 들어가 있고, 그 아래 retry.py의 경로 줄과 내용이 문법 강조된 Python 코드 블록으로 들어가 있다. 안내 줄에 파일 내용을 넣었다는 알림과 Ctrl+Z 되돌리기가 보인다">
+              alt="밝은 테마의 lmp 창. 문장 안에 @/home/you/project/retry.toml 참조가 들어가 있고, 그 아래 retry.py의 경로 줄과 내용이 문법 강조된 Python 코드 블록으로 들어가 있다. 상태 표시줄에 파일 내용을 넣었다는 알림과 Ctrl+Z 되돌리기가 보인다">
             <img class="for-dark" src="img/file-dark.webp" srcset="img/file-dark.webp 1x, img/file-dark@2x.webp 2x" width="630" height="510" loading="lazy" decoding="async"
               data-i18n="alt" data-ko-alt="어두운 테마의 lmp 창. @/경로 참조 한 줄과, 경로 줄 아래 Python 코드 블록으로 넣은 파일 내용"
               data-en-alt="lmp in the dark theme: an @/path reference, and a file inserted as its path plus a Python code block"
@@ -323,12 +323,12 @@
     <div class="feature flip">
       <div>
         <h3><span class="ko">찾기·바꾸기 <kbd>Ctrl+F</kbd> <kbd>Ctrl+H</kbd></span><span class="en">Find and replace <kbd>Ctrl+F</kbd> <kbd>Ctrl+H</kbd></span></h3>
-        <p><span class="ko">긴 프롬프트에서 고칠 낱말을 눈으로 찾을 필요가 없습니다. 편집 영역 오른쪽 위에 상자가 뜨고, 글을 밀어 내지 않은 채 결과를 칠해 보여 줍니다. 렌더링된 모양이 아니라 파일에 저장되는 마크다운 원문에서 찾으므로 바꾼 결과가 그대로 저장됩니다.</span>
+        <p><span class="ko">긴 프롬프트에서 고칠 단어를 일일이 찾을 필요가 없습니다. 편집 영역 오른쪽 위에 검색창이 뜨고, 본문을 밀어내지 않은 채 검색 결과를 강조 표시합니다. 렌더링된 모양이 아니라 파일에 저장되는 마크다운 원문에서 찾으므로 바꾼 결과가 그대로 저장됩니다.</span>
           <span class="en">No more scanning a long prompt for the word you want to change. A box opens at the top right of the editor and highlights every match without pushing the text around. It searches the Markdown source that is saved to the file, not the rendered text, so what you replace is exactly what gets saved.</span></p>
         <ul>
-          <li><span class="ko">굵은 글, 목록, 격자로 보이는 표 칸 안의 결과도 노란 배경으로. 지금 결과는 선택 상태로 보이고 상자에 가리면 아래로 내려 줌</span><span class="en">Matches in bold text, lists and table grids all get a yellow background; the current one is selected and moved out from under the box</span></li>
-          <li><span class="ko"><kbd>Enter</kbd> 다음 · <kbd>Shift+Enter</kbd> 이전, 기본은 대소문자 무시(<code>Aa</code>로 가림), 한 줄을 선택한 채 열면 그 글로 찾기</span><span class="en"><kbd>Enter</kbd> next, <kbd>Shift+Enter</kbd> previous; case-insensitive by default (<code>Aa</code> to match case); open it with a one-line selection to search for that text</span></li>
-          <li><span class="ko"><kbd>Tab</kbd>으로 바꿀 글 칸, <kbd>Enter</kbd>는 바꾸고 다음. [모두 바꾸기]는 <kbd>Ctrl+Z</kbd> 한 번에 되돌림</span><span class="en"><kbd>Tab</kbd> to the replacement field, where <kbd>Enter</kbd> replaces and moves on; one <kbd>Ctrl+Z</kbd> undoes [Replace all]</span></li>
+          <li><span class="ko">굵은 글, 목록, 표 셀 안의 결과도 노란 배경으로 강조. 현재 결과는 선택 상태로 표시되고, 검색창에 가려지면 보이도록 스크롤</span><span class="en">Matches in bold text, lists and table grids all get a yellow background; the current one is selected and moved out from under the box</span></li>
+          <li><span class="ko"><kbd>Enter</kbd> 다음 · <kbd>Shift+Enter</kbd> 이전, 기본은 대소문자 무시(<code>Aa</code>로 구분), 한 줄을 선택한 채 열면 그 글로 찾기</span><span class="en"><kbd>Enter</kbd> next, <kbd>Shift+Enter</kbd> previous; case-insensitive by default (<code>Aa</code> to match case); open it with a one-line selection to search for that text</span></li>
+          <li><span class="ko"><kbd>Tab</kbd>으로 바꿀 내용 칸, <kbd>Enter</kbd>는 바꾸고 다음. [모두 바꾸기]는 <kbd>Ctrl+Z</kbd> 한 번에 되돌림</span><span class="en"><kbd>Tab</kbd> to the replacement field, where <kbd>Enter</kbd> replaces and moves on; one <kbd>Ctrl+Z</kbd> undoes [Replace all]</span></li>
           <li><span class="ko">한글을 조합하는 중의 <kbd>Enter</kbd>는 확정만, <kbd>Esc</kbd>로는 닫히지 않음 (같은 단축키를 한 번 더)</span><span class="en">While composing Hangul, <kbd>Enter</kbd> only commits the syllable; <kbd>Esc</kbd> never closes it (press the shortcut again)</span></li>
         </ul>
       </div>
@@ -336,13 +336,13 @@
         <div class="stage">
           <div class="window">
             <img class="for-light" src="img/find-light.webp" srcset="img/find-light.webp 1x, img/find-light@2x.webp 2x" width="630" height="510" loading="lazy" decoding="async"
-              data-i18n="alt" data-ko-alt="밝은 테마의 lmp 창. 오른쪽 위 찾기·바꾸기 상자에 찾을 글 만료, 바꿀 글 기한, 결과 1/4가 보인다. 굵은 글, 문장, 목록, 표 칸 안의 만료가 노란 배경으로 칠해져 있고 첫 결과는 선택 상태다"
+              data-i18n="alt" data-ko-alt="밝은 테마의 lmp 창. 오른쪽 위 검색창에 찾을 내용 만료, 바꿀 내용 기한, 결과 1/4가 보인다. 굵은 글, 문장, 목록, 표 셀 안의 만료가 노란 배경으로 강조 표시되어 있고 첫 결과는 선택 상태다"
               data-en-alt="lmp in the light theme: the find and replace box at the top right shows the search 만료, the replacement 기한 and 1/4 matches. Matches in bold text, a sentence, a list item and a table cell have a yellow background; the first one is selected"
-              alt="밝은 테마의 lmp 창. 오른쪽 위 찾기·바꾸기 상자에 찾을 글 만료, 바꿀 글 기한, 결과 1/4가 보인다. 굵은 글, 문장, 목록, 표 칸 안의 만료가 노란 배경으로 칠해져 있고 첫 결과는 선택 상태다">
+              alt="밝은 테마의 lmp 창. 오른쪽 위 검색창에 찾을 내용 만료, 바꿀 내용 기한, 결과 1/4가 보인다. 굵은 글, 문장, 목록, 표 셀 안의 만료가 노란 배경으로 강조 표시되어 있고 첫 결과는 선택 상태다">
             <img class="for-dark" src="img/find-dark.webp" srcset="img/find-dark.webp 1x, img/find-dark@2x.webp 2x" width="630" height="510" loading="lazy" decoding="async"
-              data-i18n="alt" data-ko-alt="어두운 테마의 lmp 창. 찾기·바꾸기 상자와, 문장·목록·표 칸 안에 칠해진 찾은 결과"
+              data-i18n="alt" data-ko-alt="어두운 테마의 lmp 창. 검색창과, 문장·목록·표 셀 안에 강조 표시된 검색 결과"
               data-en-alt="lmp in the dark theme: the find and replace box and highlighted matches in a sentence, a list item and a table cell"
-              alt="어두운 테마의 lmp 창. 찾기·바꾸기 상자와, 문장·목록·표 칸 안에 칠해진 찾은 결과">
+              alt="어두운 테마의 lmp 창. 검색창과, 문장·목록·표 셀 안에 강조 표시된 검색 결과">
           </div>
         </div>
       </figure>
@@ -351,12 +351,12 @@
     <div class="feature">
       <div>
         <h3><span class="ko"><code>@</code> 파일 경로 자동 완성</span><span class="en"><code>@</code> file path completion</span></h3>
-        <p><span class="ko">Claude Code·Codex 입력창처럼 <code>@</code>를 치고 글자를 이어 치면 커서 아래에 작업 폴더(보통 에이전트를 실행한 프로젝트 폴더)의 파일·폴더 목록이 뜹니다. 경로를 외워 치거나 터미널에서 복사해 올 필요가 없습니다.</span>
+        <p><span class="ko">Claude Code·Codex 입력창처럼 <code>@</code> 뒤에 글자를 이어서 입력하면 커서 아래에 작업 폴더(보통 에이전트를 실행한 프로젝트 폴더)의 파일·폴더 목록이 뜹니다. 경로를 외워서 입력하거나 터미널에서 복사해 올 필요가 없습니다.</span>
           <span class="en">Just like the Claude Code and Codex prompt, type <code>@</code> and a few letters and a list of files and folders from the working directory (usually the project the agent runs in) opens below the cursor. No need to remember paths or copy them from the terminal.</span></p>
         <ul>
-          <li><span class="ko"><kbd>↑</kbd>/<kbd>↓</kbd>로 고르고 <kbd>Enter</kbd>·<kbd>Tab</kbd>으로 넣기, <kbd>Esc</kbd>는 목록만 닫기. 파일이면 <code>@src/main.rs</code>와 공백, 폴더면 <code>@src/</code>까지 넣고 그 안에서 이어 고름</span><span class="en">Pick with <kbd>↑</kbd>/<kbd>↓</kbd>, insert with <kbd>Enter</kbd> or <kbd>Tab</kbd>, <kbd>Esc</kbd> closes just the list. A file goes in as <code>@src/main.rs</code> plus a space; a folder as <code>@src/</code>, so you keep picking inside it</span></li>
+          <li><span class="ko"><kbd>↑</kbd>/<kbd>↓</kbd>로 선택하고 <kbd>Enter</kbd>·<kbd>Tab</kbd>으로 넣기, <kbd>Esc</kbd>는 목록만 닫기. 파일이면 <code>@src/main.rs</code>와 공백, 폴더면 <code>@src/</code>까지 넣고 그 안에서 이어서 선택</span><span class="en">Pick with <kbd>↑</kbd>/<kbd>↓</kbd>, insert with <kbd>Enter</kbd> or <kbd>Tab</kbd>, <kbd>Esc</kbd> closes just the list. A file goes in as <code>@src/main.rs</code> plus a space; a folder as <code>@src/</code>, so you keep picking inside it</span></li>
           <li><span class="ko">이름이 그 글자로 시작하는 파일이 먼저, 대소문자 무시. <code>src/ma</code>처럼 <code>/</code>를 넣으면 경로 전체로 찾기</span><span class="en">Names that start with what you typed come first, case-insensitive; add a <code>/</code> as in <code>src/ma</code> to match the whole path</span></li>
-          <li><span class="ko">git 저장소면 <code>git ls-files</code> 목록(무시한 파일 제외), 아니면 폴더를 직접 훑음 (<code>node_modules</code>·<code>target</code> 제외)</span><span class="en">In a git repository it uses <code>git ls-files</code> (ignored files left out); otherwise it walks the folder, skipping <code>node_modules</code> and <code>target</code></span></li>
+          <li><span class="ko">git 저장소면 <code>git ls-files</code> 목록(무시한 파일 제외), 아니면 폴더를 직접 탐색 (<code>node_modules</code>·<code>target</code> 제외)</span><span class="en">In a git repository it uses <code>git ls-files</code> (ignored files left out); otherwise it walks the folder, skipping <code>node_modules</code> and <code>target</code></span></li>
           <li><span class="ko">이메일·코드 블록·인라인 코드 안에서는 뜨지 않고, <kbd>Ctrl+Z</kbd> 한 번에 넣기만 되돌림. 설정에서 끌 수 있음</span><span class="en">It stays out of email addresses, code blocks and inline code; one <kbd>Ctrl+Z</kbd> undoes just the insert; can be turned off in settings</span></li>
         </ul>
       </div>
@@ -364,9 +364,9 @@
         <div class="stage">
           <div class="window">
             <img class="for-light" src="img/mention-light.webp" srcset="img/mention-light.webp 1x, img/mention-light@2x.webp 2x" width="630" height="510" loading="lazy" decoding="async"
-              data-i18n="alt" data-ko-alt="밝은 테마의 lmp 창. 문장 끝에 @src/ma까지 친 커서 아래로 src/mail/, src/map.rs, src/main.rs, src/macros.rs 등 프로젝트 파일 목록이 떠 있고 첫 줄이 골라져 있다. 아래 안내 줄 왼쪽에 마크다운 · 3줄 · 48자가 보인다"
+              data-i18n="alt" data-ko-alt="밝은 테마의 lmp 창. 문장 끝에 @src/ma까지 입력한 커서 아래로 src/mail/, src/map.rs, src/main.rs, src/macros.rs 등 프로젝트 파일 목록이 떠 있고 첫 줄이 선택되어 있다. 아래 상태 표시줄 왼쪽에 마크다운 · 3줄 · 48자가 보인다"
               data-en-alt="lmp in the light theme: below the cursor, right after @src/ma at the end of a sentence, a list of project files such as src/mail/, src/map.rs, src/main.rs and src/macros.rs is open with the first entry selected. The hint bar reads 마크다운 · 3줄 · 48자 (Markdown · 3 lines · 48 characters) on the left"
-              alt="밝은 테마의 lmp 창. 문장 끝에 @src/ma까지 친 커서 아래로 src/mail/, src/map.rs, src/main.rs, src/macros.rs 등 프로젝트 파일 목록이 떠 있고 첫 줄이 골라져 있다. 아래 안내 줄 왼쪽에 마크다운 · 3줄 · 48자가 보인다">
+              alt="밝은 테마의 lmp 창. 문장 끝에 @src/ma까지 입력한 커서 아래로 src/mail/, src/map.rs, src/main.rs, src/macros.rs 등 프로젝트 파일 목록이 떠 있고 첫 줄이 선택되어 있다. 아래 상태 표시줄 왼쪽에 마크다운 · 3줄 · 48자가 보인다">
             <img class="for-dark" src="img/mention-dark.webp" srcset="img/mention-dark.webp 1x, img/mention-dark@2x.webp 2x" width="630" height="510" loading="lazy" decoding="async"
               data-i18n="alt" data-ko-alt="어두운 테마의 lmp 창. @src/ma 아래에 뜬 프로젝트 파일·폴더 목록"
               data-en-alt="lmp in the dark theme: the list of project files and folders open below @src/ma"
@@ -379,12 +379,12 @@
     <div class="feature flip">
       <div>
         <h3><span class="ko"><code>lmp update</code>로 최신 버전 유지</span><span class="en">Stay current with <code>lmp update</code></span></h3>
-        <p><span class="ko">설치한 방식(미리 빌드한 실행 파일 또는 cargo)에 맞춰 새 버전을 받아 바꿉니다. 이미 떠 있는 창은 닫을 때까지 이전 버전으로 그대로 동작합니다.</span>
+        <p><span class="ko">설치한 방식(미리 빌드한 실행 파일 또는 cargo)에 맞춰 새 버전을 다운로드해 교체합니다. 이미 떠 있는 창은 닫을 때까지 이전 버전으로 그대로 동작합니다.</span>
           <span class="en">It fetches the new version the same way you installed it (prebuilt binary or cargo) and swaps it in. Windows that are already open keep running the old version until they close.</span></p>
         <ul>
-          <li><span class="ko">받은 파일은 sha256으로, <code>gh</code>가 있으면 빌드 출처 증명으로도 확인하고, 한 번 실행해 본 뒤에야 바꿈</span><span class="en">The download is checked against its sha256 and, if <code>gh</code> is available, its build-provenance attestation, then test-run before it replaces anything</span></li>
-          <li><span class="ko">바로 전 버전을 남겨 두어 <code>--rollback</code>으로 되돌리기</span><span class="en">The previous binary is kept, so <code>--rollback</code> brings it back</span></li>
-          <li><span class="ko">편집 창이 하루 한 번 조용히 새 버전을 확인하고, 있으면 안내 줄에 [명령 복사] 버튼과 함께 알림</span><span class="en">Once a day the editor checks in the background and, if there is a new version, says so in the hint bar with a [Copy command] button</span></li>
+          <li><span class="ko">다운로드한 파일은 sha256으로, <code>gh</code>가 있으면 빌드 출처 증명으로도 검증하고, 시험 실행에 성공해야 교체</span><span class="en">The download is checked against its sha256 and, if <code>gh</code> is available, its build-provenance attestation, then test-run before it replaces anything</span></li>
+          <li><span class="ko">직전 버전을 남겨 두어 <code>--rollback</code>으로 되돌리기</span><span class="en">The previous binary is kept, so <code>--rollback</code> brings it back</span></li>
+          <li><span class="ko">편집 창이 하루 한 번 백그라운드에서 새 버전을 확인하고, 있으면 상태 표시줄에 [명령 복사] 버튼과 함께 알림</span><span class="en">Once a day the editor checks in the background and, if there is a new version, says so in the hint bar with a [Copy command] button</span></li>
           <li><span class="ko">보내는 것은 HTTP 요청 하나뿐이고 실패해도 화면에는 아무것도 뜨지 않음. 설정에서 끌 수 있음</span><span class="en">It sends a single HTTP request, stays silent if it fails, and can be turned off in settings</span></li>
         </ul>
       </div>
@@ -394,13 +394,13 @@
             data-i18n="aria-label" data-ko-aria-label="터미널 명령: lmp update, lmp update --check, lmp update --rollback"
             data-en-aria-label="Terminal commands: lmp update, lmp update --check, lmp update --rollback"
             aria-label="터미널 명령: lmp update, lmp update --check, lmp update --rollback"><span aria-hidden="true"><span class="dim">$</span> lmp update
-<span class="dim"><span class="ko"># 새 버전이 있으면 받아서 바꾸기</span><span class="en"># download and swap in a new version</span></span>
+<span class="dim"><span class="ko"># 새 버전이 있으면 다운로드해 교체</span><span class="en"># download and swap in a new version</span></span>
 
 <span class="dim">$</span> lmp update --check
 <span class="dim"><span class="ko"># 확인만</span><span class="en"># just check</span></span>
 
 <span class="dim">$</span> lmp update --rollback
-<span class="dim"><span class="ko"># 바로 전 버전으로 되돌리기</span><span class="en"># go back to the previous version</span></span></span></div>
+<span class="dim"><span class="ko"># 직전 버전으로 되돌리기</span><span class="en"># go back to the previous version</span></span></span></div>
         </div>
       </figure>
     </div>
@@ -409,19 +409,19 @@
       <div class="card">
         <div class="ico"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4" width="15" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6 8h1M9.5 8h1M13 8h1M6 11.5h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></div>
         <h3><span class="ko">한글 입력 우선</span><span class="en">Korean input first</span></h3>
-        <p><span class="ko">GNOME + ibus-hangul을 기준으로 만들었습니다. 조합 중인 글자가 커서 자리에 바로 보이고, 조합 중에 저장하고 닫아도 마지막 글자가 빠지지 않습니다.</span>
+        <p><span class="ko">GNOME + ibus-hangul을 기준으로 만들었습니다. 조합 중인 글자가 커서 위치에 바로 보이고, 조합 중에 저장하고 닫아도 마지막 글자가 빠지지 않습니다.</span>
           <span class="en">Built around GNOME with ibus-hangul. Composing syllables show right at the cursor, and saving mid-composition keeps the last character.</span></p>
       </div>
       <div class="card">
         <div class="ico"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M11 2.5L4.5 11h5l-1 6.5L15.5 9h-5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
-        <h3><span class="ko">실행 파일 하나</span><span class="en">One executable</span></h3>
-        <p><span class="ko">Rust와 GTK 4로 만든 실행 파일 하나입니다. 시스템 GTK 4 말고는 따로 설치할 것이 없고, libadwaita도 쓰지 않습니다.</span>
+        <h3><span class="ko">단일 실행 파일</span><span class="en">One executable</span></h3>
+        <p><span class="ko">Rust와 GTK 4로 만든 단일 실행 파일입니다. 시스템 GTK 4 말고는 따로 설치할 것이 없고, libadwaita도 쓰지 않습니다.</span>
           <span class="en">A single executable built with Rust and GTK 4. Nothing else to install besides the system GTK 4, and no libadwaita.</span></p>
       </div>
       <div class="card">
         <div class="ico"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5l6 2.3v4.6c0 3.9-2.6 6.6-6 8.1-3.4-1.5-6-4.2-6-8.1V4.8z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M7 10l2.2 2.2L13.3 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
         <h3><span class="ko">안전한 저장과 복구</span><span class="en">Safe saving and recovery</span></h3>
-        <p><span class="ko">원본의 BOM과 줄바꿈(LF·CRLF)을 그대로 둡니다. 저장에 실패하면 창을 닫지 않고, 비정상 종료에 대비해 쓰는 동안 초안을 남겨 다음 실행 때 기록으로 되살립니다.</span>
+        <p><span class="ko">원본의 BOM과 줄바꿈(LF·CRLF)을 유지합니다. 저장에 실패하면 창을 닫지 않고, 비정상 종료에 대비해 편집 중 초안을 저장해 두었다가 다음 실행 때 기록에서 복구합니다.</span>
           <span class="en">The file's BOM and line endings (LF/CRLF) are preserved. A failed save keeps the window open, and a draft is kept while you type so a crash can be recovered from history on the next run.</span></p>
       </div>
       <div class="card">
@@ -432,14 +432,14 @@
       </div>
       <div class="card">
         <div class="ico"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5l4 4.5-4 4.5M9.5 15h7.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
-        <h3><span class="ko">화면이 없을 때도 안전</span><span class="en">Safe without a display</span></h3>
-        <p><span class="ko">SSH처럼 화면이 없으면 창 대신 <code>LMP_FALLBACK_EDITOR</code>(없으면 <code>vi</code>)를 실행합니다. <code>VISUAL</code>을 전역으로 걸어 둬도 <code>git commit</code>이 깨지지 않습니다.</span>
+        <h3><span class="ko">디스플레이가 없을 때도 안전</span><span class="en">Safe without a display</span></h3>
+        <p><span class="ko">SSH처럼 디스플레이가 없으면 창 대신 <code>LMP_FALLBACK_EDITOR</code>(없으면 <code>vi</code>)를 실행합니다. <code>VISUAL</code>을 전역으로 설정해도 <code>git commit</code>이 깨지지 않습니다.</span>
           <span class="en">Without a display (e.g. over SSH) it runs <code>LMP_FALLBACK_EDITOR</code> (or <code>vi</code>) instead, so a global <code>VISUAL</code> does not break <code>git commit</code>.</span></p>
       </div>
       <div class="card">
         <div class="ico"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h9.5M15.5 5H17M3 15h1.5M7.5 15H17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="14" cy="5" r="1.9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="6" cy="15" r="1.9" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></div>
         <h3><span class="ko">설정 창</span><span class="en">Settings window</span></h3>
-        <p><span class="ko"><code>lmp --settings</code>로 테마, 글꼴, 창 크기, 단축키, 기록 보관 개수, 문법 강조, 긴 코드 블록 접기, 파일 넣기 방식, <code>@</code> 경로 자동 완성, 이미지 저장 위치, 새 버전 확인을 바꿉니다. 값은 <code>~/.config/lmp/config.toml</code>에 바로 저장됩니다.</span>
+        <p><span class="ko"><code>lmp --settings</code>로 테마, 글꼴, 창 크기, 단축키, 기록 보관 개수, 문법 강조, 긴 코드 블록 접기, 파일 삽입 방식, <code>@</code> 경로 자동 완성, 이미지 저장 위치, 업데이트 확인을 바꿉니다. 값은 <code>~/.config/lmp/config.toml</code>에 바로 저장됩니다.</span>
           <span class="en"><code>lmp --settings</code> changes theme, fonts, window size, shortcuts, history size, syntax highlighting, long code block folding, the file insert mode, <code>@</code> path completion, where images are saved and update checks. Values are saved right away to <code>~/.config/lmp/config.toml</code>.</span></p>
       </div>
     </div>
@@ -449,29 +449,29 @@
 <!-- 키 -->
 <section id="keys">
   <div class="wrap">
-    <p class="eyebrow"><span class="ko">키 조작</span><span class="en">Keys</span></p>
-    <h2><span class="ko">외울 키는 몇 개뿐</span><span class="en">Only a few keys to remember</span></h2>
+    <p class="eyebrow"><span class="ko">단축키</span><span class="en">Keys</span></p>
+    <h2><span class="ko">외울 단축키는 몇 개뿐</span><span class="en">Only a few keys to remember</span></h2>
     <p class="section-lead">
-      <span class="ko"><kbd>Esc</kbd>에는 일부러 아무 기능도 두지 않았습니다. 입력기를 쓰다가 실수로 창이 닫히지 않게 하려는 것입니다. 저장·닫기·기록·파일 넣기 단축키는 설정 창에서 바꿀 수 있습니다.</span>
+      <span class="ko"><kbd>Esc</kbd>에는 일부러 아무 기능도 두지 않았습니다. 입력기를 쓰다가 실수로 창이 닫히지 않게 하려는 것입니다. 저장·버리고 닫기·기록·파일 삽입 단축키는 설정 창에서 바꿀 수 있습니다.</span>
       <span class="en"><kbd>Esc</kbd> deliberately does nothing, so the window never closes by accident while you use an input method. The save, discard, history and file insert shortcuts can be changed in settings.</span>
     </p>
     <div class="table-wrap">
       <table>
         <thead>
-          <tr><th scope="col"><span class="ko">키</span><span class="en">Key</span></th><th scope="col"><span class="ko">동작</span><span class="en">Action</span></th></tr>
+          <tr><th scope="col"><span class="ko">단축키</span><span class="en">Key</span></th><th scope="col"><span class="ko">동작</span><span class="en">Action</span></th></tr>
         </thead>
         <tbody>
           <tr><td><kbd>Ctrl+G</kbd></td><td class="muted"><span class="ko">(Claude Code·Codex 입력창에서) lmp 열기</span><span class="en">(in the Claude Code / Codex prompt) open lmp</span></td></tr>
           <tr><td><kbd>Ctrl+Enter</kbd></td><td><span class="ko">저장하고 닫기 (창 닫기·✕ 버튼도 같음)</span><span class="en">Save and close (closing the window or ✕ does the same)</span></td></tr>
-          <tr><td><kbd>Shift+Esc</kbd></td><td><span class="ko">바꾼 내용을 버리고 닫기 (버린 내용도 기록에 남음)</span><span class="en">Discard changes and close (the discarded text still goes to history)</span></td></tr>
+          <tr><td><kbd>Shift+Esc</kbd></td><td><span class="ko">변경 사항을 버리고 닫기 (버린 내용도 기록에 남음)</span><span class="en">Discard changes and close (the discarded text still goes to history)</span></td></tr>
           <tr><td><kbd>Esc</kbd></td><td><span class="ko">아무 동작 없음</span><span class="en">Nothing</span></td></tr>
           <tr><td><kbd>Ctrl+R</kbd></td><td><span class="ko">기록 열기·닫기: 예전에 쓴 프롬프트를 검색해 다시 넣기</span><span class="en">Open/close history: search past prompts and insert them again</span></td></tr>
-          <tr><td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>Enter</kbd></td><td><span class="ko">기록 패널에서 고르기·커서 위치에 넣기</span><span class="en">Pick an entry in the history panel / insert it at the cursor</span></td></tr>
+          <tr><td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>Enter</kbd></td><td><span class="ko">기록 패널에서 선택·커서 위치에 넣기</span><span class="en">Pick an entry in the history panel / insert it at the cursor</span></td></tr>
           <tr><td><kbd>Ctrl+F</kbd> <kbd>Ctrl+H</kbd></td><td><span class="ko">찾기·찾아 바꾸기: 마크다운 원문에서 찾고, <kbd>Enter</kbd> 다음 · <kbd>Shift+Enter</kbd> 이전, [모두 바꾸기]는 <kbd>Ctrl+Z</kbd> 한 번에 되돌림</span><span class="en">Find / find and replace in the markdown source; <kbd>Enter</kbd> next, <kbd>Shift+Enter</kbd> previous, and one <kbd>Ctrl+Z</kbd> undoes [Replace all]</span></td></tr>
           <tr><td><kbd>Ctrl+V</kbd></td><td><span class="ko">붙여넣기 (클립보드 이미지는 PNG로 저장해 링크로, 복사한 텍스트 파일은 경로와 내용으로)</span><span class="en">Paste (clipboard images are saved as PNG and linked; copied text files go in as path and contents)</span></td></tr>
-          <tr><td><kbd>Ctrl+O</kbd></td><td><span class="ko">파일 넣기: 고른 파일의 경로 한 줄과 내용 코드 블록을 커서 자리에</span><span class="en">Insert a file: its path and a code block with its contents, at the cursor</span></td></tr>
+          <tr><td><kbd>Ctrl+O</kbd></td><td><span class="ko">파일 삽입: 선택한 파일의 경로 한 줄과 내용 코드 블록을 커서 위치에</span><span class="en">Insert a file: its path and a code block with its contents, at the cursor</span></td></tr>
           <tr><td><kbd>Ctrl+Shift+O</kbd> <kbd>Ctrl+Shift+V</kbd></td><td><span class="ko">파일을 반대 방식으로 넣기 (기본 설정이면 <code>@/경로</code> 참조만)</span><span class="en">Insert files the other way (with default settings, just the <code>@/path</code> reference)</span></td></tr>
-          <tr><td><kbd>@</kbd> + <span class="ko">글자</span><span class="en">letters</span></td><td><span class="ko">작업 폴더의 파일 경로 고르기: <kbd>↑</kbd>/<kbd>↓</kbd> 고르기, <kbd>Enter</kbd>·<kbd>Tab</kbd> 넣기, <kbd>Esc</kbd> 목록만 닫기</span><span class="en">Pick a file path from the working directory: <kbd>↑</kbd>/<kbd>↓</kbd> to choose, <kbd>Enter</kbd> or <kbd>Tab</kbd> to insert, <kbd>Esc</kbd> closes just the list</span></td></tr>
+          <tr><td><kbd>@</kbd> + <span class="ko">글자</span><span class="en">letters</span></td><td><span class="ko">작업 폴더의 파일 경로 선택: <kbd>↑</kbd>/<kbd>↓</kbd> 선택, <kbd>Enter</kbd>·<kbd>Tab</kbd> 넣기, <kbd>Esc</kbd> 목록만 닫기</span><span class="en">Pick a file path from the working directory: <kbd>↑</kbd>/<kbd>↓</kbd> to choose, <kbd>Enter</kbd> or <kbd>Tab</kbd> to insert, <kbd>Esc</kbd> closes just the list</span></td></tr>
           <tr><td><kbd>Tab</kbd> <kbd>Shift+Tab</kbd></td><td><span class="ko">들여쓰기·내어쓰기</span><span class="en">Indent / outdent</span></td></tr>
         </tbody>
       </table>
@@ -483,16 +483,16 @@
 <section id="install" class="alt">
   <div class="wrap">
     <p class="eyebrow"><span class="ko">설치</span><span class="en">Install</span></p>
-    <h2><span class="ko">실행 파일을 받아 <code>--install</code></span><span class="en">Download the binary, then <code>--install</code></span></h2>
+    <h2><span class="ko">실행 파일을 다운로드해 <code>--install</code></span><span class="en">Download the binary, then <code>--install</code></span></h2>
     <p class="section-lead">
-      <span class="ko">x86_64 리눅스용 실행 파일 하나를 받아 확인하고 설치합니다. 사용자 폴더에만 설치하므로 root가 필요 없습니다.</span>
+      <span class="ko">x86_64 리눅스용 단일 실행 파일을 다운로드해 검증하고 설치합니다. 사용자 폴더에만 설치하므로 root가 필요 없습니다.</span>
       <span class="en">Download a single x86_64 Linux binary, verify it and install it. Everything goes into your home directory; no root needed.</span>
     </p>
     <div class="install-grid">
       <ol class="steps">
         <li>
-          <h3><span class="ko">실행 파일 받기</span><span class="en">Download</span></h3>
-          <p><span class="ko">최신 릴리스의 실행 파일과 sha256 파일을 받습니다. 릴리스 노트는 <a href="https://github.com/kost0806/let-me-prompt/releases">Releases</a>에 있습니다.</span>
+          <h3><span class="ko">실행 파일 다운로드</span><span class="en">Download</span></h3>
+          <p><span class="ko">최신 릴리스의 실행 파일과 sha256 파일을 다운로드합니다. 릴리스 노트는 <a href="https://github.com/kost0806/let-me-prompt/releases">Releases</a>에 있습니다.</span>
             <span class="en">Get the binary and its sha256 file from the latest release. Release notes are on <a href="https://github.com/kost0806/let-me-prompt/releases">Releases</a>.</span></p>
           <div class="code">
             <pre id="cmd-download">curl -fLO https://github.com/kost0806/let-me-prompt/releases/latest/download/lmp-x86_64-linux
@@ -505,8 +505,8 @@ curl -fLO https://github.com/kost0806/let-me-prompt/releases/latest/download/lmp
           </div>
         </li>
         <li>
-          <h3><span class="ko">받은 파일 확인</span><span class="en">Verify</span></h3>
-          <p><span class="ko">sha256은 받는 중에 파일이 깨지지 않았는지 봅니다. <code>gh attestation verify</code>(GitHub CLI)는 이 저장소의 릴리스 워크플로가 태그에서 빌드한 파일인지, 즉 바꿔치기되지 않았는지 확인합니다.</span>
+          <h3><span class="ko">다운로드한 파일 검증</span><span class="en">Verify</span></h3>
+          <p><span class="ko">sha256은 다운로드 중에 파일이 손상되지 않았는지 확인합니다. <code>gh attestation verify</code>(GitHub CLI)는 이 저장소의 릴리스 워크플로가 태그에서 빌드한 파일인지, 즉 변조되지 않았는지 검증합니다.</span>
             <span class="en">The sha256 check catches a corrupted download. <code>gh attestation verify</code> (GitHub CLI) confirms the file was built from a tag by this repository's release workflow, so it was not swapped.</span></p>
           <div class="code">
             <pre id="cmd-verify">sha256sum -c lmp-x86_64-linux.sha256
@@ -520,7 +520,7 @@ gh attestation verify lmp-x86_64-linux --repo kost0806/let-me-prompt</pre>
         </li>
         <li>
           <h3><span class="ko">설치</span><span class="en">Install</span></h3>
-          <p><span class="ko"><code>--install</code>은 실행 파일을 <code>~/.local/bin/lmp</code>로 복사하고, 그 옆에 Claude Code용 링크 <code>lmp-notepad</code>를 만들고, 앱 목록 항목과 아이콘을 설치합니다. 받은 파일은 설치한 뒤 지워도 됩니다.</span>
+          <p><span class="ko"><code>--install</code>은 실행 파일을 <code>~/.local/bin/lmp</code>로 복사하고, 그 옆에 Claude Code용 링크 <code>lmp-notepad</code>를 만들고, 앱 목록 항목과 아이콘을 설치합니다. 다운로드한 파일은 설치한 뒤 지워도 됩니다.</span>
             <span class="en"><code>--install</code> copies the binary to <code>~/.local/bin/lmp</code>, adds a <code>lmp-notepad</code> link next to it for Claude Code, and installs the app-menu entry and icon. You can delete the downloaded files afterwards.</span></p>
           <div class="code">
             <pre id="cmd-install">chmod +x lmp-x86_64-linux
@@ -546,7 +546,7 @@ if [ -n "$WAYLAND_DISPLAY$DISPLAY" ]; then VISUAL="$HOME/.local/bin/lmp-notepad"
 set -gx VISUAL "$HOME/.local/bin/lmp"
 if test -n "$WAYLAND_DISPLAY$DISPLAY"; set -gx VISUAL "$HOME/.local/bin/lmp-notepad"; end</pre>
           </div>
-          <p><span class="ko">화면이 있으면 <code>lmp-notepad</code>(<code>lmp</code>를 가리키는 링크)를 씁니다. Claude Code는 에디터 이름을 보고 GUI 에디터인지 정하는데, 이 이름이면 편집하는 동안 대화가 그대로 보이고 입력창 자리에 “Save and close the editor to continue…”가 뜹니다. SSH처럼 화면이 없으면 <code>lmp</code> 그대로라 대체 에디터(<code>vi</code>)가 터미널에서 제대로 돕니다.</span>
+          <p><span class="ko">디스플레이가 있으면 <code>lmp-notepad</code>(<code>lmp</code>를 가리키는 링크)를 씁니다. Claude Code는 에디터 이름으로 GUI 에디터인지 판별하는데, 이 이름이면 편집하는 동안 대화가 그대로 보이고 입력창 자리에 “Save and close the editor to continue…”가 뜹니다. SSH처럼 디스플레이가 없으면 <code>lmp</code> 그대로라 대체 에디터(<code>vi</code>)가 터미널에서 정상 동작합니다.</span>
             <span class="en">With a display it uses <code>lmp-notepad</code>, a link to <code>lmp</code>. Claude Code decides from the editor's name whether it is a GUI editor; with this name the conversation stays on screen while you edit and the prompt shows “Save and close the editor to continue…”. Without a display (SSH) it stays <code>lmp</code>, so the fallback editor (<code>vi</code>) gets the terminal properly.</span></p>
         </li>
         <li>
@@ -563,7 +563,7 @@ if test -n "$WAYLAND_DISPLAY$DISPLAY"; set -gx VISUAL "$HOME/.local/bin/lmp-note
           </div>
         <li>
           <h3><span class="ko">최신으로 유지</span><span class="en">Keep it up to date</span></h3>
-          <p><span class="ko">설치한 뒤에는 이 명령 하나로 새 버전으로 바꿉니다. 소스로 설치했으면 cargo로 다시 빌드하고, 미리 빌드한 실행 파일이면 릴리스에서 받습니다. 확인만 하려면 <code>--check</code>, 바로 전 버전으로 돌아가려면 <code>--rollback</code>을 붙입니다.</span>
+          <p><span class="ko">설치한 뒤에는 이 명령 하나로 업데이트합니다. 소스로 설치했으면 cargo로 다시 빌드하고, 미리 빌드한 실행 파일이면 릴리스에서 다운로드합니다. 확인만 하려면 <code>--check</code>, 직전 버전으로 돌아가려면 <code>--rollback</code>을 붙입니다.</span>
             <span class="en">Once installed, this one command moves you to the new version: a source install is rebuilt with cargo, a prebuilt one is downloaded from Releases. Add <code>--check</code> to only check, or <code>--rollback</code> to go back to the previous version.</span></p>
           <div class="code">
             <pre id="cmd-update">lmp update</pre>
@@ -602,8 +602,8 @@ alias codex='VISUAL="$HOME/.local/bin/lmp" codex'</pre>
           </div>
         </div>
         <div class="card">
-          <h3><span class="ko">지우기</span><span class="en">Uninstall</span></h3>
-          <p><span class="ko"><code>lmp --uninstall</code>은 실행 파일, <code>lmp-notepad</code> 링크, 앱 목록 항목, 아이콘, 셸 설정에 넣은 줄, 업데이트 전에 남겨 둔 실행 파일을 지웁니다. <code>--purge</code>를 더하면 기록·이미지·설정도 지웁니다.</span>
+          <h3><span class="ko">제거</span><span class="en">Uninstall</span></h3>
+          <p><span class="ko"><code>lmp --uninstall</code>은 실행 파일, <code>lmp-notepad</code> 링크, 앱 목록 항목, 아이콘, 셸 설정에 넣은 줄, 업데이트 전에 남겨 둔 실행 파일을 삭제합니다. <code>--purge</code>를 더하면 기록·이미지·설정도 삭제합니다.</span>
             <span class="en"><code>lmp --uninstall</code> removes the binary, the <code>lmp-notepad</code> link, app-menu entry, icon, the shell-config lines it added and the binary kept from the last update. Add <code>--purge</code> to also delete history, images and settings.</span></p>
         </div>
       </div>

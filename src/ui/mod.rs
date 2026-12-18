@@ -289,7 +289,7 @@ impl Editor {
             &session.borrow().display_name(),
             &history_tip(false, &sc.open_history.to_string()),
             &format!(
-                "파일 넣기 ({}, Shift: {}) · 끌어다 놓기·붙여넣기도 됩니다",
+                "파일 삽입 ({}, Shift: {}) · 끌어다 놓기·붙여넣기도 됩니다",
                 sc.insert_file,
                 cfg.file_insert.flipped(true).label()
             ),
@@ -1827,7 +1827,7 @@ fn build_topbar(
     bar.append(&find);
     let file = bar_button(Icon::File, file_tip);
     bar.append(&file);
-    let image = bar_button(Icon::Image, "이미지 넣기 (붙여넣기·끌어다 놓기도 됩니다)");
+    let image = bar_button(Icon::Image, "이미지 삽입 (붙여넣기·끌어다 놓기도 됩니다)");
     bar.append(&image);
     let history = bar_button(Icon::History, history_tip);
     bar.append(&history);

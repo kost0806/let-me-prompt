@@ -203,7 +203,7 @@ impl FindBar {
         let find_field = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         find_field.add_css_class("lmp-find-field");
         find_field.set_size_request(FIELD_W, -1);
-        let find = field_text("찾기", "찾을 글");
+        let find = field_text("찾기", "찾을 내용");
         find_field.append(&find);
         let case = gtk::ToggleButton::with_label("Aa");
         case.add_css_class("lmp-find-case");
@@ -234,13 +234,13 @@ impl FindBar {
         repl_field.add_css_class("lmp-find-field");
         repl_field.add_css_class("lmp-repl");
         repl_field.set_size_request(FIELD_W, -1);
-        let repl = field_text("바꿀 글", "바꿀 글");
+        let repl = field_text("바꿀 내용", "바꿀 내용");
         repl_field.append(&repl);
         repl_row.append(&repl_field);
         let gap = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         gap.set_hexpand(true);
         repl_row.append(&gap);
-        let replace_one = text_button("바꾸기", "지금 결과를 바꾸고 다음으로 (Enter)");
+        let replace_one = text_button("바꾸기", "현재 결과를 바꾸고 다음으로 (Enter)");
         repl_row.append(&replace_one);
         let replace_all = text_button("모두 바꾸기", "모두 바꾸기 (실행 취소 한 번으로 되돌림)");
         repl_row.append(&replace_all);

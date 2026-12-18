@@ -39,7 +39,7 @@ impl Action {
             Action::SaveClose => "저장하고 닫기",
             Action::DiscardClose => "버리고 닫기",
             Action::OpenHistory => "기록 열기",
-            Action::InsertFile => "파일 넣기",
+            Action::InsertFile => "파일 삽입",
         }
     }
 
