@@ -560,6 +560,10 @@ pub fn project_problem(cwd: &Path, home: Option<&Path>) -> Option<&'static str> 
     if !cwd.is_absolute() {
         return Some("작업 폴더를 알 수 없음");
     }
+    // 링크는 문자열로 넣으므로 UTF-8이 아니면 파일을 가리키지 못한다 (U+FFFD로 바뀜).
+    if cwd.to_str().is_none() {
+        return Some("작업 폴더 이름이 UTF-8이 아님");
+    }
     if clean(cwd) == Path::new("/") {
         return Some("작업 폴더가 /");
     }
@@ -573,31 +577,129 @@ pub fn project_problem(cwd: &Path, home: Option<&Path>) -> Option<&'static str> 
 pub const PROJECT_GITIGNORE: &str = "*\n";
 
 /// `작업 폴더/.lmp/images`를 만든다 (IMG-9). `.lmp`를 **새로 만들었을 때만** `.gitignore`(`*`)를 쓴다.
-/// 이미 있던 `.lmp`·`.gitignore`는 건드리지 않는다 (권한도). 새 폴더는 0700. `.lmp`가 폴더가 아니면 오류.
+/// 이미 있던 `.lmp`·`.gitignore`는 건드리지 않는다 (권한도). 새 폴더는 0700.
+/// `.lmp`·`images`가 심볼릭 링크이거나 폴더가 아니거나 내 것이 아니면 오류 (정리 규칙과 같음, 부르는 쪽이 캐시로).
 /// 돌려주는 값: (이미지 폴더, `.lmp`를 새로 만들었는가).
+///
+/// 새 `.lmp`는 옆 임시 폴더에 `.gitignore`까지 다 만든 뒤 `renameat2(RENAME_NOREPLACE)`로 한 번에 바꿔 넣는다.
+/// 그래서 `.gitignore` 없는 `.lmp`가 남는 일이 없다: 쓰다 실패하면(디스크 가득 등) 임시 폴더를 지우고 `.lmp`는 생기지 않으며,
+/// 창 두 개가 동시에 처음 저장해도 진 쪽은 이긴 쪽이 완성해 둔 `.lmp`를 쓴다.
 pub fn prepare_project_dir(cwd: &Path) -> io::Result<(PathBuf, bool)> {
-    let lmp = cwd.join(PROJECT_DIR);
-    let created = match DirBuilder::new().mode(0o700).create(&lmp) {
-        Ok(()) => true,
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
-        Err(e) => return Err(e),
-    };
-    if !fs::metadata(&lmp)?.is_dir() {
-        return Err(io::Error::other(".lmp 자리에 파일이 있음"));
-    }
-    if created {
-        // umask와 상관없이 0700.
-        fs::set_permissions(&lmp, fs::Permissions::from_mode(0o700))?;
+    prepare_project_dir_with(cwd, |dir| {
         let mut f = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o644)
-            .open(lmp.join(".gitignore"))?;
+            .open(dir.join(".gitignore"))?;
         f.write_all(PROJECT_GITIGNORE.as_bytes())?;
-    }
+        f.sync_all()
+    })
+}
+
+/// [`prepare_project_dir`]의 본체. `fill`이 새 `.lmp`(임시 폴더)의 내용(`.gitignore`)을 쓴다 (시험에서 실패를 흉내 냄).
+fn prepare_project_dir_with(
+    cwd: &Path,
+    fill: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<(PathBuf, bool)> {
+    let lmp = cwd.join(PROJECT_DIR);
+    let created = match fs::symlink_metadata(&lmp) {
+        Ok(m) => {
+            own_real_dir(&m, ".lmp")?;
+            false
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let tmp = cwd.join(format!(
+                "{PROJECT_DIR}.tmp-{}-{:04x}",
+                std::process::id(),
+                random_u16()
+            ));
+            DirBuilder::new().mode(0o700).create(&tmp)?;
+            let r = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o700))
+                .and_then(|_| fill(&tmp))
+                .and_then(|_| rename_noreplace(&tmp, &lmp));
+            match r {
+                Ok(()) => true,
+                Err(e) => {
+                    let _ = fs::remove_dir_all(&tmp);
+                    if e.kind() != io::ErrorKind::AlreadyExists {
+                        return Err(e);
+                    }
+                    // 다른 창이 먼저 만들었다: 그것을 쓴다.
+                    own_real_dir(&fs::symlink_metadata(&lmp)?, ".lmp")?;
+                    false
+                }
+            }
+        }
+        Err(e) => return Err(e),
+    };
     let dir = lmp.join(PROJECT_IMAGES);
+    match fs::symlink_metadata(&dir) {
+        Ok(m) => own_real_dir(&m, ".lmp/images")?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            match DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    own_real_dir(&fs::symlink_metadata(&dir)?, ".lmp/images")?
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(e) => return Err(e),
+    }
+    // 링크가 아닌 내 폴더임을 봤으니 권한을 맞춰도 남의 폴더를 바꾸지 않는다.
     ensure_dir(&dir)?;
     Ok((dir, created))
+}
+
+/// 심볼릭 링크가 아닌 폴더이고 내(유효 uid) 것인가.
+fn own_real_dir(m: &fs::Metadata, what: &str) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    if m.file_type().is_symlink() {
+        return Err(io::Error::other(format!("{what}이(가) 심볼릭 링크")));
+    }
+    if !m.is_dir() {
+        return Err(io::Error::other(format!("{what} 자리에 파일이 있음")));
+    }
+    // SAFETY: geteuid는 인자 없고 실패하지 않는다.
+    if m.uid() != unsafe { libc::geteuid() } {
+        return Err(io::Error::other(format!("{what}의 주인이 내가 아님")));
+    }
+    Ok(())
+}
+
+/// `from`을 `to`로 바꾼다. `to`가 있으면 `AlreadyExists` (빈 폴더도 덮어쓰지 않음).
+/// 파일 시스템이 `RENAME_NOREPLACE`를 모르면(EINVAL) 있는지 본 뒤 `rename` (그 사이 틈은 남음).
+fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: &Path| {
+        CString::new(p.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "경로에 NUL"))
+    };
+    let (f, t) = (c(from)?, c(to)?);
+    // SAFETY: 두 경로는 NUL로 끝나는 C 문자열이고 호출 동안 살아 있다.
+    let r = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            f.as_ptr(),
+            libc::AT_FDCWD,
+            t.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if r == 0 {
+        return Ok(());
+    }
+    let e = io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(libc::EINVAL) | Some(libc::ENOSYS) => {
+            if fs::symlink_metadata(to).is_ok() {
+                return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+            }
+            fs::rename(from, to)
+        }
+        _ => Err(e),
+    }
 }
 
 /// 이미지를 저장할 곳 (작업 스레드로 넘김, IMG-1·3·9).
@@ -691,7 +793,15 @@ impl SaveTarget {
         if let Some(why) = &fallback {
             crate::logging::log(&format!("이미지 저장 위치: 캐시로 ({why})"));
         }
-        let dir = self.cache.as_deref().ok_or_else(no_cache)?;
+        let Some(dir) = self.cache.as_deref() else {
+            return Err(match &fallback {
+                // 프로젝트 쪽 실패 이유도 보이게 (캐시도 정할 수 없을 때).
+                Some(why) => io::Error::other(format!(
+                    "이미지 폴더를 정할 수 없음 (HOME 없음, 프로젝트 폴더: {why})"
+                )),
+                None => no_cache(),
+            });
+        };
         save(dir).map(|value| Saved { value, fallback })
     }
 }
@@ -1554,5 +1664,122 @@ mod tests {
         let t = SaveTarget::new(Location::Cache, Some(cache.clone()), Some(&cwd), None);
         assert_eq!(cleanup_dirs(&t), vec![cache]);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn project_dir_partial_failure_leaves_nothing() {
+        let root = tmpdir("partial");
+        let cwd = root.join("work");
+        fs::create_dir_all(&cwd).unwrap();
+        // .gitignore 쓰기가 실패하면(디스크 가득 등) .lmp도 임시 폴더도 남지 않는다.
+        let e = prepare_project_dir_with(&cwd, |d| {
+            fs::write(d.join(".gitignore"), b"")?;
+            Err(io::Error::other("ENOSPC 흉내"))
+        })
+        .unwrap_err();
+        assert!(e.to_string().contains("ENOSPC"));
+        assert_eq!(fs::read_dir(&cwd).unwrap().count(), 0, "남은 것이 있음");
+        // 다음 저장은 .gitignore와 함께 새로 만든다.
+        let (d, created) = prepare_project_dir(&cwd).unwrap();
+        assert!(created && d.is_dir());
+        assert_eq!(
+            fs::read_to_string(cwd.join(".lmp/.gitignore")).unwrap(),
+            "*\n"
+        );
+        assert_eq!(fs::read_dir(&cwd).unwrap().count(), 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn project_dir_race_uses_winner() {
+        let root = tmpdir("race");
+        let cwd = root.join("work");
+        fs::create_dir_all(&cwd).unwrap();
+        // 내 임시 폴더를 채우는 사이 다른 창이 .lmp(.gitignore 포함)를 먼저 만들었다.
+        let (d, created) = prepare_project_dir_with(&cwd, |_| {
+            let w = cwd.join(".lmp");
+            fs::create_dir(&w)?;
+            fs::write(w.join(".gitignore"), b"*\n")?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!created);
+        assert_eq!(d, cwd.join(".lmp/images"));
+        // 빈 .lmp도 덮어쓰지 않는다 (RENAME_NOREPLACE).
+        let names: Vec<_> = fs::read_dir(&cwd)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from(".lmp")]);
+        let empty = root.join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        let (_, created) =
+            prepare_project_dir_with(&empty, |_| fs::create_dir(empty.join(".lmp"))).unwrap();
+        assert!(!created);
+        assert!(!empty.join(".lmp/.gitignore").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn project_dir_refuses_symlinks() {
+        let root = tmpdir("plink");
+        let cwd = root.join("work");
+        let target = root.join("target");
+        fs::create_dir_all(&cwd).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        // .lmp가 링크: 쓰지 않고 대상 권한도 바꾸지 않는다.
+        std::os::unix::fs::symlink(&target, cwd.join(".lmp")).unwrap();
+        assert!(prepare_project_dir(&cwd).is_err());
+        assert_eq!(mode(&target), 0o755);
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        // .lmp/images가 링크.
+        fs::remove_file(cwd.join(".lmp")).unwrap();
+        fs::create_dir(cwd.join(".lmp")).unwrap();
+        std::os::unix::fs::symlink(&target, cwd.join(".lmp/images")).unwrap();
+        assert!(prepare_project_dir(&cwd).is_err());
+        assert_eq!(mode(&target), 0o755);
+        // 저장은 캐시로 대체된다.
+        let cache = root.join("cache");
+        let t = SaveTarget::new(Location::Project, Some(cache.clone()), Some(&cwd), None);
+        let s = t.save(|d| save_png(d, b"\x89PNG\r\n\x1a\n")).unwrap();
+        assert!(s.fallback.unwrap().contains("심볼릭 링크"));
+        assert_eq!(s.value.parent().unwrap(), cache);
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn project_dir_refuses_foreign_owner() {
+        use std::os::unix::fs::MetadataExt;
+        // root일 때만: 남의 uid로 바꾼 .lmp는 쓰지 않는다 (공유 /tmp 같은 곳).
+        if unsafe { libc::geteuid() } != 0 {
+            return;
+        }
+        let root = tmpdir("owner");
+        let cwd = root.join("work");
+        fs::create_dir_all(cwd.join(".lmp")).unwrap();
+        std::os::unix::fs::chown(cwd.join(".lmp"), Some(65534), Some(65534)).unwrap();
+        assert_eq!(fs::metadata(cwd.join(".lmp")).unwrap().uid(), 65534);
+        let e = prepare_project_dir(&cwd).unwrap_err();
+        assert!(e.to_string().contains("주인"), "{e}");
+        assert!(!cwd.join(".lmp/images").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn non_utf8_cwd_and_no_cache_reason() {
+        use std::os::unix::ffi::OsStrExt;
+        let bad = Path::new(std::ffi::OsStr::from_bytes(b"/srv/\xff"));
+        assert!(project_problem(bad, None).unwrap().contains("UTF-8"));
+        // HOME이 없어 캐시도 없으면 프로젝트 쪽 이유도 오류에 보인다.
+        let t = SaveTarget::new(Location::Project, None, Some(Path::new("/")), None);
+        let e = t.save(|_| Ok(())).unwrap_err();
+        assert!(
+            e.to_string().contains("HOME 없음") && e.to_string().contains("작업 폴더가 /"),
+            "{e}"
+        );
     }
 }

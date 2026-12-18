@@ -1159,10 +1159,14 @@ examples/drag_source.rs  테스트용: 파일을 끌어 오는 창 (파일 관�
   다른 값처럼 경고 + 기본값. 설정 창 보관 › 이미지 맨 위 "저장 위치" 드롭다운 (캐시 폴더 / 프로젝트 폴더). 다음 편집 창부터 (SET-7).
 - 저장할 곳은 `images::SaveTarget { cache, project }`. 편집 창이 뜰 때 `image_input::save_target(location)`이
   `current_dir()`과 홈(`canonicalize`)으로 만든다 (파일 시스템은 건드리지 않음). `images::project_problem`(순수)이 작업 폴더가
-  `/`이거나 홈 그 자체이거나 상대 경로면 이유를 돌려주고, 그러면 `project = Some(Err(이유))` → 늘 캐시. 로그 "이미지 저장 위치: project /x/.lmp/images",
+  `/`이거나 홈 그 자체이거나 상대 경로이거나 이름이 UTF-8이 아니면(링크에 U+FFFD가 들어가므로) 이유를 돌려주고, 그러면 `project = Some(Err(이유))` → 늘 캐시. 로그 "이미지 저장 위치: project /x/.lmp/images",
   "이미지 저장 위치: cache …", "이미지 저장 위치: 캐시로 (작업 폴더가 홈 폴더) …".
-- 저장은 작업 스레드에서 `SaveTarget::save(|폴더| …)`: `prepare_project_dir`가 `.lmp`(0700)를 만들고, **새로 만들었을 때만**
-  `.lmp/.gitignore`에 `*`를 쓴 뒤(`create_new`, 로그 "프로젝트 이미지 폴더를 만듦: …") `.lmp/images`를 `ensure_dir`(0700)로 만든다.
+- 저장은 작업 스레드에서 `SaveTarget::save(|폴더| …)`: `prepare_project_dir`가 `.lmp`가 없으면 옆 임시 폴더 `.lmp.tmp-<pid>-<xxxx>`(0700)에
+  `.gitignore`(`*`)를 먼저 쓰고 `renameat2(RENAME_NOREPLACE)`로 `.lmp`로 바꿔 넣는다 (로그 "프로젝트 이미지 폴더를 만듦: …").
+  그래서 `.gitignore` 없는 `.lmp`가 남지 않는다: 쓰다 실패하면(디스크 가득) 임시 폴더를 지우고 캐시로, 창 두 개가 동시에 처음 저장하면
+  진 쪽(`EEXIST`)은 임시 폴더를 지우고 이긴 쪽의 `.lmp`를 쓴다. 파일 시스템이 `RENAME_NOREPLACE`를 모르면(EINVAL) 있는지 본 뒤 `rename`.
+  `.lmp`와 `.lmp/images`는 `symlink_metadata`로 보고, 심볼릭 링크이거나 폴더가 아니거나 주인이 내(`geteuid`)가 아니면 쓰지 않고 캐시로
+  (정리 규칙과 같음. 링크 대상 권한을 0700으로 바꾸던 것, 공유 폴더의 남의 `.lmp`를 쓰던 것을 막음). 그다음 `.lmp/images`를 0700으로 만든다.
   이미 있던 `.lmp`는 권한도 `.gitignore`도 건드리지 않는다. `.lmp`를 만들 수 없거나(자리에 파일, 권한) 그 안 저장이 실패하면
   캐시 폴더에 다시 저장하고 이유를 돌려준다 (로그 "이미지 저장 위치: 캐시로 (이유)"). `InvalidData`(이미지가 아님)는 다시 하지 않는다.
   `copy_open`은 처음으로 되감고 복사하므로 다시 해도 같은 내용이다. 그래서 `.lmp`는 이미지를 처음 저장할 때 생긴다 (창만 띄워서는 안 생김).
@@ -1175,7 +1179,8 @@ examples/drag_source.rs  테스트용: 파일을 끌어 오는 창 (파일 관�
   로그는 캐시가 예전 문구 "이미지 정리 (보관 N일): …", 프로젝트는 "이미지 정리 (보관 N일, /x/.lmp/images): …".
 - [모두 지우기](`storage::clear_all`)와 `--purge`는 바꾸지 않았다: 프로젝트 폴더를 모른다. 설정 창 줄 설명·확인 대화상자·README에 적었다.
 - 테스트: 단위 `images::tests::{location_parse_and_problem, project_dir_created_with_gitignore, project_dir_falls_back_to_cache, cleanup_project_dir_too}`,
-  `config::tests::image_location_values`, `history::tests::writes_with_permissions_and_metadata`, `ui::image_input::tests::messages`.
+  `project_dir_partial_failure_leaves_nothing, project_dir_race_uses_winner, project_dir_refuses_symlinks, project_dir_refuses_foreign_owner,
+  non_utf8_cwd_and_no_cache_reason`, `config::tests::image_location_values`, `history::tests::writes_with_permissions_and_metadata`, `ui::image_input::tests::messages`.
   통합 `image_project_paste`(0700/0600·`.gitignore`·링크·메타데이터·다시 열면 썸네일·있던 `.gitignore` 그대로), `image_project_fallback`
   (`.lmp` 자리에 파일 → 캐시 + 알림, 작업 폴더가 홈 → 홈에 `.lmp` 없음), `image_project_cleanup`(다른 프로젝트·다른 이름·참조 중·최근은 남김,
   위치가 cache면 보지 않음), `image_project_settings`(드롭다운 → `location = "project"`, 주석 보존). `settings_clear_all`은 프로젝트 `.lmp`가 남는지도 본다.
