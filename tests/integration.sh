@@ -4683,6 +4683,42 @@ t_path_complete_join() {   # EDIT-10: 줄 합치기(BackSpace·Delete)는 낱말
   expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" 'fix @src/main.rs\nabc def\nfix @ma\nxyz\nLook at  @Makefile . A @Makefile , B'
 }
 
+t_path_complete_rest() {   # EDIT-10 (리뷰 3): 넣을 때 커서 뒤는 고른 경로 끝과 겹치는 부분만 바꾸고 붙은 사용자 글(문장 부호·조사)은 남긴다
+  new_case path_complete_rest
+  pc_proj "$T/proj" src/main.rs Makefile
+  printf '(see .)\n@m를 봐\n@sr/main.rs 봐\n' >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  key ctrl+Home End Left Left; typ '@ma'                        # "(see @ma|.)"
+  wait_log '"ma" 2개' || return 1
+  key Return; wait_log '경로 완성: 넣기 Makefile' || return 1
+  key Down Home Right Right; typ 'a'                            # "@ma|를 봐"
+  for _ in $(seq 40); do [[ "$(log_count '열기 "ma" 2개')" = 2 ]] && break; sleep 0.05; done
+  key Return
+  for _ in $(seq 20); do [[ "$(log_count '경로 완성: 넣기 Makefile')" = 2 ]] && break; sleep 0.05; done
+  key Down Home Right Right Right; typ 'c'                       # "@src|/main.rs 봐" → 폴더 src/는 "/"만 바꿈
+  wait_log '열기 "src"' || return 1
+  key Return; wait_log '경로 완성: 넣기 src/' || return 1
+  key Escape
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" '(see @Makefile .)\n@Makefile 를 봐\n@src/main.rs 봐\n'
+}
+
+t_path_complete_undo_empty() {   # EDIT-10 (리뷰 3): 빈 질의로 넣어도 Ctrl+Z는 뒤에 친 글만, 그다음 넣기만 되돌린다 (앞뒤 입력과 합치지 않음)
+  new_case path_complete_undo_empty
+  pc_proj "$T/proj" zz.md d/x
+  : >"$T/p.md"
+  pc_start "$T/proj" "$T/p.md" || return 1
+  typ ' @'; wait_log '"" 3개' || return 1
+  key Down Down Return; wait_log '경로 완성: 넣기 zz.md' || return 1   # d/, d/x, zz.md 순
+  typ 'abc'; key ctrl+z; sleep 0.2                                  # abc만 되돌림
+  key Return; typ 'see @'
+  for _ in $(seq 40); do [[ "$(log_count '"" 3개')" = 2 ]] && break; sleep 0.05; done
+  key Tab; wait_log '경로 완성: 넣기 d/' || return 1
+  key Escape; key ctrl+z; sleep 0.2                                 # 넣은 d/만 되돌림 ("see @"는 남음)
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_bytes "$T/p.md" ' @zz.md \nsee @'
+}
+
 t_path_complete_click_dir() {   # EDIT-10: 조합 중 폴더 줄을 누르면 확정 뒤 폴더를 넣고 목록이 그 안을 이어 거른다
   new_case path_complete_click_dir
   pc_proj "$T/proj" src/main.rs
@@ -4877,7 +4913,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   char_count_first_frame char_count_narrow_big char_count_tooltip char_count_tooltip_widen
   find_basic find_replace find_covered find_panel find_preedit_enter find_preedit_open find_preedit_close
   path_complete_git path_complete_noopen path_complete_dir path_complete_code path_complete_preedit path_complete_click_preedit
-  path_complete_paste path_complete_join path_complete_click_dir path_complete_git_hang path_complete_scrolled path_complete_off)
+  path_complete_paste path_complete_join path_complete_rest path_complete_undo_empty path_complete_click_dir path_complete_git_hang path_complete_scrolled path_complete_off)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")

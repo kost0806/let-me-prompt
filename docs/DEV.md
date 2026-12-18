@@ -1701,7 +1701,7 @@ Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다.
     깊이 12·2만 개·2초).
   - `Entry`: 상대 경로(폴더는 끝 `/`), 소문자 사본·이름 자리·글자 수를 미리 둔다. `filter`: 순위(이름 시작 0 · 이름에 있음 1 · 경로에 있음 2 · 흩어짐 3,
     질의에 `/`가 있으면 경로로 0·2·3, 질의와 같은 폴더 빼기. 같은 파일은 남겨 맨 앞) → (순위, 글자 수, 경로) 순, `select_nth_unstable`로 50개만 정렬.
-  - `Entry::insertion(뒤 글자)`: 파일 `경로 `(뒤가 이미 공백이면 공백 없이), 폴더 `폴더/`. `word_rest`: 커서 뒤에 이어진 조각(공백·`)` 앞까지) 길이.
+  - `Entry::insertion(뒤 글자)`: 파일 `경로 `(뒤가 이미 공백이면 공백 없이), 폴더 `폴더/`. `rest_overlap(경로, 커서 뒤)`: 커서 뒤(공백 전까지) 앞부분 가운데 경로 끝과 같은 가장 긴 것의 길이(대소문자 무시, 없으면 0). `plan`: (지울 커서 뒤 글자 수, 넣을 글, 커서 자리).
 - `src/ui/path_complete.rs` (`PathComplete`): `ui/mod.rs`가 찾기 상자와 같은 `edit_area`(`gtk::Overlay`)에 올린다. 설정이 꺼져 있거나 git 메시지 모드(INT-11)면 만들지 않는다.
   상자(`lmp-pathc`)는 포커스를 받지 않는 `Label` 8줄 + "찾는 중…" 한 줄. 폴더 부분은 테마 `muted` 색(Pango 글자 속성), 고른 줄은 선택 색(`theme::path_css`).
 - `src/config.rs`: `[editing] path_complete`(기본 true, `Field::PathComplete`). `src/ui/settings.rs`: 편집 절 셋째 줄 스위치.
@@ -1713,7 +1713,7 @@ Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다.
 - **여는 조건 (D56)**: 목록은 사용자가 그 `@` 낱말 안에서 직접 치거나 지웠을 때만 연다. 버퍼 `insert-text`·`delete-range`(기본 처리 전)에서
   `suppress`·`programmatic`이 아니고, `ARM_WINDOW`(500ms) 안에 글자 키가 편집 영역에 왔거나 조합이 바뀌었으면(Wayland text-input은 확정 글자를 키 없이 보냄)
   그 자리를 `armed`에 둔다. 글자 키(`typing_key`)는 수식키가 없고(Shift만 허용) 제어 문자가 아닌 글자를 내는 키 또는 `BackSpace`·`Delete`다.
-  다른 키(`Shift+Insert`, `Ctrl+V`, `Ctrl+Z`, 방향키 등)는 기록을 지운다. 붙여넣기는 모두 `gtk_text_buffer_paste_clipboard`를 거쳐 넣은 뒤 같은 처리 안에서
+  다른 키(`Shift+Insert`, `Ctrl+V`, `Ctrl+Z`, 방향키 등)는 기록을 지우고, Ctrl·Alt·Super 키는 조합 기록도 지운다(ibus-hangul은 `Ctrl+Z`에서 조합을 확정하고 키를 넘겨, 방금 바뀐 조합으로 실행 취소가 사용자 편집으로 세지 않게). 붙여넣기는 모두 `gtk_text_buffer_paste_clipboard`를 거쳐 넣은 뒤 같은 처리 안에서
   `paste-done`을 내므로 거기서 `armed`를 지운다(가운데 단추·메뉴·이미지 입력의 `paste_clipboard`까지). 지우기는 `MAX_ARM_DELETE`(8글자) 이하이고 공백(줄바꿈 포함)이
   없을 때만 센다(줄 잇기로 다음 줄 낱말이 `@` 낱말에 붙었을 때 `Enter`가 그 낱말을 지우지 않게). `Alt+↑` 기록 불러오기는 창 캡처 단계가 먼저 먹어
   편집 영역 키 기록에 오지 않고, 불러온 글은 `suppress` 안에서 들어가 `armed`가 되지 않는다. 시작 문서·실행 취소도 키 기록이 없거나 글자 키가 아니라 열지 않는다.
@@ -1729,8 +1729,10 @@ Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다.
   먼저 예약된 `update`가 있으면 돌린다(몰려 온 키 사이에 낡은 목록으로 넣지 않게). 목록이 떠 있고(숨지 않고) 조합 중이 아니고 수식키가 없을 때만
   `↑`/`↓`(끝에서 돎)·`Enter`·`Tab`(넣기)·`Esc`(닫기)를 먹는다. 그래서 behavior의 `Tab` 들여쓰기와 리스트 이어쓰기보다 먼저다.
   결과가 아직 없거나(찾는 중) 커서 앞이 더는 그 `@` 낱말이 아니라 넣지 못하면 키를 그대로 보낸다.
-- **넣기**: 커서 앞이 여전히 그 `@` 낱말인지 보고, `@` 뒤~커서 뒤 조각 끝(`word_rest`: 같은 줄, 공백·`)]}>,;:!?'"` 앞까지, 공백·줄 끝 앞의 끝 `.`은 남김)을 지우고 `Entry::insertion`을 넣는다(뒤가 이미 공백인 파일이면 그 공백 뒤로 커서).
-  `begin_user_action`으로 묶어 실행 취소 한 번, `suppress`로 리스트 이어쓰기·확정 횟수·`armed`에서 뺀다.
+- **넣기**: 커서 앞이 여전히 그 `@` 낱말인지 보고, `@` 뒤~커서와, 커서 뒤(같은 줄)에서 고른 경로 끝과 겹치는 앞부분(`mention::plan`/`rest_overlap`)만 지우고 `Entry::insertion`을 넣는다(뒤가 이미 공백인 파일이면 그 공백 뒤로 커서).
+  겹치지 않는 커서 뒤 글(조사 `를`, `.)`, `**`, 이모지, 다른 낱말)은 남는다(리뷰 3: 옛 `word_rest`는 공백·문장 부호 전까지 통째로 바꿔 사용자 글을 지웠다).
+  `begin_user_action`으로 묶어 실행 취소 한 번, 묶음 안은 늘 동작 둘 이상(`경로 ` 넣고 끝 공백 지우기, `image_input`과 같음)이라 빈 질의(지울 것 없음)여도
+  GTK 실행 취소가 앞뒤에 친 글과 합치지 않는다, `suppress`로 리스트 이어쓰기·확정 횟수·`armed`에서 뺀다.
   파일이면 닫고, 폴더면 `armed`를 넣은 자리로 다시 두어(넣기는 `suppress`라 스스로 열지 않으므로) 바뀐 버퍼로 다시 `update`해서 `폴더/` 질의로 그 안을 거른다. 마우스는 단추를 뗀 뒤 유휴 시간에 넣는다
   (누른 채 상자를 숨기면 "Broken accounting of active state" 경고). 그때 조합 중이면 `behavior::settle_preedit("경로 넣기")`로 먼저 확정하고
   누른 항목을 넣는다(확정 뒤 `update`를 따로 부르지 않는다. 폴더면 넣기가 다시 연다)(D43 ③: 커서 옮기기가 입력기를 reset해 조합 글자가 사라지거나 경로 뒤에 붙지 않게).
@@ -1740,15 +1742,16 @@ Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다.
 
 #### 테스트
 
-- 단위: `mention::tests` 9개 (낱말 규칙, 커서 뒤 조각(줄 끝·문장 부호·끝 `.`)·정확한 파일 경로, 인라인 코드·펜스, 기준 폴더, 순위, 한글·나누기·넣을 글, git 출력, 직접 훑기 제외·상한, 실제 git 저장소(하위 폴더 기준 포함),
+- 단위: `mention::tests` 10개 (낱말 규칙, 커서 뒤 겹침(`rest_overlap`·`plan`, 리뷰 3 재현 입력 전부: 마침표·따옴표·조사·오타·`**`·이모지·다른 낱말·폴더 뒤 `/main.rs`)·정확한 파일 경로, 인라인 코드·펜스, 기준 폴더, 순위, 한글·나누기·넣을 글, git 출력, 직접 훑기 제외·상한, 실제 git 저장소(하위 폴더 기준 포함),
   2만 개 거르기 시간: 디버그 250ms·릴리스 16ms 안. 이 기계 릴리스 약 3ms), `config::tests`(`path_complete`).
-- 통합 12개: `path_complete_git`(`@ma` → `Enter` = `@src/main.rs `, 실행 취소 두 번으로 `@ma`(목록은 안 뜸), 기록 패널이 닫음, `Esc` 뒤 `←`로는 안 뜸·`↑`는 줄 이동·`Enter`는 줄바꿈),
+- 통합 14개: `path_complete_git`(`@ma` → `Enter` = `@src/main.rs `, 실행 취소 두 번으로 `@ma`(목록은 안 뜸), 기록 패널이 닫음, `Esc` 뒤 `←`로는 안 뜸·`↑`는 줄 이동·`Enter`는 줄바꿈),
   `path_complete_noopen`(시작 문서의 `@경로` 끝·`Alt+↑` 기록에서는 안 뜸, 정확한 경로 `@src/main.rs`가 `examples/src/main.rs`로 안 바뀜, 낱말 가운데서 넣기, 몰려 온 `BackSpace`×3 + `Enter`는 줄바꿈),
   `path_complete_click_preedit`(`Ctrl+Shift+U` 조합 중 클릭 → 먼저 끝내고 넣기), `path_complete_git_hang`(멈춘 가짜 `git` → 2초 뒤 직접 훑기, 모으는 중 닫기 1.5초 안·git 안 남음),
   `path_complete_scrolled`(휠로 `@` 줄을 밖으로 → 숨고 `Enter`는 줄바꿈, 창 크기 바꾸면 다시 놓기),
   `path_complete_dir`(직접 훑기, `- (@sr` → `Tab`으로 `src/`, 그 안 2개, `↓`로 돎, 마우스로 `src/util.rs`, 닫힌 뒤 `Enter`는 리스트 이어쓰기),
   `path_complete_code`(펜스·인라인 코드·이메일·`` `@sr` ``·줄 앞에 백틱을 넣은 `@`에서는 안 뜨고 모으지도 않음), `path_complete_preedit`(데드 키 조합 중 `Enter`는 입력기 몫, 확정한 글자로 다시 거름),
   `path_complete_paste`(`Shift+Insert`·Shift를 먼저 누른 `Ctrl+Shift+V`·친 바로 뒤 가운데 단추 붙여넣기로는 안 뜸), `path_complete_join`(`BackSpace`·`Delete`로 줄 잇기 뒤 `Enter`는 줄바꿈, 다음 줄 낱말 그대로, 넣을 때 뒤의 ` .`·` ,` 남김),
+  `path_complete_rest`(`(see @ma|.)`·`@ma|를`·`@src|/main.rs` + 폴더 → 붙은 글 남김), `path_complete_undo_empty`(빈 질의로 파일·폴더 넣은 뒤 `Ctrl+Z`는 뒤에 친 글·넣기만 되돌림),
   `path_complete_click_dir`(조합 중 폴더 줄 클릭 → 확정 뒤 `폴더/`로 열린 채 그 안을 거름),
   `path_complete_off`(설정 끔, `COMMIT_EDITMSG`, 작업 폴더 = 홈). 작업 폴더는 `pc_start`가 `pushd`로 정한다(다른 테스트는 테스트를 돌린 폴더 그대로).
 - 좌표: `path_complete_dir`의 둘째 줄 (100, 120), `path_complete_click_preedit`의 첫 줄 (100, 96) (600px 창, 첫 줄에 커서). 설정 창 편집 페이지는 이 스위치 (531, 225)가 들어와 단축키 줄이 51px 내려갔다

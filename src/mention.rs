@@ -62,21 +62,35 @@ pub fn token_before(before: &str) -> Option<Token<'_>> {
     })
 }
 
-/// 커서 뒤에 이어진 낱말 조각의 글자 수 (넣을 때 함께 바꾼다). `@ma|in.rs`에서 넣으면 `in.rs`도 바꿔 `@src/main.rs `가 되게 한다.
-/// 공백·줄바꿈(줄을 넘지 않음)이나 문장 부호 `)]}>,;:!?'"` 앞에서 멈추고, 공백·줄 끝 바로 앞의 끝 `.`들은 남긴다 (`@ma|.` → 마침표 그대로).
-pub fn word_rest(after: &str) -> usize {
-    let run: Vec<char> = after
-        .chars()
-        .take_while(|c| !c.is_whitespace() && !")]}>,;:!?'\"".contains(*c))
-        .collect();
-    let next_is_end = after.chars().nth(run.len()).is_none_or(char::is_whitespace);
-    let mut n = run.len();
-    if next_is_end {
-        while n > 0 && run[n - 1] == '.' {
-            n -= 1;
-        }
+/// 넣을 때 함께 바꿀 커서 뒤 글자 수: 커서 뒤(같은 줄, 공백 전까지) 앞부분 가운데 `path`의 끝과 같은 가장 긴 것 (대소문자 무시).
+/// `@mai|n.rs을` + `src/main.rs` → `n.rs`(4)만, `@src|/main.rs` + `src/` → `/`(1)만. 맞는 앞부분이 없으면 0이라 커서 뒤의
+/// 사용자 글(조사·문장 부호·다른 낱말)은 하나도 지우지 않는다 (리뷰 3: 데이터 손실).
+pub fn rest_overlap(path: &str, after: &str) -> usize {
+    let a: Vec<char> = after.chars().take_while(|c| !c.is_whitespace()).collect();
+    let p: Vec<char> = path.chars().collect();
+    let same = |x: char, y: char| x == y || x.to_lowercase().eq(y.to_lowercase());
+    (1..=a.len().min(p.len()))
+        .rev()
+        .find(|&k| {
+            a[..k]
+                .iter()
+                .zip(&p[p.len() - k..])
+                .all(|(&x, &y)| same(x, y))
+        })
+        .unwrap_or(0)
+}
+
+/// `@` 뒤~커서는 모두, 커서 뒤는 `rest_overlap`만큼 지우고 넣을 것: (커서 뒤에서 지울 글자 수, 넣을 글, 넣은 글 처음부터 커서까지 글자 수).
+/// 뒤 공백 규칙은 `Entry::insertion` (파일 뒤가 이미 공백이면 그 공백 뒤로 커서).
+pub fn plan(e: &Entry, after: &str) -> (usize, String, usize) {
+    let rest = rest_overlap(&e.path, after);
+    let next = after.chars().nth(rest);
+    let text = e.insertion(next);
+    let mut cursor = text.chars().count();
+    if !e.dir && next.is_some_and(char::is_whitespace) {
+        cursor += 1;
     }
-    n
+    (rest, text, cursor)
 }
 
 /// 줄 안 `before_at`(줄 처음부터 `@` 앞까지)의 끝이 인라인 코드 안인가: 닫히지 않은 백틱 묶음이 있다.
@@ -525,25 +539,64 @@ mod tests {
         assert_eq!(es[1].insertion(Some('x')), "문서/회의록.md ");
         assert_eq!(es[1].insertion(Some(' ')), "문서/회의록.md");
         assert_eq!(es[0].insertion(None), "문서/");
-        // 커서 뒤 조각.
-        assert_eq!(word_rest("in.rs"), 5);
-        assert_eq!(word_rest("in.rs tail"), 5);
-        assert_eq!(word_rest("한글) x"), 2);
-        assert_eq!(word_rest(""), 0);
-        // 줄을 넘지 않음, 문장 부호 앞에서 멈춤, 끝 마침표는 남김 (리뷰 2).
-        assert_eq!(word_rest("\nabc def"), 0);
-        assert_eq!(word_rest("in.rs\nabc"), 5);
-        assert_eq!(word_rest("."), 0);
-        assert_eq!(word_rest("in.rs."), 5);
-        assert_eq!(word_rest("in.rs. next"), 5);
-        assert_eq!(word_rest(", B"), 0);
-        assert_eq!(word_rest("in.rs, B"), 5);
-        assert_eq!(word_rest("in.rs\"ok"), 5);
-        assert_eq!(word_rest("in.rs:12"), 5);
-        assert_eq!(word_rest("a.b.c"), 5);
-        for p in [")", "]", "}", ">", ";", "!", "?", "'"] {
-            assert_eq!(word_rest(p), 0, "{p}");
-        }
+    }
+
+    /// `|`가 커서인 한 줄에 `path`를 넣은 결과 (`PathComplete::insert`와 같은 계산).
+    fn apply(line: &str, path: &str) -> String {
+        let (before, rest_of_doc) = line.split_once('|').unwrap();
+        // `insert`처럼 커서 뒤는 줄 끝까지만 본다.
+        let (after, below) =
+            rest_of_doc.split_at(rest_of_doc.find('\n').unwrap_or(rest_of_doc.len()));
+        let t = token_before(before).expect("@ 낱말");
+        let e = Entry::new(path.into(), path.ends_with('/'));
+        let (rest, text, cur) = plan(&e, after);
+        let tail: String = after.chars().skip(rest).collect();
+        let mut out = format!("{}@{text}{tail}{below}", &before[..t.at]);
+        let at = before[..t.at].chars().count() + 1 + cur;
+        let idx = out.char_indices().nth(at).map_or(out.len(), |(i, _)| i);
+        out.insert(idx, '|');
+        out
+    }
+
+    #[test]
+    fn rest_overlap_keeps_user_text() {
+        assert_eq!(rest_overlap("src/main.rs", "n.rs을"), 4);
+        assert_eq!(rest_overlap("src/main.rs", "N.RS"), 4);
+        assert_eq!(rest_overlap("src/", "/main.rs 봐"), 1);
+        assert_eq!(rest_overlap("Makefile", ".)"), 0);
+        assert_eq!(rest_overlap("Makefile", "를 봐"), 0);
+        assert_eq!(rest_overlap("Makefile", ""), 0);
+        assert_eq!(rest_overlap("a b.md", " b.md"), 0); // 공백을 넘지 않음
+        assert_eq!(rest_overlap("src/main.rs", "\nn.rs"), 0);
+        assert_eq!(rest_overlap("src/main.rs", "in.rs\nabc"), 5);
+        // 리뷰 3 재현 입력: 붙은 사용자 글이 남는다.
+        assert_eq!(apply("(see @ma|.)", "Makefile"), "(see @Makefile |.)");
+        assert_eq!(apply("\"see @ma|.\"", "Makefile"), "\"see @Makefile |.\"");
+        assert_eq!(apply("@ma|를 봐", "Makefile"), "@Makefile |를 봐");
+        assert_eq!(
+            apply("@src/ma|.rs을 고쳐", "src/main.rs"),
+            "@src/main.rs |을 고쳐"
+        );
+        assert_eq!(apply("@src/mai|n.rs을", "src/main.rs"), "@src/main.rs |을");
+        assert_eq!(
+            apply("**see @ma|** 봐", "Makefile"),
+            "**see @Makefile |** 봐"
+        );
+        assert_eq!(apply("@ma|😀 end", "Makefile"), "@Makefile |😀 end");
+        assert_eq!(
+            apply("x @|notes.md를 봐", "zz.md"),
+            "x @zz.md |notes.md를 봐"
+        );
+        assert_eq!(apply("@src|/main.rs 봐", "src/"), "@src/|main.rs 봐");
+        assert_eq!(apply("(@ma|.)", "Makefile"), "(@Makefile |.)");
+        // 기존 규칙: 뒤가 공백이면 공백을 더하지 않고 그 뒤로, 줄을 넘지 않음, 정확한 경로.
+        assert_eq!(apply("@ma|in.rs tail", "src/main.rs"), "@src/main.rs |tail");
+        assert_eq!(apply("@ma| x", "Makefile"), "@Makefile |x");
+        assert_eq!(apply("@ma|", "Makefile"), "@Makefile |");
+        assert_eq!(apply("@ma|\nnext", "Makefile"), "@Makefile |\nnext");
+        assert_eq!(apply("@sr|", "src/"), "@src/|");
+        assert_eq!(apply("@src/main.rs|", "src/main.rs"), "@src/main.rs |");
+        assert_eq!(apply("@한|글.md 봐", "한글.md"), "@한글.md |봐");
     }
 
     #[test]

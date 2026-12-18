@@ -223,6 +223,16 @@ impl PathComplete {
         key.connect_key_pressed(move |_, keyval, _, mods| {
             if let Some(s) = w.upgrade() {
                 s.last_key.set(typing_key(keyval, mods).then(Instant::now));
+                // Ctrl·Alt·Super 키(실행 취소 등)는 조합 기록도 지운다: ibus-hangul은 Ctrl+Z에서 조합을 확정하고 키를 넘기므로
+                // 방금 바뀐 조합 때문에 실행 취소가 사용자 편집으로 세지 않게 (리뷰 3).
+                let m = keys::effective_mods(mods);
+                if m.intersects(
+                    gdk::ModifierType::CONTROL_MASK
+                        | gdk::ModifierType::ALT_MASK
+                        | gdk::ModifierType::SUPER_MASK,
+                ) {
+                    s.last_preedit.set(None);
+                }
             }
             glib::Propagation::Proceed
         });
@@ -684,7 +694,7 @@ impl PathComplete {
         sh.results.get(idx).map(|&n| (sh.at, es[n].clone()))
     }
 
-    /// `at`의 `@` 낱말을 `@경로`로 바꾼다 (커서 뒤에 이어진 조각까지, `mention::word_rest`). 실행 취소 한 번으로 되돌아간다.
+    /// `at`의 `@` 낱말을 `@경로`로 바꾼다 (커서 뒤는 경로 끝과 겹치는 앞부분만, `mention::plan`). 실행 취소 한 번으로 되돌아간다.
     /// 커서 앞이 이제 그 `@` 낱말이 아니면 넣지 않고 거짓 (키는 그대로 보낸다).
     fn insert(&self, at: i32, e: &Entry) -> bool {
         if !self.view.is_editable() || self.state.composing() {
@@ -705,20 +715,23 @@ impl PathComplete {
             line_end.forward_to_line_end();
         }
         let after = buffer.text(&cursor, &line_end, true);
+        let (rest, text, cur) = mention::plan(e, &after);
         let mut end = cursor;
-        end.forward_chars(mention::word_rest(&after) as i32);
-        let next = after.chars().nth(mention::word_rest(&after));
+        end.forward_chars(rest as i32);
         let mut start = buffer.iter_at_offset(at + 1);
-        let text = e.insertion(next);
+        let start_off = start.offset();
         self.state.suppress.set(true);
         buffer.begin_user_action();
         buffer.delete(&mut start, &mut end);
-        buffer.insert(&mut start, &text);
+        // 늘 동작 둘 이상으로 묶는다 (넣고 끝 공백 하나 지우기, image_input과 같음): 지울 것이 없을 때(빈 질의) 넣기 하나만 남으면
+        // GTK 실행 취소가 앞뒤에 친 글과 합쳐 `Ctrl+Z`가 사용자 글까지 되돌린다 (리뷰 3).
+        buffer.insert(&mut start, &format!("{text} "));
+        let mut sp = start;
+        sp.backward_char();
+        buffer.delete(&mut sp, &mut start);
         buffer.end_user_action();
         self.state.suppress.set(false);
-        if !e.dir && next.is_some_and(char::is_whitespace) {
-            start.forward_char(); // 이미 있던 공백 뒤로
-        }
+        let start = buffer.iter_at_offset(start_off + cur as i32);
         buffer.place_cursor(&start);
         self.view.scroll_mark_onscreen(&buffer.get_insert());
         crate::logging::log(&format!("경로 완성: 넣기 {}", e.path));
