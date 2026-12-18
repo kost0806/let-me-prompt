@@ -1000,6 +1000,22 @@ running_curl() {
   return 1
 }
 
+t_update_notice_rate_limit() {   # D56: API가 요청 한도(403)로 답해도 github.com 주소로 확인해 알린다 (까닭은 로그에만)
+  new_case update_notice_rate_limit
+  fr_start "$T/srv" || return 1
+  fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"; fr_rate_limit
+  printf 'x' >"$T/p.md"
+  EXTRA_ENV="LMP_UPDATE_CHECK=1 LMP_UPDATE_URL=$FR_URL/latest" start "$T/p.md" || return 1
+  local i; for i in $(seq 40); do grep -q '업데이트 알림' "$T/log" && break; sleep 0.1; done
+  grep -q '업데이트 알림: 새 버전 9.9.9가 있어요' "$T/log" || { echo "  알림 없음"; grep 업데이트 "$T/log"; return 1; }
+  grep -qF "업데이트 확인: GitHub API로 확인하지 못해 github.com의 최신 릴리스 주소로 확인함: 서버 응답 403 ($FR_URL/latest): GitHub API 요청 한도" "$T/log" \
+    || { echo "  다시 확인한 까닭이 로그에 없음"; grep 업데이트 "$T/log"; return 1; }
+  [[ "$(fr_requests /latest)" == 1 && "$(fr_requests "$FR_WEB")" == 1 && "$(fr_requests "$FR_ASSET")" == 0 ]] \
+    || { echo "  요청 API $(fr_requests /latest), github.com $(fr_requests "$FR_WEB"), 실행 파일 $(fr_requests "$FR_ASSET")"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  expect_quiet
+}
+
 t_update_no_notice() {   # UPD-5: 최신 버전이 지금 버전과 같거나 낮으면 알리지 않는다 (확인은 하고 기록은 남김)
   new_case update_no_notice
   fr_start "$T/srv" || return 1
@@ -4205,7 +4221,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   preedit_late_commit file_request_during_settle file_in_code_closing
   git_code_block syntax_big_insert syntax_startup_top syntax_cache_partial_sweep table_click_big table_click_tall table_grid_gap table_grid_scale_live table_grid_scale_keys table_grid_plain_keys table_grid_startup_scrollbar table_grid_resize
 
-  update_notice update_notice_foreign_link update_check_off update_no_notice update_state_corrupt
+  update_notice update_notice_foreign_link update_notice_rate_limit update_check_off update_no_notice update_state_corrupt
   find_basic find_replace find_covered find_panel find_preedit_enter find_preedit_open find_preedit_close)
 
 CASES=("$@")

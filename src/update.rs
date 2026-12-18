@@ -1,6 +1,8 @@
 //! 업데이트의 공통 부분 (UPD-1~6, D37, D38). GTK 없음.
 //!
 //! - 버전 비교(semver), GitHub `releases/latest` 응답 읽기, `.sha256` 파일 읽기, 받는 곳(호스트) 검사.
+//! - API가 오류 상태 코드(요청 한도의 403·429 등)로 답하면 API를 쓰지 않는 `github.com/<저장소>/releases/latest`의
+//!   리다이렉트로 최신 태그를 다시 확인한다 ([`fetch_latest`], D56).
 //! - 설치 기록 `$XDG_DATA_HOME/lmp/install.toml` (UPD-2)과 자동 확인 상태 `$XDG_STATE_HOME/lmp/update-check.toml` (UPD-5).
 //! - HTTP: 시스템 `curl`(없으면 `wget`)을 실행한다 (D38, docs/DEV.md "업데이트"의 비교 표).
 //!   셸을 거치지 않고 인자 배열로 넘기며(`Command`), 리다이렉트는 도구가 따라가지 않게 하고 여기서 한 단계씩
@@ -515,16 +517,7 @@ pub fn parse_release(body: &[u8]) -> Result<Release, String> {
     if v.get("prerelease").and_then(|d| d.as_bool()) == Some(true) {
         return Err("사전 릴리스입니다".into());
     }
-    // 태그는 cargo 인자로도 쓰므로 모양을 좁힌다.
-    if tag.starts_with('-')
-        || !tag
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b".-_+".contains(&b))
-    {
-        return Err(format!("태그 이름이 이상합니다: {tag}"));
-    }
-    let version =
-        Version::parse(&tag).ok_or_else(|| format!("태그가 버전 형식이 아닙니다: {tag}"))?;
+    let version = check_tag(&tag)?;
     let mut r = Release {
         tag,
         version,
@@ -551,6 +544,19 @@ pub fn parse_release(body: &[u8]) -> Result<Release, String> {
         }
     }
     Ok(r)
+}
+
+/// 태그 모양과 그 버전. 태그는 cargo 인자와 자산 주소에도 쓰므로 모양을 좁힌다 (영숫자·`.-_+`, `-`로 시작 안 함).
+pub fn check_tag(tag: &str) -> Result<Version, String> {
+    if tag.is_empty()
+        || tag.starts_with('-')
+        || !tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-_+".contains(&b))
+    {
+        return Err(format!("태그 이름이 이상합니다: {tag}"));
+    }
+    Version::parse(tag).ok_or_else(|| format!("태그가 버전 형식이 아닙니다: {tag}"))
 }
 
 /// `sha256sum` 형식(`<64자리 16진수>  lmp-x86_64-linux`)에서 값. 파일 이름이 있으면 자산 이름과 같아야 한다.
@@ -966,6 +972,55 @@ pub struct Client {
     pub test: bool,
 }
 
+/// [`Client::get`]이 실패한 까닭.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GetError {
+    /// 서버가 2xx·3xx·404가 아닌 상태 코드로 답했다 (`url`은 리다이렉트를 따라간 뒤의 주소).
+    Status { code: u16, url: String },
+    /// 그 밖: 주소 검사, 연결, 시간 초과, 크기 한도, 리다이렉트.
+    Other(String),
+}
+
+/// GitHub API 요청 한도 안내 (D56).
+pub const RATE_LIMIT_HINT: &str = "GitHub API 요청 한도에 걸렸을 수 있습니다 \
+     (인증 없는 요청은 IP마다 시간당 60번이라, 프록시·회사망처럼 여럿이 한 IP를 쓰면 금방 넘습니다)";
+
+impl GetError {
+    /// GitHub API의 요청 한도로 보이는 응답: 403·429 (D56). 인증 없는 요청은 IP마다 시간당 60번이고,
+    /// 넘으면 GitHub은 403(`x-ratelimit-remaining: 0`) 또는 429로 답한다. lmp는 토큰을 보내지 않으므로
+    /// 공개 저장소의 `releases/latest`에서 다른 까닭의 403은 거의 없다.
+    pub fn rate_limited(&self) -> bool {
+        matches!(
+            self,
+            GetError::Status {
+                code: 403 | 429,
+                ..
+            }
+        )
+    }
+}
+
+impl fmt::Display for GetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            GetError::Status { code, url } => write!(f, "서버 응답 {code} ({url})"),
+            GetError::Other(s) => f.write_str(s),
+        }
+    }
+}
+
+impl From<String> for GetError {
+    fn from(s: String) -> GetError {
+        GetError::Other(s)
+    }
+}
+
+impl From<GetError> for String {
+    fn from(e: GetError) -> String {
+        e.to_string()
+    }
+}
+
 /// curl `-w`가 표준 오류 끝에 쓰는 줄의 머리 (`%{stderr}`, curl 7.63 이상).
 const CURL_MARK: &str = "lmp-http: ";
 
@@ -982,14 +1037,14 @@ impl Client {
         accept: &str,
         limit: Duration,
         max_bytes: u64,
-    ) -> Result<Option<Vec<u8>>, String> {
+    ) -> Result<Option<Vec<u8>>, GetError> {
         let start = Instant::now();
         let mut url = url.to_string();
         for _ in 0..=MAX_REDIRECTS {
             check_url(&url, self.test)?;
             let left = limit.saturating_sub(start.elapsed());
             if left.is_zero() {
-                return Err(format!("시간 초과 ({}초)", limit.as_secs()));
+                return Err(format!("시간 초과 ({}초)", limit.as_secs()).into());
             }
             let r = self.fetch_once(&url, accept, left, max_bytes)?;
             match r.status {
@@ -1003,10 +1058,36 @@ impl Client {
                     url = loc;
                 }
                 404 => return Ok(None),
-                s => return Err(format!("서버 응답 {s} ({url})")),
+                code => return Err(GetError::Status { code, url }),
             }
         }
-        Err("리다이렉트가 너무 많습니다".into())
+        Err("리다이렉트가 너무 많습니다".to_string().into())
+    }
+
+    /// 리다이렉트를 따라가지 않고 한 번만 받아, 넘겨 주는 주소(`Location`)를 절대 주소로 (D56: github.com의
+    /// `releases/latest`). 본문은 버린다. 3xx가 아니면 오류 (404·5xx 등은 [`GetError::Status`]).
+    pub fn redirect_location(&self, url: &str, limit: Duration) -> Result<String, GetError> {
+        check_url(url, self.test)?;
+        if limit.is_zero() {
+            return Err("시간 초과".to_string().into());
+        }
+        let r = self.fetch_once(url, "text/html", limit, 64 << 10)?;
+        match r.status {
+            301 | 302 | 303 | 307 | 308 => Ok(r
+                .location
+                .as_deref()
+                .and_then(|l| resolve_location(url, l))
+                .ok_or_else(|| format!("리다이렉트 주소가 없습니다 ({url})"))?),
+            200..=299 => Err(format!(
+                "최신 릴리스 주소로 넘겨 주지 않았습니다 (HTTP {}, {url})",
+                r.status
+            )
+            .into()),
+            code => Err(GetError::Status {
+                code,
+                url: url.to_string(),
+            }),
+        }
     }
 
     /// 요청 하나. 본문은 도구의 표준 출력(파이프)으로 받는다: 임시 파일이 없고, 한도를 넘으면 그 자리에서 끊는다.
@@ -1166,16 +1247,116 @@ pub fn latest_url(env: EnvFn) -> (String, bool) {
 
 pub const ACCEPT_JSON: &str = "application/vnd.github+json";
 
-/// 최신 공개 릴리스. 공개 릴리스가 없으면(404) `Ok(None)`.
+/// 최신 공개 릴리스를 확인한 결과 (UPD-3, D56).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Latest {
+    /// 공개 릴리스가 없으면 `None`.
+    pub release: Option<Release>,
+    /// API가 오류 상태 코드로 답해 github.com 주소로 확인했으면 그 API 오류 ([`fallback_note`]).
+    pub api_error: Option<GetError>,
+}
+
+/// 최신 공개 릴리스 (UPD-3). 먼저 GitHub API(`url`)로 묻고, API가 오류 상태 코드(요청 한도의 403·429, 5xx 등)로
+/// 답하면 API를 쓰지 않는 github.com 주소로 다시 확인한다 ([`fetch_latest_web`], D56). 공개 릴리스가 없으면
+/// `release`가 `None`. 주소 검사·연결·시간 초과·크기 한도의 실패와 응답 내용의 오류는 그대로 오류다:
+/// 서버가 답한 것이 아니거나, 답이 이상하면 다른 길로 돌아가지 않는다. 시간 한도 `limit`은 둘을 합친 것.
+/// `origin`은 [`download_origin`] (시험 모드면 가짜 서버).
 pub fn fetch_latest(
     client: &Client,
     url: &str,
+    origin: &str,
+    limit: Duration,
+) -> Result<Latest, String> {
+    let start = Instant::now();
+    let api_error = match client.get(url, ACCEPT_JSON, limit, 2 << 20) {
+        Ok(Some(body)) => {
+            return Ok(Latest {
+                release: Some(parse_release(&body)?),
+                api_error: None,
+            });
+        }
+        Ok(None) => {
+            return Ok(Latest {
+                release: None,
+                api_error: None,
+            });
+        }
+        Err(e @ GetError::Status { .. }) => e,
+        Err(e) => return Err(e.to_string()),
+    };
+    match fetch_latest_web(client, origin, limit.saturating_sub(start.elapsed())) {
+        Ok(release) => Ok(Latest {
+            release,
+            api_error: Some(api_error),
+        }),
+        Err(e) => Err(format!(
+            "{}. github.com 주소로도 확인하지 못했습니다: {e}",
+            api_error_text(&api_error)
+        )),
+    }
+}
+
+/// API 오류와, 요청 한도로 보이면 그 안내.
+fn api_error_text(e: &GetError) -> String {
+    if e.rate_limited() {
+        format!("{e}: {RATE_LIMIT_HINT}")
+    } else {
+        e.to_string()
+    }
+}
+
+/// API 대신 github.com 주소로 확인했다는 한 줄 안내 (편집 창 확인의 로그, D56. `lmp update`는 나눠 출력한다).
+pub fn fallback_note(api_error: &GetError) -> String {
+    format!(
+        "GitHub API로 확인하지 못해 github.com의 최신 릴리스 주소로 확인함: {}",
+        api_error_text(api_error)
+    )
+}
+
+/// API를 쓰지 않는 최신 릴리스 주소 `<origin>/<REPO>/releases/latest` (D56). 사람에게 안내하는
+/// [`LATEST_PAGE_URL`]과 같은 주소다 (시험 모드면 앞부분이 가짜 서버).
+pub fn latest_web_url(origin: &str) -> String {
+    format!("{origin}/{REPO}/releases/latest")
+}
+
+/// API 없이 최신 공개 릴리스 (D56). GitHub은 `…/releases/latest`를 최신 공개 릴리스(초안·사전 릴리스 제외,
+/// API의 `releases/latest`와 같은 것)의 태그 페이지 `…/releases/tag/<태그>`로 넘겨 주고, 공개 릴리스가 없으면
+/// `…/releases`로 넘겨 준다. 이 주소는 API가 아니어서 API 요청 한도(인증 없이 IP마다 시간당 60번)를 받지 않는다.
+/// 넘겨 주는 주소만 읽고(태그 페이지는 받지 않음) 자산 주소는 [`expected_asset_url`]로 만든다. 크기는 모른다
+/// (받는 크기 한도는 실행 파일 한도 그대로, 받은 뒤 sha256으로 확인).
+pub fn fetch_latest_web(
+    client: &Client,
+    origin: &str,
     limit: Duration,
 ) -> Result<Option<Release>, String> {
-    match client.get(url, ACCEPT_JSON, limit, 2 << 20)? {
-        Some(body) => parse_release(&body).map(Some),
-        None => Ok(None),
+    let loc = client.redirect_location(&latest_web_url(origin), limit)?;
+    let Some(tag) = tag_from_location(origin, &loc)? else {
+        return Ok(None);
+    };
+    let version = check_tag(&tag)?;
+    Ok(Some(Release {
+        asset_url: Some(expected_asset_url(origin, &tag, ASSET)),
+        sha_url: Some(expected_asset_url(origin, &tag, ASSET_SHA)),
+        asset_size: None,
+        tag,
+        version,
+    }))
+}
+
+/// `…/releases/latest`가 넘겨 준 주소에서 태그 (D56). `<origin>/<REPO>/releases`(공개 릴리스 없음)면 `None`.
+/// 이 저장소의 태그 페이지가 아니면 오류 (다른 저장소·호스트, 뒤에 붙은 경로·`?`·`#`).
+pub fn tag_from_location(origin: &str, loc: &str) -> Result<Option<String>, String> {
+    let base = format!("{origin}/{REPO}/releases");
+    if loc == base || loc.strip_prefix(&base) == Some("/") {
+        return Ok(None);
     }
+    let tag = loc
+        .strip_prefix(&base)
+        .and_then(|r| r.strip_prefix("/tag/"))
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| format!("최신 릴리스 주소가 이 저장소의 태그가 아닙니다: {loc}"))?;
+    check_tag(tag)?;
+    Ok(Some(tag.to_string()))
 }
 
 /// 자동 확인이 꺼져 있나 (환경 변수).
@@ -1221,8 +1402,19 @@ pub fn background_check(env: EnvFn, now: i64) -> Option<Version> {
         return None;
     };
     let t = Instant::now();
-    let res = fetch_latest(&client, &url, BACKGROUND_TIMEOUT);
-    let out = match res {
+    let res = fetch_latest(
+        &client,
+        &url,
+        &download_origin(&url, test),
+        BACKGROUND_TIMEOUT,
+    );
+    if let Ok(Latest {
+        api_error: Some(e), ..
+    }) = &res
+    {
+        log(&format!("업데이트 확인: {}", fallback_note(e)));
+    }
+    let out = match res.map(|l| l.release) {
         Ok(Some(r)) => {
             log(&format!(
                 "업데이트 확인: 최신 {} (지금 {current}, {}, {:.0}ms)",
@@ -1556,6 +1748,82 @@ mod tests {
             expected_asset_url(DOWNLOAD_ORIGIN, "v0.1.2", ASSET),
             "https://github.com/kost0806/let-me-prompt/releases/download/v0.1.2/lmp-x86_64-linux"
         );
+        // D56: API를 쓰지 않는 확인 주소는 안내하는 최신 릴리스 페이지와 같다.
+        assert_eq!(latest_web_url(DOWNLOAD_ORIGIN), LATEST_PAGE_URL);
+        assert_eq!(
+            latest_web_url("http://127.0.0.1:8080"),
+            "http://127.0.0.1:8080/kost0806/let-me-prompt/releases/latest"
+        );
+    }
+
+    #[test]
+    fn web_latest_location() {
+        // D56: github.com의 releases/latest가 넘겨 주는 주소에서 태그.
+        let o = DOWNLOAD_ORIGIN;
+        assert_eq!(
+            tag_from_location(
+                o,
+                "https://github.com/kost0806/let-me-prompt/releases/tag/v0.2.0"
+            ),
+            Ok(Some("v0.2.0".to_string()))
+        );
+        assert_eq!(
+            tag_from_location(
+                "http://127.0.0.1:9",
+                "http://127.0.0.1:9/kost0806/let-me-prompt/releases/tag/v9.9.9"
+            ),
+            Ok(Some("v9.9.9".to_string()))
+        );
+        // 공개 릴리스가 없으면 GitHub은 릴리스 목록으로 넘겨 준다.
+        for none in [
+            "https://github.com/kost0806/let-me-prompt/releases",
+            "https://github.com/kost0806/let-me-prompt/releases/",
+        ] {
+            assert_eq!(tag_from_location(o, none), Ok(None), "{none}");
+        }
+        // 다른 저장소(옛 이름 포함)·호스트·대소문자·태그 아닌 곳·뒤에 붙은 것·이상한 태그: 거절.
+        for bad in [
+            "https://github.com/attacker/x/releases/tag/v0.2.0",
+            "https://github.com/kost0806/popup-editor/releases/tag/v0.2.0",
+            "https://evil.example.com/kost0806/let-me-prompt/releases/tag/v0.2.0",
+            "http://github.com/kost0806/let-me-prompt/releases/tag/v0.2.0",
+            "https://github.com/Kost0806/let-me-prompt/releases/tag/v0.2.0",
+            "https://github.com/kost0806/let-me-prompt/releasesx/tag/v0.2.0",
+            "https://github.com/kost0806/let-me-prompt/releases/latest",
+            "https://github.com/kost0806/let-me-prompt/releases/tag/",
+            "https://github.com/kost0806/let-me-prompt/releases/tag/v0.2.0/x",
+            "https://github.com/kost0806/let-me-prompt/releases/tag/v0.2.0?x",
+            "https://github.com/kost0806/let-me-prompt/releases/tag/v0.2.0#x",
+            "https://github.com/kost0806/let-me-prompt/releases/tag/v0.2.0%2Fx",
+            "https://github.com/kost0806/let-me-prompt/releases/tag/--upload-pack=x",
+            "https://github.com/kost0806/let-me-prompt/releases/tag/nightly",
+        ] {
+            assert!(tag_from_location(o, bad).is_err(), "{bad}");
+        }
+        assert_eq!(check_tag("v1.2.3"), Ok(v("1.2.3")));
+        assert!(check_tag("").is_err());
+    }
+
+    #[test]
+    fn get_errors() {
+        let s = |code| GetError::Status {
+            code,
+            url: "https://api.github.com/x".into(),
+        };
+        assert_eq!(
+            s(403).to_string(),
+            "서버 응답 403 (https://api.github.com/x)"
+        );
+        // D56: 403·429만 요청 한도로 본다.
+        assert!(s(403).rate_limited() && s(429).rate_limited());
+        assert!(!s(500).rate_limited() && !s(401).rate_limited());
+        let other: GetError = "시간 초과 (3초)".to_string().into();
+        assert!(!other.rate_limited());
+        assert_eq!(String::from(other), "시간 초과 (3초)");
+        let n = fallback_note(&s(403));
+        assert!(n.contains("github.com의 최신 릴리스 주소로 확인") && n.contains("서버 응답 403"));
+        assert!(n.contains("시간당 60번"), "{n}");
+        assert!(!fallback_note(&s(502)).contains("시간당 60번"));
     }
 
     #[test]

@@ -5,8 +5,8 @@
 //! - `lmp update --rollback` 바로 전 실행 파일로 되돌린다
 //!
 //! 종료 코드: 0 = 바꿈 또는 이미 최신(확인만이면 확인 성공), 1 = 실패, 2 = 잘못된 옵션.
-//! 화면이 없어도 된다 (SSH). 받는 흐름: 최신 공개 릴리스 확인 → 자산 주소가 이 저장소·태그의 것인지 →
-//! 실행 파일(API가 알린 크기까지만)·`.sha256` 받기 → sha256 확인 → (`gh` 2.49 이상이 있으면) `release.yml`·태그로
+//! 화면이 없어도 된다 (SSH). 받는 흐름: 최신 공개 릴리스 확인(API가 오류 상태로 답하면 github.com 주소로, D56) →
+//! 자산 주소가 이 저장소·태그의 것인지 → 실행 파일(API가 알린 크기까지만)·`.sha256` 받기 → sha256 확인 → (`gh` 2.49 이상이 있으면) `release.yml`·태그로
 //! 묶은 출처 증명 확인 → `~/.local/bin`에 임시 파일(O_EXCL, 0700)로 쓰고 fsync → 그 파일을 `--version`으로
 //! 실행해 버전 확인 → 지금 파일을 `$XDG_DATA_HOME/lmp/lmp.prev`로 남김 → 0755 + rename → 새 실행 파일로
 //! `--install --refresh`(.desktop·아이콘·설치 기록만) → 설치 기록의 방식은 그대로 (D42·D44).
@@ -282,16 +282,25 @@ fn update(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
         ui.say("  오류: curl 또는 wget이 필요합니다. 설치한 뒤 다시 실행하세요 (예: sudo apt install curl).");
         return 1;
     };
-    let release = match update::fetch_latest(&client, &url, CHECK_TIMEOUT) {
-        Ok(Some(r)) => r,
-        Ok(None) => {
-            ui.say("  공개된 릴리스가 아직 없습니다 (GitHub Releases). 지금 버전을 그대로 씁니다.");
-            return 1;
-        }
+    let origin = update::download_origin(&url, test);
+    let latest = match update::fetch_latest(&client, &url, &origin, CHECK_TIMEOUT) {
+        Ok(l) => l,
         Err(e) => {
             ui.say(&format!("  오류: 새 버전을 확인하지 못했습니다: {e}"));
             return 1;
         }
+    };
+    // D56: API가 오류 상태 코드로 답해 github.com 주소로 확인했다.
+    if let Some(e) = &latest.api_error {
+        ui.say(&format!("  GitHub API로 확인하지 못했습니다: {e}"));
+        if e.rate_limited() {
+            ui.say(&format!("  {}.", update::RATE_LIMIT_HINT));
+        }
+        ui.say("  API 대신 github.com의 최신 릴리스 주소로 확인했습니다.");
+    }
+    let Some(release) = latest.release else {
+        ui.say("  공개된 릴리스가 아직 없습니다 (GitHub Releases). 지금 버전을 그대로 씁니다.");
+        return 1;
     };
     let cannot = |ui: &mut Ui| {
         if let Some(e) = &blocked {
@@ -322,7 +331,6 @@ fn update(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
         ui.say("  바꾸지 않았습니다. 묻지 않고 바꾸려면: lmp update --yes");
         return 1;
     }
-    let origin = update::download_origin(&url, test);
     let res = match method {
         Method::Release => {
             update_release(ui, env, &client, l, &release, &origin, o).map_err(Fail::from)
@@ -432,7 +440,8 @@ fn update_release(
     }
     // D42 ④: 자산 주소는 이 저장소·이 태그의 것이어야 한다.
     let (asset, sha_url) = update::checked_asset_urls(r, origin)?;
-    // D42 ①: 받는 크기 한도는 API가 알린 크기 (없으면 ASSET_MAX). 넘으면 받는 도중에 끊는다.
+    // D42 ①: 받는 크기 한도는 API가 알린 크기 (없으면 ASSET_MAX: API 대신 github.com 주소로 확인했을 때, D56).
+    // 넘으면 받는 도중에 끊는다.
     let limit = match r.asset_size {
         Some(n) if n > ASSET_MAX => {
             return Err(format!(

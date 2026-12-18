@@ -1160,6 +1160,76 @@ t_update_truncated() {
   done
 }
 
+# D56: GitHub API가 오류 상태 코드(요청 한도의 403·429)로 답하면 API를 쓰지 않는 github.com 주소
+# (…/releases/latest → …/releases/tag/<태그>)로 확인하고, 자산은 태그로 만든 주소에서 받아 sha256으로 확인한다 (curl·wget 모두).
+# 서버가 답하지 않은 실패(잘린 응답)와 공개 릴리스 없음(404)은 github.com으로 가지 않는다.
+t_update_rate_limit() {
+  upd_case update_rate_limit || return 1
+  upd_tools
+  fr_asset "$T/new" 9.9.9
+  local tp name rel api
+  for tp in "${UPD_TOOLS[@]}"; do
+    name=$(ls "$tp")
+    fr_release 9.9.9 "$T/new"; fr_rate_limit; : >"$T/srv/requests.log"
+    rel="$FR_URL/kost0806/let-me-prompt/releases"; api="서버 응답 403 ($FR_URL/latest): GitHub API 요청 한도에 걸렸을 수 있습니다"
+    TPATH="$T/fake:$tp" run_lmp update --check </dev/null
+    expect_rc 0 || return 1
+    expect_out "GitHub API로 확인하지 못했습니다: 서버 응답 403 ($FR_URL/latest)" || return 1
+    expect_out "  GitHub API 요청 한도에 걸렸을 수 있습니다 (인증 없는 요청은 IP마다 시간당 60번" || return 1
+    expect_out "  API 대신 github.com의 최신 릴리스 주소로 확인했습니다." || return 1
+    expect_out "새 버전 9.9.9가 있어요" || return 1
+    [[ "$(fr_requests /latest)" == 1 && "$(fr_requests "$FR_WEB")" == 1 && "$(fr_requests "$FR_ASSET")" == 0 ]] \
+      || fail "$name: 요청 API $(fr_requests /latest), github.com $(fr_requests "$FR_WEB"), 실행 파일 $(fr_requests "$FR_ASSET")" || return 1
+    grep -qF "GET $FR_WEB ua=lmp/$CUR_VER accept=text/html" "$T/srv/requests.log" \
+      || fail "$name: 요청 머리글: $(cat "$T/srv/requests.log")" || return 1
+    # 바꾸기: 태그로 만든 자산 주소, sha256 확인.
+    TPATH="$T/fake:$tp" run_lmp update --yes </dev/null
+    expect_rc 0 || return 1
+    expect_out "sha256 확인" || return 1
+    expect_out "$CUR_VER → 9.9.9로 바꿨습니다" || return 1
+    cmp -s "$T/new" "$T/$LBIN" || fail "$name: 바꾸지 않음" || return 1
+    cp "$BIN" "$T/$LBIN"; rm -f "$T/$PREV"
+    # 429도 같고, github.com으로 확인해도 sha256이 다르면 바꾸지 않는다.
+    fr_rate_limit 429
+    echo "0000000000000000000000000000000000000000000000000000000000000000  lmp-x86_64-linux" >"$T/srv/asset.sha256"
+    TPATH="$T/fake:$tp" run_lmp update --yes </dev/null
+    expect_rc 1 || return 1
+    expect_out "GitHub API로 확인하지 못했습니다: 서버 응답 429 ($FR_URL/latest)" || return 1
+    expect_out "GitHub API 요청 한도에 걸렸을 수 있습니다" || return 1
+    expect_out "sha256이 맞지 않습니다" || return 1
+    cmp -s "$BIN" "$T/$LBIN" || fail "$name: sha256이 다른데 바꿈" || return 1
+    # 공개 릴리스 없음: github.com이 릴리스 목록으로 넘겨 준다.
+    fr_release 9.9.9 "$T/new"; fr_rate_limit
+    fr_route "$FR_WEB" "{\"status\": 302, \"location\": \"$rel\"}"
+    TPATH="$T/fake:$tp" run_lmp update --check </dev/null
+    expect_rc 1 || return 1
+    expect_out "공개된 릴리스가 아직 없습니다" || return 1
+    # 다른 저장소의 태그로 넘겨 주면 받지 않는다.
+    fr_route "$FR_WEB" "{\"status\": 302, \"location\": \"$FR_URL/attacker/x/releases/tag/v9.9.9\"}"
+    : >"$T/srv/requests.log"
+    TPATH="$T/fake:$tp" run_lmp update --yes </dev/null
+    expect_rc 1 || return 1
+    expect_out "최신 릴리스 주소가 이 저장소의 태그가 아닙니다: $FR_URL/attacker/x/releases/tag/v9.9.9" || return 1
+    [[ "$(fr_requests "$FR_ASSET")" == 0 ]] || fail "$name: 받기까지 함" || return 1
+    # github.com 주소로도 안 되면 둘 다 알린다.
+    fr_route "$FR_WEB" '{"status": 404}'
+    TPATH="$T/fake:$tp" run_lmp update --check </dev/null
+    expect_rc 1 || return 1
+    expect_out "새 버전을 확인하지 못했습니다: $api" || return 1
+    expect_out "github.com 주소로도 확인하지 못했습니다: 서버 응답 404 ($FR_URL$FR_WEB)" || return 1
+    # API가 답하지 않은 실패(잘린 응답)와 404(공개 릴리스 없음)는 github.com으로 가지 않는다.
+    fr_release 9.9.9 "$T/new"; fr_route /latest '{"file": "latest.json", "truncate": 10}'; : >"$T/srv/requests.log"
+    TPATH="$T/fake:$tp" run_lmp update --check </dev/null
+    expect_rc 1 || return 1
+    expect_out "새 버전을 확인하지 못했습니다: $name:" || return 1
+    fr_route /latest '{"status": 404}'
+    TPATH="$T/fake:$tp" run_lmp update --check </dev/null
+    expect_rc 1 || return 1
+    expect_out "공개된 릴리스가 아직 없습니다" || return 1
+    [[ "$(fr_requests "$FR_WEB")" == 0 ]] || fail "$name: 답하지 않은 실패·404인데 github.com으로 감" || return 1
+  done
+}
+
 # 설치 폴더에 쓸 수 없으면 바꾸지 않는다 (임시 파일·lmp.prev 없음, 1). cargo 방식은 cargo 쪽이 이미 바뀌었으니 그렇게 알린다.
 # root는 권한을 무시하므로 nobody로 실행한다.
 t_update_readonly() {
@@ -1328,7 +1398,7 @@ ALL=(install_yes install_twice noninteractive interactive no_shell_no_gnome gnom
   headless_install
   install_record update_latest update_replace update_sha_mismatch update_version_fail update_no_release update_redirect
   update_rollback update_foreign update_d37 update_cargo update_noninteractive update_wget update_attestation
-  update_cargo_inplace update_cargo_prev update_asset_url update_size update_truncated update_readonly update_symlink update_keep_method
+  update_cargo_inplace update_cargo_prev update_asset_url update_size update_truncated update_rate_limit update_readonly update_symlink update_keep_method
   update_interrupted)
 
 CASES=("$@")

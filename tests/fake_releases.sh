@@ -6,7 +6,9 @@
 #   fr_asset <파일> <버전> [--version 종료 코드]   가짜 lmp 실행 파일 (셸 스크립트 + lmp 표식)
 #   fr_release <버전> <자산 파일>   /latest(JSON)와 자산 두 개. 자산 주소는 진짜와 같은 모양(D42 ④):
 #                                   $FR_URL/kost0806/let-me-prompt/releases/download/v<버전>/lmp-x86_64-linux(.sha256).
-#                                   그 경로를 FR_ASSET·FR_SHA에 둔다 (fr_route·fr_requests에 씀)
+#                                   그 경로를 FR_ASSET·FR_SHA에 둔다 (fr_route·fr_requests에 씀). API를 쓰지 않는
+#                                   확인 주소(D56) FR_WEB(/kost0806/let-me-prompt/releases/latest)도 진짜처럼 태그 페이지로 302
+#   fr_rate_limit [상태 코드]       /latest가 GitHub API 요청 한도 응답 (기본 403, 본문은 GitHub 것과 같은 모양)
 #   fr_route <경로> <JSON>          경로 하나를 바꾼다 (예: 302 리다이렉트, 404)
 #   fr_requests <경로>              그 경로로 온 요청 수
 #   fr_stop_all                     띄운 서버를 모두 끝낸다 (테스트가 하위 셸에서 돌므로 pid는 $WORK/fake-servers.pid에)
@@ -56,6 +58,7 @@ fr_release() {
   local ver="$1" asset="$2" size
   FR_ASSET="/kost0806/let-me-prompt/releases/download/v$ver/lmp-x86_64-linux"
   FR_SHA="$FR_ASSET.sha256"
+  FR_WEB="/kost0806/let-me-prompt/releases/latest"
   cp "$asset" "$FR_DIR/asset"
   (cd "$FR_DIR" && sha256sum asset | sed 's/  asset$/  lmp-x86_64-linux/' >asset.sha256)
   size="${3:-$(stat -c %s "$FR_DIR/asset")}"
@@ -66,9 +69,18 @@ fr_release() {
 EOF
   cat >"$FR_DIR/routes.json" <<EOF
 {"/latest": {"file": "latest.json"},
+ "$FR_WEB": {"status": 302, "location": "$FR_URL/kost0806/let-me-prompt/releases/tag/v$ver"},
  "$FR_ASSET": {"file": "asset"},
  "$FR_SHA": {"file": "asset.sha256"}}
 EOF
+}
+
+# fr_rate_limit [상태 코드]: 인증 없는 요청이 IP마다 시간당 60번을 넘었을 때 GitHub API가 주는 응답 (D56).
+fr_rate_limit() {
+  cat >"$FR_DIR/ratelimit.json" <<'EOF'
+{"message":"API rate limit exceeded for 203.0.113.7. (But here's the good news: Authenticated requests get a higher rate limit. Check out the documentation for more details.)","documentation_url":"https://docs.github.com/rest/overview/resources-in-the-rest-api#rate-limiting"}
+EOF
+  fr_route /latest "{\"status\": ${1:-403}, \"file\": \"ratelimit.json\"}"
 }
 
 # fr_route <경로> <JSON 값>
