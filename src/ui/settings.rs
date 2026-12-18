@@ -1218,7 +1218,9 @@ impl SettingsWindow {
         let hist_row = row("기록 폴더", Some(&sub_code(&hist_path)), &open_hist);
         page.append(&section("기록", &[enabled_row, limit_row, hist_row]));
 
-        // 이미지 보관 기간 (값만 저장, 이미지 기능은 다음 단계)
+        // 이미지 저장 위치 (IMG-9). 다음 편집 창부터 (SET-7).
+        let loc_row = self.image_location_row(&cfg);
+        // 이미지 보관 기간 (IMG-7)
         let mut days: Vec<u32> = KEEP_DAYS_CHOICES.to_vec();
         if !days.contains(&cfg.image_keep_days) {
             days.push(cfg.image_keep_days);
@@ -1267,7 +1269,7 @@ impl SettingsWindow {
             });
         }
         let img_row = row("이미지 폴더", Some(&sub_code(&img_path)), &open_img);
-        page.append(&section("이미지", &[keep_row, img_row]));
+        page.append(&section("이미지", &[loc_row, keep_row, img_row]));
 
         let clear = ctl_button("모두 지우기");
         clear.add_css_class("lmp-danger");
@@ -1287,6 +1289,37 @@ impl SettingsWindow {
         page.append(&section("지우기", &[clear_row]));
         self.refresh_usage();
         page
+    }
+
+    /// 이미지 저장 위치 (IMG-9): 캐시 폴더 / 프로젝트 폴더(.lmp/images).
+    fn image_location_row(self: &Rc<Self>, cfg: &Config) -> gtk::Box {
+        use crate::images::Location;
+        let labels: Vec<&str> = Location::ALL.iter().map(|l| l.label()).collect();
+        let (loc, _) = dropdown(&labels);
+        loc.set_selected(
+            Location::ALL
+                .iter()
+                .position(|l| *l == cfg.image_location)
+                .unwrap_or(0) as u32,
+        );
+        loc.update_property(&[gtk::accessible::Property::Label("이미지 저장 위치 고르기")]);
+        {
+            let w = Rc::downgrade(self);
+            loc.connect_selected_notify(move |d| {
+                if let Some(s) = w.upgrade()
+                    && let Some(v) = Location::ALL.get(d.selected() as usize).copied()
+                {
+                    s.update(Field::ImageLocation, |c| c.image_location = v);
+                }
+            });
+        }
+        row(
+            "저장 위치",
+            Some(&sub(
+                "프로젝트 폴더는 작업 폴더의 .lmp/images. 모두 지우기에서 빠집니다",
+            )),
+            &loc,
+        )
     }
 
     fn refresh_usage(&self) {
@@ -1316,7 +1349,7 @@ impl SettingsWindow {
             .modal(true)
             .message("기록과 이미지를 모두 지울까요?")
             .detail(format!(
-                "기록 {}개(고정한 항목 포함)와 이미지 {}개({})를 지웁니다. 되돌릴 수 없습니다.",
+                "기록 {}개(고정한 항목 포함)와 이미지 {}개({})를 지웁니다. 되돌릴 수 없습니다.\n프로젝트 폴더의 .lmp/images는 지우지 않습니다.",
                 u.entries,
                 u.images,
                 storage::human_bytes(u.image_bytes)

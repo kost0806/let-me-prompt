@@ -1153,13 +1153,19 @@ EOF
   grep -q 'size: 15' "$T/log" || { echo "  글자 크기 15가 반영되지 않음"; return 1; }
 }
 
+CLEAR_Y=503   # 굴린 뒤 [모두 지우기] (창 기준)
 t_settings_clear_all() {   # SET-4: [모두 지우기]는 확인 대화상자를 거친다
   new_case clear_all
   mkdir -p "$T/data/lmp/history" "$T/home/.cache/lmp/images"
   printf '{}\nx' >"$T/data/lmp/history/a.entry"; printf '{}\ny' >"$T/data/lmp/history/b.entry"
   head -c 3000 /dev/zero >"$T/home/.cache/lmp/images/1.png"
-  EXTRA_ENV="LMP_SETTINGS_PAGE=storage" start_settings || return 1
-  sclick 515 470                       # [모두 지우기]
+  # 프로젝트 폴더의 .lmp는 지우지 않는다 (IMG-9).
+  mkdir -p "$T/work/.lmp/images"; printf 'x' >"$T/work/.lmp/images/20261101-000000-0001.png"
+  pushd "$T/work" >/dev/null; EXTRA_ENV="LMP_SETTINGS_PAGE=storage" start_settings; local r=$?; popd >/dev/null; [[ $r = 0 ]] || return 1
+  # 보관 페이지는 창보다 길다 (IMG-9 저장 위치 줄): 맨 아래로 굴린 뒤 누른다.
+  xdotool mousemove --window "$SWID" 300 300 click 5 click 5 click 5 click 5; sleep 0.3
+  shot settings_clear_scrolled
+  sclick 515 "$CLEAR_Y"                # [모두 지우기]
   grep -q '모두 지우기: 확인 대화상자' "$T/slog" || { echo "  대화상자 없음"; return 1; }
   sleep 0.5
   shot settings_clear_dialog
@@ -1169,7 +1175,7 @@ t_settings_clear_all() {   # SET-4: [모두 지우기]는 확인 대화상자를
   grep -q '모두 지우기: 취소' "$T/slog" || { echo "  취소되지 않음"; return 1; }
   [[ "$(ls "$T/data/lmp/history" | wc -l)" = 2 ]] || { echo "  취소했는데 지워짐"; return 1; }
   xdotool windowfocus --sync "$SWID"; sleep 0.2
-  sclick 515 470
+  sclick 515 "$CLEAR_Y"
   sleep 0.5
   dw=$(xdotool search --onlyvisible --pid "$SPID" 2>/dev/null | grep -v "^$SWID$" | tail -1)
   [[ -n "$dw" ]] && xdotool windowfocus --sync "$dw" 2>/dev/null
@@ -1177,6 +1183,7 @@ t_settings_clear_all() {   # SET-4: [모두 지우기]는 확인 대화상자를
   grep -q '모두 지우기: Ok' "$T/slog" || { echo "  지우지 않음"; tail -3 "$T/slog"; return 1; }
   [[ "$(ls -A "$T/data/lmp/history" | wc -l)" = 0 ]] || { echo "  기록이 남음"; return 1; }
   [[ ! -e "$T/home/.cache/lmp/images" ]] || { echo "  이미지 폴더가 남음"; return 1; }
+  [[ -e "$T/work/.lmp/images/20261101-000000-0001.png" ]] || { echo "  프로젝트 폴더의 이미지를 지움"; return 1; }
   kill "$SPID"; wait "$SPID" 2>/dev/null; true
 }
 
@@ -3197,6 +3204,128 @@ t_image_cleanup_drafts() {   # D33 (L1): 이미지 정리는 복구 초안·방�
   key ctrl+Return; wait_exit; expect_rc 0
 }
 
+# --- IMG-9 이미지를 프로젝트 폴더(.lmp/images)에 저장 ---
+proj_cfg() { write_config <<'EOF2'
+[images]
+location = "project"
+EOF2
+}
+
+t_image_project_paste() {   # IMG-9: location = "project" → 작업 폴더/.lmp/images(0700, .gitignore *)에 저장, 절대 경로 링크, 썸네일·기록 메타데이터
+  new_case image_project_paste
+  proj_cfg
+  local W="$T/work"; mkdir -p "$W"
+  printf '보고서\n' >"$T/p.md"
+  make_png "$T/clip.png" 40 30 || return 1
+  pushd "$W" >/dev/null; start "$T/p.md"; local r=$?; popd >/dev/null; [[ $r = 0 ]] || return 1
+  grep -aqF "이미지 저장 위치: project $W/.lmp/images" "$T/log" || { echo "  저장 위치 로그:"; grep -a '저장 위치' "$T/log"; return 1; }
+  [[ ! -e "$W/.lmp" ]] || { echo "  붙여넣기 전에 .lmp를 만듦"; return 1; }
+  clip_xclip -t image/png -i "$T/clip.png"
+  key ctrl+End ctrl+v
+  wait_log '이미지 링크 넣음' || { clip_stop; return 1; }
+  clip_stop
+  local P="$W/.lmp/images" f; f=$(ls "$P" 2>/dev/null)
+  [[ $(echo "$f" | wc -l) = 1 && "$f" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}\.png$ ]] || { echo "  프로젝트 폴더 파일: $f"; return 1; }
+  [[ -z "$(img_files)" ]] || { echo "  캐시에도 저장함: $(img_files)"; return 1; }
+  local m; m=$(stat -c %a "$W/.lmp"); [[ "$m" = 700 ]] || { echo "  .lmp 권한 $m"; return 1; }
+  m=$(stat -c %a "$P"); [[ "$m" = 700 ]] || { echo "  images 권한 $m"; return 1; }
+  m=$(stat -c %a "$P/$f"); [[ "$m" = 600 ]] || { echo "  파일 권한 $m"; return 1; }
+  expect_bytes "$W/.lmp/.gitignore" '*\n' || return 1
+  grep -aq '안내 줄 알림: 이미지를 저장하고 링크를 넣었어요 · 40×30 · [^·]*$' "$T/log" || { echo "  알림:"; grep -a '안내 줄 알림' "$T/log"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  expect_bytes "$T/p.md" "보고서\n![이미지 1]($P/$f)" || return 1
+  # HIST-2: 기록 메타데이터 images에 새 위치의 절대 경로.
+  head -1 "$(hist_latest)" | grep -qF "\"images\":[\"$P/$f\"]" || { echo "  기록 메타데이터:"; head -1 "$(hist_latest)"; return 1; }
+  # 다시 열면 썸네일 (IMG-5), 이미 있는 .lmp/.gitignore는 그대로.
+  printf 'mine\n' >"$W/.lmp/.gitignore"
+  pushd "$W" >/dev/null; start "$T/p.md"; r=$?; popd >/dev/null; [[ $r = 0 ]] || return 1
+  wait_log "썸네일: $P/$f 40×30" || return 1
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  expect_bytes "$W/.lmp/.gitignore" 'mine\n'
+}
+
+t_image_project_fallback() {   # IMG-9: 프로젝트 폴더에 쓸 수 없거나 작업 폴더가 홈이면 캐시 폴더에 저장하고 알림에 적는다
+  new_case image_project_fallback
+  proj_cfg
+  local W="$T/work"; mkdir -p "$W"; printf 'x' >"$W/.lmp"   # .lmp 자리에 파일: 폴더를 만들 수 없다
+  printf '' >"$T/p.md"
+  make_png "$T/clip.png" 20 20 || return 1
+  pushd "$W" >/dev/null; start "$T/p.md"; local r=$?; popd >/dev/null; [[ $r = 0 ]] || return 1
+  clip_xclip -t image/png -i "$T/clip.png"
+  key ctrl+v
+  wait_log '이미지 링크 넣음' || { clip_stop; return 1; }
+  clip_stop
+  local f; f=$(img_files)
+  [[ $(echo "$f" | wc -l) = 1 && -n "$f" ]] || { echo "  캐시에 저장하지 않음: $f"; return 1; }
+  grep -aq '이미지 저장 위치: 캐시로 (.*\.lmp' "$T/log" || { echo "  대체 이유 로그 없음"; grep -a '저장 위치' "$T/log"; return 1; }
+  grep -aq '안내 줄 알림: 이미지를 저장하고 링크를 넣었어요 · .* · 프로젝트 폴더에 쓸 수 없어 캐시 폴더에 저장했어요' "$T/log" || { echo "  알림:"; grep -a '안내 줄 알림' "$T/log"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  expect_bytes "$T/p.md" "![이미지 1]($(img_dir)/$f)" || return 1
+  # 작업 폴더가 홈 그 자체: 홈에 .lmp를 만들지 않는다.
+  printf '' >"$T/q.md"
+  pushd "$T/home" >/dev/null; start "$T/q.md"; r=$?; popd >/dev/null; [[ $r = 0 ]] || return 1
+  grep -aq '이미지 저장 위치: 캐시로 (작업 폴더가 홈 폴더)' "$T/log" || { echo "  홈 폴더 로그 없음"; grep -a '저장 위치' "$T/log"; return 1; }
+  clip_xclip -t image/png -i "$T/clip.png"
+  key ctrl+v
+  wait_log '프로젝트 폴더에 쓸 수 없어 캐시' || { clip_stop; return 1; }
+  clip_stop
+  [[ ! -e "$T/home/.lmp" ]] || { echo "  홈에 .lmp를 만듦"; return 1; }
+  [[ $(img_files | wc -l) = 2 ]] || { echo "  캐시 파일: $(img_files)"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0
+}
+
+t_image_project_cleanup() {   # IMG-7·9: 지금 작업 폴더의 .lmp/images도 정리한다 (다른 프로젝트·다른 이름·참조 중인 것은 남김, 폴더·.gitignore 유지)
+  new_case image_project_cleanup
+  proj_cfg
+  local W="$T/work" O="$T/other"
+  mkdir -p "$W/.lmp/images" "$O/.lmp/images"; printf '*\n' >"$W/.lmp/.gitignore"
+  local P="$W/.lmp/images" f
+  for f in 20261101-000000-0001.png 20261101-000000-0002.png notes.png; do printf 'x' >"$P/$f"; done
+  printf 'x' >"$O/.lmp/images/20261101-000000-0009.png"
+  printf 'x' >"$P/20261215-000000-0003.png"   # 최근
+  touch -d '10 days ago' "$P/20261101-000000-0001.png" "$P/20261101-000000-0002.png" "$P/notes.png" "$O/.lmp/images/20261101-000000-0009.png"
+  printf '지금 문서 ![a](%s)\n' "$P/20261101-000000-0002.png" >"$T/p.md"
+  pushd "$W" >/dev/null; start "$T/p.md"; local r=$?; popd >/dev/null; [[ $r = 0 ]] || return 1
+  wait_log "이미지 정리 (보관 7일, $P)" || return 1
+  grep -aF "이미지 정리 (보관 7일, $P)" "$T/log" | grep -q 'removed: 1, kept_protected: 1, kept_recent: 1' || { echo "  정리 결과:"; grep -a '이미지 정리' "$T/log"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  [[ ! -e "$P/20261101-000000-0001.png" ]] || { echo "  오래된 이미지가 남음"; return 1; }
+  for f in "$P/20261101-000000-0002.png" "$P/20261215-000000-0003.png" "$P/notes.png" "$O/.lmp/images/20261101-000000-0009.png" "$W/.lmp/.gitignore"; do
+    [[ -e "$f" ]] || { echo "  $f가 지워짐"; return 1; }
+  done
+  # 위치가 캐시면 프로젝트 폴더는 보지 않는다.
+  write_config </dev/null
+  touch -d '10 days ago' "$P/20261215-000000-0003.png"
+  printf 'y' >"$T/q.md"
+  pushd "$W" >/dev/null; start "$T/q.md"; r=$?; popd >/dev/null; [[ $r = 0 ]] || return 1
+  for _ in $(seq 60); do [[ "$(grep -ac '이미지 정리 (보관 7일):' "$T/log")" -ge 2 ]] && break; sleep 0.05; done
+  [[ "$(grep -acF "이미지 정리 (보관 7일, $P)" "$T/log")" = 1 ]] || { echo "  위치가 캐시인데 프로젝트 폴더 정리 로그"; return 1; }
+  key ctrl+Return; wait_exit; expect_rc 0 || return 1
+  [[ -e "$P/20261215-000000-0003.png" ]] || { echo "  위치가 캐시인데 프로젝트 폴더를 정리함"; return 1; }
+}
+
+t_image_project_settings() {   # IMG-9, SET-3: 설정 창 보관 페이지 "저장 위치"를 바꾸면 config.toml에 써진다
+  new_case image_project_settings
+  write_config <<'EOF2'
+# 내 설정
+[images]
+keep_days = 7
+EOF2
+  EXTRA_ENV="LMP_SETTINGS_PAGE=storage" start_settings || return 1
+  shot image_project_settings
+  sclick 508 322                       # 저장 위치 드롭다운
+  sleep 0.3
+  shot image_project_settings_open
+  key Down Return
+  sleep 0.3
+  shot image_project_settings_chosen
+  cfg_has 'location = "project"' || return 1
+  cfg_has 'keep_days = 7' || return 1
+  [[ "$(head -1 "$(config_file)")" = "# 내 설정" ]] || { echo "  첫 줄 주석이 사라짐"; return 1; }
+  kill "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null; true
+}
+
 # --- M4-A 코드 블록 문법 강조 (MD-11, SYN-1~4) ---
 # 찍은 화면의 띠(창 기준 y0..y1, x0..x1)에서 색 #rrggbb에 가까운(거리 < 32) 픽셀 수. 글자 획 가운데는 그 색 그대로다.
 color_px() {   # color_px <png> <y0> <y1> <#rrggbb> [x0 x1]
@@ -4214,6 +4343,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   table_indent_first_line table_twin_prefix table_quoted lone_cr_paste
   hist_search_preedit_enter hist_paste_in_panel
   image_close_wait image_panel_defer image_doc_replaced image_cleanup_drafts
+  image_project_paste image_project_fallback image_project_cleanup image_project_settings
   syntax_highlight syntax_off syntax_fence_lang syntax_long_block
   file_button_dialog file_shortcut file_drop file_paste_uri file_too_big file_reject file_crlf file_undo
   file_panel_defer file_close_wait file_settings syntax_inserted_file

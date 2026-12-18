@@ -36,6 +36,7 @@
 //!
 //! [images]
 //! keep_days = 7
+//! location = "cache"    # cache | project  (IMG-9: 작업 폴더의 .lmp/images)
 //!
 //! [files]
 //! insert = "content"      # content | path  (FILE-3)
@@ -53,6 +54,7 @@ use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item, Table, Value};
 
 use crate::files::InsertMode;
+use crate::images::Location;
 use crate::shortcut::{Action, Shortcut, Shortcuts};
 use crate::theme::ThemeChoice;
 
@@ -135,6 +137,8 @@ pub struct Config {
     pub history_limit: usize,
     /// 이미지 보관 기간 (일, IMG-7). 이미지 기능은 다음 단계에서 쓴다.
     pub image_keep_days: u32,
+    /// 이미지 저장 위치 (IMG-9). 기본 캐시 폴더.
+    pub image_location: Location,
     /// 파일 넣기 방식 (FILE-3).
     pub file_insert: InsertMode,
     /// 파일 넣기 크기 한도 (FILE-4).
@@ -161,6 +165,7 @@ impl Default for Config {
             history_enabled: true,
             history_limit: crate::history::DEFAULT_LIMIT,
             image_keep_days: 7,
+            image_location: Location::Cache,
             file_insert: InsertMode::Content,
             file_max_bytes: crate::files::DEFAULT_MAX_BYTES,
             file_max_lines: crate::files::DEFAULT_MAX_LINES,
@@ -186,6 +191,7 @@ pub enum Field {
     HistoryEnabled,
     HistoryLimit,
     ImageKeepDays,
+    ImageLocation,
     FileInsert,
     FileMaxBytes,
     FileMaxLines,
@@ -209,6 +215,7 @@ impl Field {
             Field::HistoryEnabled => ("history", "enabled"),
             Field::HistoryLimit => ("history", "limit"),
             Field::ImageKeepDays => ("images", "keep_days"),
+            Field::ImageLocation => ("images", "location"),
             Field::FileInsert => ("files", "insert"),
             Field::FileMaxBytes => ("files", "max_bytes"),
             Field::FileMaxLines => ("files", "max_lines"),
@@ -374,6 +381,12 @@ pub fn parse(src: &str) -> Loaded {
             &format!("{KEEP_DAYS_MIN}~{KEEP_DAYS_MAX} 사이 정수"),
             |v| int_in(v, KEEP_DAYS_MIN as i64, KEEP_DAYS_MAX as i64).map(|i| i as u32),
         ),
+        image_location: r.get(
+            Field::ImageLocation,
+            d.image_location,
+            "cache, project 중 하나",
+            |v| v.as_str().and_then(Location::parse),
+        ),
         file_insert: r.get(
             Field::FileInsert,
             d.file_insert,
@@ -529,6 +542,7 @@ impl Config {
             Field::HistoryEnabled => Value::from(self.history_enabled),
             Field::HistoryLimit => Value::from(self.history_limit as i64),
             Field::ImageKeepDays => Value::from(self.image_keep_days as i64),
+            Field::ImageLocation => Value::from(self.image_location.as_str()),
             Field::FileInsert => Value::from(self.file_insert.as_str()),
             Field::FileMaxBytes => Value::from(self.file_max_bytes as i64),
             Field::FileMaxLines => Value::from(self.file_max_lines as i64),
@@ -687,6 +701,7 @@ enabled = false
 limit = 50
 [images]
 keep_days = 30
+location = "project"
 [files]
 insert = "path"
 max_bytes = 4096
@@ -709,6 +724,7 @@ check = false
         assert_eq!(c.shortcuts.open_history.to_string(), "Alt+H");
         assert_eq!((c.history_limit, c.image_keep_days), (50, 30));
         assert_eq!(c.file_insert, InsertMode::Path);
+        assert_eq!(c.image_location, Location::Project);
         assert_eq!((c.file_max_bytes, c.file_max_lines), (4096, 100));
         assert!(!c.update_check);
     }
@@ -775,6 +791,33 @@ open_history = "Ctrl+Banana"
         assert!(l.warnings[5].reason.contains("입력기"));
         let n = l.notice().unwrap();
         assert!(n.contains("7개"), "{n}");
+    }
+
+    #[test]
+    fn image_location_values() {
+        assert_eq!(Config::default().image_location, Location::Cache);
+        let l = parse("[images]\nlocation = \"Project\"\n");
+        assert_eq!(l.config.image_location, Location::Project);
+        assert!(l.warnings.is_empty());
+        // 잘못된 값은 경고 + 기본값 (캐시).
+        let l = parse("[images]\nlocation = \"repo\"\n");
+        assert_eq!(l.config.image_location, Location::Cache);
+        assert_eq!(l.warnings.len(), 1);
+        assert_eq!(l.warnings[0].key, "images.location");
+        let l = parse("[images]\nlocation = 1\n");
+        assert_eq!(l.config.image_location, Location::Cache);
+        assert_eq!(l.warnings.len(), 1);
+        // 쓰기는 그 키만, 주석은 남긴다.
+        let out = edit_str(
+            "[images]\nkeep_days = 7 # 일\nlocation = \"cache\" # 위치\n",
+            Field::ImageLocation,
+            Value::from("project"),
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            "[images]\nkeep_days = 7 # 일\nlocation = \"project\" # 위치\n"
+        );
     }
 
     #[test]
@@ -866,6 +909,7 @@ open_history = "Ctrl+Banana"
             history_limit: 300,
             syntax_highlight: false,
             file_insert: InsertMode::Path,
+            image_location: Location::Project,
             file_max_bytes: 65536,
             file_max_lines: 1000,
             update_check: false,
@@ -890,6 +934,7 @@ open_history = "Ctrl+Banana"
             Field::HistoryEnabled,
             Field::HistoryLimit,
             Field::ImageKeepDays,
+            Field::ImageLocation,
             Field::Shortcut(Action::InsertFile),
             Field::FileInsert,
             Field::FileMaxBytes,

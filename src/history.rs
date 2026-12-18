@@ -107,8 +107,9 @@ pub enum RecordOutcome {
 pub struct HistoryStore {
     dir: PathBuf,
     limit: usize,
-    /// 이미지 폴더 (`$XDG_CACHE_HOME/lmp/images`). 메타데이터 `images`는 이 아래 경로만 담는다.
-    image_dir: Option<PathBuf>,
+    /// 이미지 폴더 (`$XDG_CACHE_HOME/lmp/images`, IMG-9면 작업 폴더의 `.lmp/images`도).
+    /// 메타데이터 `images`는 이 아래 경로만 담는다.
+    image_dirs: Vec<PathBuf>,
 }
 
 impl HistoryStore {
@@ -116,13 +117,14 @@ impl HistoryStore {
         Self {
             dir,
             limit,
-            image_dir: None,
+            image_dirs: Vec::new(),
         }
     }
 
     /// 이미지 폴더를 알려 준다 (HIST-2: 이 아래를 가리키는 이미지 링크만 메타데이터에 남긴다).
+    /// 여러 번 부르면 폴더가 더해진다 (IMG-9: 캐시 + 프로젝트).
     pub fn with_image_dir(mut self, dir: Option<PathBuf>) -> Self {
-        self.image_dir = dir;
+        self.image_dirs.extend(dir);
         self
     }
 
@@ -176,11 +178,11 @@ impl HistoryStore {
             return Ok(RecordOutcome::SkippedDuplicate);
         }
 
-        let images = self
-            .image_dir
-            .as_deref()
-            .map(|d| crate::markdown::image_refs(e.text, d))
-            .unwrap_or_default();
+        let images: Vec<String> = self
+            .image_dirs
+            .iter()
+            .flat_map(|d| crate::markdown::image_refs(e.text, d))
+            .collect();
         let mut attempt = 0u32;
         let id = loop {
             let id = new_id(e.now_ms, latest.as_deref(), attempt);
@@ -547,10 +549,12 @@ mod tests {
 
     #[test]
     fn writes_with_permissions_and_metadata() {
-        let s = store("perm", 200).with_image_dir(Some(PathBuf::from("/x")));
+        let s = store("perm", 200)
+            .with_image_dir(Some(PathBuf::from("/x")))
+            .with_image_dir(Some(PathBuf::from("/p/.lmp/images")));
         let out = s
             .record(&entry(
-                "# 제목\n![a](/x/a.png) ![b](/y/b.png)\n",
+                "# 제목\n![a](/x/a.png) ![b](/y/b.png) ![c](/p/.lmp/images/c.png)\n",
                 1_000,
                 ClosedBy::Discarded,
             ))
@@ -564,11 +568,11 @@ mod tests {
         let (meta, content) = s.read(&id).unwrap();
         assert_eq!(
             content,
-            "# 제목\n![a](/x/a.png) ![b](/y/b.png)\n".as_bytes()
+            "# 제목\n![a](/x/a.png) ![b](/y/b.png) ![c](/p/.lmp/images/c.png)\n".as_bytes()
         );
         assert_eq!(meta.closed_by, ClosedBy::Discarded);
         assert_eq!(meta.file_name.as_deref(), Some("claude-prompt-1.md"));
-        assert_eq!(meta.images, vec!["/x/a.png"]);
+        assert_eq!(meta.images, vec!["/x/a.png", "/p/.lmp/images/c.png"]);
         assert!(!meta.pinned);
         assert!(id.starts_with("19700101T000001000Z-"));
     }

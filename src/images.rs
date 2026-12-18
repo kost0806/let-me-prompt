@@ -508,6 +508,210 @@ pub fn copy_open(dir: &Path, input: &mut File, fmt: Format) -> io::Result<(PathB
     Ok((path, n))
 }
 
+/// 이미지 저장 위치 (IMG-9, `[images] location`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Location {
+    /// `$XDG_CACHE_HOME/lmp/images` (기본, IMG-1).
+    Cache,
+    /// lmp의 작업 폴더 아래 `.lmp/images` (IMG-9).
+    Project,
+}
+
+impl Location {
+    pub const ALL: [Location; 2] = [Location::Cache, Location::Project];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Location::Cache => "cache",
+            Location::Project => "project",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "cache" => Some(Location::Cache),
+            "project" => Some(Location::Project),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Location::Cache => "캐시 폴더",
+            Location::Project => "프로젝트 폴더",
+        }
+    }
+}
+
+/// 프로젝트 폴더 안 lmp 폴더 이름 (`.lmp`)과 그 안 이미지 폴더 이름.
+pub const PROJECT_DIR: &str = ".lmp";
+pub const PROJECT_IMAGES: &str = "images";
+
+/// `작업 폴더/.lmp/images`.
+pub fn project_image_dir(cwd: &Path) -> PathBuf {
+    cwd.join(PROJECT_DIR).join(PROJECT_IMAGES)
+}
+
+/// 작업 폴더를 프로젝트 폴더로 쓰면 안 되는 이유 (IMG-9). 쓸 수 있으면 `None`.
+/// `/`와 홈 폴더 그 자체는 프로젝트가 아니다 (홈에 `.lmp`를 만들지 않음). 상대 경로는 기준을 모른다.
+/// 두 경로는 부르는 쪽이 정규화해서 준다 (`current_dir`는 이미 실제 경로, 홈은 `canonicalize`).
+pub fn project_problem(cwd: &Path, home: Option<&Path>) -> Option<&'static str> {
+    let clean = |p: &Path| p.components().collect::<PathBuf>();
+    if !cwd.is_absolute() {
+        return Some("작업 폴더를 알 수 없음");
+    }
+    if clean(cwd) == Path::new("/") {
+        return Some("작업 폴더가 /");
+    }
+    if home.is_some_and(|h| clean(h) == clean(cwd)) {
+        return Some("작업 폴더가 홈 폴더");
+    }
+    None
+}
+
+/// `.lmp`를 새로 만들었을 때 그 안에 쓰는 `.gitignore`: `.lmp` 전체를 git이 무시한다.
+pub const PROJECT_GITIGNORE: &str = "*\n";
+
+/// `작업 폴더/.lmp/images`를 만든다 (IMG-9). `.lmp`를 **새로 만들었을 때만** `.gitignore`(`*`)를 쓴다.
+/// 이미 있던 `.lmp`·`.gitignore`는 건드리지 않는다 (권한도). 새 폴더는 0700. `.lmp`가 폴더가 아니면 오류.
+/// 돌려주는 값: (이미지 폴더, `.lmp`를 새로 만들었는가).
+pub fn prepare_project_dir(cwd: &Path) -> io::Result<(PathBuf, bool)> {
+    let lmp = cwd.join(PROJECT_DIR);
+    let created = match DirBuilder::new().mode(0o700).create(&lmp) {
+        Ok(()) => true,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
+        Err(e) => return Err(e),
+    };
+    if !fs::metadata(&lmp)?.is_dir() {
+        return Err(io::Error::other(".lmp 자리에 파일이 있음"));
+    }
+    if created {
+        // umask와 상관없이 0700.
+        fs::set_permissions(&lmp, fs::Permissions::from_mode(0o700))?;
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o644)
+            .open(lmp.join(".gitignore"))?;
+        f.write_all(PROJECT_GITIGNORE.as_bytes())?;
+    }
+    let dir = lmp.join(PROJECT_IMAGES);
+    ensure_dir(&dir)?;
+    Ok((dir, created))
+}
+
+/// 이미지를 저장할 곳 (작업 스레드로 넘김, IMG-1·3·9).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SaveTarget {
+    /// 캐시 이미지 폴더 (`paths::image_dir`). `None`이면 HOME을 모름.
+    pub cache: Option<PathBuf>,
+    /// `Location::Project`일 때 프로젝트 폴더(작업 폴더). 쓸 수 없는 이유가 있으면 그 이유.
+    pub project: Option<Result<PathBuf, String>>,
+}
+
+/// 저장한 결과: 쓴 값과, 프로젝트 폴더 대신 캐시에 썼으면 그 이유.
+#[derive(Debug)]
+pub struct Saved<T> {
+    pub value: T,
+    pub fallback: Option<String>,
+}
+
+impl SaveTarget {
+    /// 위치 설정과 작업 폴더·홈으로 정한다 (파일 시스템은 건드리지 않음).
+    pub fn new(
+        location: Location,
+        cache: Option<PathBuf>,
+        cwd: Option<&Path>,
+        home: Option<&Path>,
+    ) -> Self {
+        let project = match location {
+            Location::Cache => None,
+            Location::Project => Some(match cwd {
+                None => Err("작업 폴더를 알 수 없음".to_string()),
+                Some(c) => match project_problem(c, home) {
+                    Some(why) => Err(why.to_string()),
+                    None => Ok(c.to_path_buf()),
+                },
+            }),
+        };
+        Self { cache, project }
+    }
+
+    /// 프로젝트 이미지 폴더 (쓸 수 있는 작업 폴더일 때만, 만들지는 않음). HIST-2 메타데이터·정리가 쓴다.
+    pub fn project_dir(&self) -> Option<PathBuf> {
+        match &self.project {
+            Some(Ok(c)) => Some(project_image_dir(c)),
+            _ => None,
+        }
+    }
+
+    /// 로그 한 줄: "project /x/.lmp/images", "cache /y", "캐시로 (이유)".
+    pub fn describe(&self) -> String {
+        let cache = || {
+            self.cache
+                .as_ref()
+                .map_or("(없음)".to_string(), |d| d.display().to_string())
+        };
+        match &self.project {
+            None => format!("cache {}", cache()),
+            Some(Ok(c)) => format!("project {}", project_image_dir(c).display()),
+            Some(Err(why)) => format!("캐시로 ({why}) {}", cache()),
+        }
+    }
+
+    /// `save(폴더)`로 저장한다. 프로젝트 폴더면 먼저 `.lmp/images`를 만들고, 만들 수 없거나 저장이 실패하면
+    /// 캐시 폴더에 다시 저장한다 (이유를 `fallback`에). `InvalidData`(이미지가 아님 등)는 다시 하지 않는다.
+    pub fn save<T>(&self, mut save: impl FnMut(&Path) -> io::Result<T>) -> io::Result<Saved<T>> {
+        let no_cache = || io::Error::other("이미지 폴더를 정할 수 없음 (HOME 없음)");
+        let fallback = match &self.project {
+            None => None,
+            Some(Err(why)) => Some(why.clone()),
+            Some(Ok(cwd)) => match prepare_project_dir(cwd) {
+                Err(e) => Some(format!("{}: {e}", cwd.join(PROJECT_DIR).display())),
+                Ok((dir, created)) => {
+                    if created {
+                        crate::logging::log(&format!(
+                            "프로젝트 이미지 폴더를 만듦: {} (.gitignore *)",
+                            dir.display()
+                        ));
+                    }
+                    match save(&dir) {
+                        Ok(value) => {
+                            return Ok(Saved {
+                                value,
+                                fallback: None,
+                            });
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::InvalidData => return Err(e),
+                        Err(e) => Some(format!("{}: {e}", dir.display())),
+                    }
+                }
+            },
+        };
+        if let Some(why) = &fallback {
+            crate::logging::log(&format!("이미지 저장 위치: 캐시로 ({why})"));
+        }
+        let dir = self.cache.as_deref().ok_or_else(no_cache)?;
+        save(dir).map(|value| Saved { value, fallback })
+    }
+}
+
+/// 정리할 이미지 폴더 목록 (IMG-7·9): 캐시 폴더, 그리고 위치가 프로젝트이고 지금 작업 폴더의
+/// `.lmp/images`가 진짜 폴더로 있을 때 그것. `.lmp`나 `images`가 심볼릭 링크면 넣지 않는다
+/// (다른 프로젝트의 폴더를 가리킬 수 있음). 폴더를 만들지 않는다.
+pub fn cleanup_dirs(target: &SaveTarget) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = target.cache.iter().cloned().collect();
+    if let Some(Ok(cwd)) = &target.project {
+        let lmp = cwd.join(PROJECT_DIR);
+        let dir = lmp.join(PROJECT_IMAGES);
+        let real_dir = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_dir());
+        if real_dir(&lmp) && real_dir(&dir) && !out.contains(&dir) {
+            out.push(dir);
+        }
+    }
+    out
+}
+
 /// 정리 대상인가 (IMG-7): lmp가 만든 이름이고, 수정 시각이 보관 기간보다 오래됐고, 보호 목록에 없음.
 pub fn should_remove(
     name: &str,
@@ -622,6 +826,23 @@ pub fn cleanup_with_protection(
     home: Option<&Path>,
     extra: &[ProtectedText],
 ) -> io::Result<CleanupReport> {
+    let paths = protected_paths(history, current_text, doc_dir, home, extra);
+    cleanup(
+        dir,
+        keep_days,
+        &names_in_dir(dir, &paths),
+        SystemTime::now(),
+    )
+}
+
+/// 정리에서 남길 이미지 경로 전부 ([`cleanup_with_protection`]의 보호 목록). 폴더마다 [`names_in_dir`]로 가른다.
+pub fn protected_paths(
+    history: Option<&HistoryStore>,
+    current_text: &str,
+    doc_dir: Option<&Path>,
+    home: Option<&Path>,
+    extra: &[ProtectedText],
+) -> Vec<PathBuf> {
     let mut paths = referenced_files(current_text, doc_dir, home);
     if let Some(h) = history {
         paths.extend(pinned_history_images(h, home));
@@ -629,8 +850,23 @@ pub fn cleanup_with_protection(
     for t in extra {
         paths.extend(referenced_files(&t.text, t.base.as_deref(), home));
     }
-    let protected = names_in_dir(dir, &paths);
-    cleanup(dir, keep_days, &protected, SystemTime::now())
+    paths
+}
+
+/// 여러 이미지 폴더를 정리한다 (IMG-9: 캐시 + 지금 작업 폴더의 `.lmp/images`, [`cleanup_dirs`]).
+/// 보호 목록은 한 번만 모으고 폴더마다 그 폴더 안 이름으로 비교한다. 폴더는 지우지 않는다.
+pub fn cleanup_all(
+    dirs: &[PathBuf],
+    keep_days: u32,
+    protected: &[PathBuf],
+    now: SystemTime,
+) -> Vec<(PathBuf, io::Result<CleanupReport>)> {
+    dirs.iter()
+        .map(|d| {
+            let r = cleanup(d, keep_days, &names_in_dir(d, protected), now);
+            (d.clone(), r)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1113,6 +1349,210 @@ mod tests {
         assert!(dir.join("20261101-000000-0001.png").exists());
         assert!(dir.join("20261101-000000-0002.png").exists());
         assert!(!dir.join("20261101-000000-0003.png").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn location_parse_and_problem() {
+        assert_eq!(Location::parse(" Project "), Some(Location::Project));
+        assert_eq!(Location::parse("cache"), Some(Location::Cache));
+        assert_eq!(Location::parse("repo"), None);
+        for l in Location::ALL {
+            assert_eq!(Location::parse(l.as_str()), Some(l));
+        }
+        let home = Path::new("/home/u");
+        assert_eq!(project_problem(Path::new("/home/u/proj"), Some(home)), None);
+        assert_eq!(project_problem(Path::new("/srv/x"), None), None);
+        assert!(project_problem(Path::new("/"), Some(home)).is_some());
+        assert!(project_problem(Path::new("/home/u"), Some(home)).is_some());
+        assert!(project_problem(Path::new("/home/u/"), Some(home)).is_some());
+        assert!(project_problem(Path::new("rel"), Some(home)).is_some());
+        assert_eq!(
+            project_image_dir(Path::new("/p")),
+            PathBuf::from("/p/.lmp/images")
+        );
+        let t = SaveTarget::new(
+            Location::Project,
+            Some("/c".into()),
+            Some(Path::new("/p")),
+            Some(home),
+        );
+        assert_eq!(t.project_dir(), Some(PathBuf::from("/p/.lmp/images")));
+        assert_eq!(t.describe(), "project /p/.lmp/images");
+        let t = SaveTarget::new(Location::Project, Some("/c".into()), Some(home), Some(home));
+        assert_eq!(t.project_dir(), None);
+        assert!(
+            t.describe().starts_with("캐시로 (작업 폴더가 홈 폴더)"),
+            "{}",
+            t.describe()
+        );
+        let t = SaveTarget::new(
+            Location::Cache,
+            Some("/c".into()),
+            Some(Path::new("/p")),
+            None,
+        );
+        assert_eq!(
+            (t.project_dir(), t.describe()),
+            (None, "cache /c".to_string())
+        );
+    }
+
+    #[test]
+    fn project_dir_created_with_gitignore() {
+        let root = tmpdir("proj");
+        let cwd = root.join("work");
+        fs::create_dir_all(&cwd).unwrap();
+        let cache = root.join("cache/lmp/images");
+        let t = SaveTarget::new(Location::Project, Some(cache.clone()), Some(&cwd), None);
+        // 정리 대상: 아직 .lmp가 없으면 캐시만 (만들지 않음).
+        assert_eq!(cleanup_dirs(&t), vec![cache.clone()]);
+        assert!(!cwd.join(".lmp").exists());
+        let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
+        let s = t.save(|d| save_png(d, &png)).unwrap();
+        assert!(s.fallback.is_none());
+        assert_eq!(s.value.parent().unwrap(), cwd.join(".lmp/images"));
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&cwd.join(".lmp")), 0o700);
+        assert_eq!(mode(&cwd.join(".lmp/images")), 0o700);
+        assert_eq!(mode(&s.value), 0o600);
+        assert_eq!(
+            fs::read_to_string(cwd.join(".lmp/.gitignore")).unwrap(),
+            "*\n"
+        );
+        assert_eq!(
+            cleanup_dirs(&t),
+            vec![cache.clone(), cwd.join(".lmp/images")]
+        );
+        // 이미 있던 .lmp: .gitignore를 다시 만들지 않고, 사용자가 바꾼 것도 건드리지 않는다.
+        let other = root.join("other");
+        fs::create_dir_all(other.join(".lmp")).unwrap();
+        fs::set_permissions(other.join(".lmp"), fs::Permissions::from_mode(0o755)).unwrap();
+        let (d, created) = prepare_project_dir(&other).unwrap();
+        assert!(!created);
+        assert_eq!(d, other.join(".lmp/images"));
+        assert!(!other.join(".lmp/.gitignore").exists());
+        assert_eq!(mode(&other.join(".lmp")), 0o755);
+        fs::write(cwd.join(".lmp/.gitignore"), "mine\n").unwrap();
+        prepare_project_dir(&cwd).unwrap();
+        assert_eq!(
+            fs::read_to_string(cwd.join(".lmp/.gitignore")).unwrap(),
+            "mine\n"
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn project_dir_falls_back_to_cache() {
+        let root = tmpdir("fallback");
+        let cwd = root.join("work");
+        fs::create_dir_all(&cwd).unwrap();
+        // .lmp 자리에 파일이 있어 폴더를 만들 수 없다 → 캐시에.
+        fs::write(cwd.join(".lmp"), b"x").unwrap();
+        let cache = root.join("cache/lmp/images");
+        let t = SaveTarget::new(Location::Project, Some(cache.clone()), Some(&cwd), None);
+        let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
+        let s = t.save(|d| save_png(d, &png)).unwrap();
+        assert!(s.fallback.is_some());
+        assert_eq!(s.value.parent().unwrap(), cache);
+        assert_eq!(cleanup_dirs(&t), vec![cache.clone()]);
+        // .lmp/images 자리에 파일.
+        fs::remove_file(cwd.join(".lmp")).unwrap();
+        fs::create_dir_all(cwd.join(".lmp")).unwrap();
+        fs::write(cwd.join(".lmp/images"), b"x").unwrap();
+        let s = t.save(|d| save_png(d, &png)).unwrap();
+        assert_eq!(s.value.parent().unwrap(), cache);
+        // 저장이 실패해도 캐시에 다시 (InvalidData는 다시 하지 않음).
+        fs::remove_file(cwd.join(".lmp/images")).unwrap();
+        let mut calls = 0;
+        let s = t
+            .save(|d| {
+                calls += 1;
+                if d.starts_with(&cwd) {
+                    Err(io::Error::from(io::ErrorKind::PermissionDenied))
+                } else {
+                    Ok(d.to_path_buf())
+                }
+            })
+            .unwrap();
+        assert_eq!(
+            (calls, s.value, s.fallback.is_some()),
+            (2, cache.clone(), true)
+        );
+        let mut calls = 0;
+        let e = t
+            .save(|_| -> io::Result<()> {
+                calls += 1;
+                Err(io::Error::from(io::ErrorKind::InvalidData))
+            })
+            .unwrap_err();
+        assert_eq!((calls, e.kind()), (1, io::ErrorKind::InvalidData));
+        // 홈 그 자체: 만들지 않고 캐시에.
+        let t = SaveTarget::new(
+            Location::Project,
+            Some(cache.clone()),
+            Some(&cwd),
+            Some(&cwd),
+        );
+        let s = t.save(|d| save_png(d, &png)).unwrap();
+        assert_eq!(s.value.parent().unwrap(), cache);
+        assert!(s.fallback.is_some());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn cleanup_project_dir_too() {
+        let root = tmpdir("projclean");
+        let cwd = root.join("work");
+        fs::create_dir_all(&cwd).unwrap();
+        let cache = root.join("cache");
+        ensure_dir(&cache).unwrap();
+        let (pdir, _) = prepare_project_dir(&cwd).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(10 * 86_400);
+        let put = |d: &Path, n: &str| {
+            let p = d.join(n);
+            fs::write(&p, b"x").unwrap();
+            File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        };
+        put(&cache, "20261101-000000-0001.png");
+        put(&pdir, "20261101-000000-0002.png");
+        put(&pdir, "20261101-000000-0003.png");
+        put(&pdir, "keep-me.png");
+        let t = SaveTarget::new(Location::Project, Some(cache.clone()), Some(&cwd), None);
+        let dirs = cleanup_dirs(&t);
+        let protected = protected_paths(
+            None,
+            &format!("![a]({}/20261101-000000-0003.png)", pdir.display()),
+            None,
+            None,
+            &[],
+        );
+        let r = cleanup_all(&dirs, 7, &protected, SystemTime::now());
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[1].1.as_ref().unwrap().removed, 1);
+        assert!(!cache.join("20261101-000000-0001.png").exists());
+        assert!(!pdir.join("20261101-000000-0002.png").exists());
+        assert!(pdir.join("20261101-000000-0003.png").exists());
+        assert!(pdir.join("keep-me.png").exists());
+        // 비어도 폴더와 .gitignore는 남는다.
+        fs::remove_file(pdir.join("20261101-000000-0003.png")).unwrap();
+        fs::remove_file(pdir.join("keep-me.png")).unwrap();
+        cleanup_all(&dirs, 7, &[], SystemTime::now());
+        assert!(pdir.is_dir() && cwd.join(".lmp/.gitignore").exists());
+        // 심볼릭 링크인 .lmp/images는 정리하지 않는다 (다른 프로젝트 폴더일 수 있음).
+        let elsewhere = root.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::remove_dir(&pdir).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &pdir).unwrap();
+        assert_eq!(cleanup_dirs(&t), vec![cache.clone()]);
+        // 위치가 캐시면 프로젝트 폴더는 보지 않는다.
+        let t = SaveTarget::new(Location::Cache, Some(cache.clone()), Some(&cwd), None);
+        assert_eq!(cleanup_dirs(&t), vec![cache]);
         fs::remove_dir_all(&root).unwrap();
     }
 }

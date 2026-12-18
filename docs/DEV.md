@@ -171,7 +171,7 @@ src/
   storage.rs     창 크기 기억 파일, 사용량, 모두 지우기 (WIN-9, SET-4)
   markdown.rs    pulldown-cmark 분석: 이미지 경로, 펜스 코드 판별, 줄 수, 파일 모드(INT-11)
   preview.rs     라이브 프리뷰 분석: 원문 → 줄별 스타일 구간 목록 (MD-*, MD-R2·R4)
-  images.rs      이미지 순수 로직: 파일 이름·링크·넣을 글·경로 풀기·저장·정리 (IMG-1~7, 15절)
+  images.rs      이미지 순수 로직: 파일 이름·링크·넣을 글·경로 풀기·저장·정리, 저장 위치 고르기 (IMG-1~7·9, 15절)
   files.rs       파일 넣기 순수 로직: 읽기·제한·UTF-8 판정, 경로 줄·펜스·`@/경로`, 줄 끝, 조각 잇기 (FILE-1~5, 17절)
   find.rs        찾기 순수 로직: 원문에서 찾기(대소문자 접기), 다음·이전, 개수 문구, 선택으로 검색어, 상자에 가린 만큼 (EDIT-9, 18절)
   lang.rs        코드 블록 언어 표 (확장자·펜스 이름. 지금은 파일 넣기용 최소판, SYN-* 때 바뀜)
@@ -890,6 +890,7 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   limit = 200               # 10~10000
   [images]
   keep_days = 7             # 1~365. 이미지 정리 (IMG-7, 15절)
+  location = "cache"        # cache | project (IMG-9: 작업 폴더의 .lmp/images, 15절)
   [files]
   insert = "content"        # content | path (FILE-3, 17절)
   max_bytes = 262144        # 1024~16777216
@@ -920,6 +921,7 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
 - `center-new-windows`: `gio::SettingsSchemaSource`로 `org.gnome.mutter` 스키마를 먼저 찾고(없으면 "확인할 수 없음", `Settings::new`는 스키마가 없으면 abort하므로),
   켜짐/꺼짐 + [명령 복사].
 - 보관: 기록 스위치, 개수 −/+ (100 미만 ±10, 이상 ±50), 기록·이미지 폴더 열기(없으면 0700으로 만든 뒤 `gio::AppInfo::launch_default_for_uri_async`),
+  이미지 저장 위치 드롭다운(IMG-9, 이 줄 때문에 보관 페이지가 창보다 18px 길어 굴려야 [모두 지우기]가 다 보임: `settings_clear_all`이 굴린 뒤 누름),
   이미지 보관 기간 드롭다운, [모두 지우기] (`gtk::AlertDialog`, 기본·취소 = [취소]) → `storage::clear_all` (기록 폴더 파일 전부 + 이미지 폴더).
 - 편집 창의 설정 버튼(SET-2): `ui/launch.rs`의 `spawn_settings`. `pre_exec`에서 한 번 더 fork하고 `setsid` → 손자가 `lmp --settings`를 exec,
   중간 프로세스는 바로 끝나고 편집기가 그것만 거둔다. stdin/stdout/stderr는 `/dev/null`. 편집기의 자식도, 같은 세션도 아니므로
@@ -1040,7 +1042,7 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
 
 ### 15. 이미지 (4b단계: IMG-1~7, MD-12)
 
-IMG-8(큰 이미지 줄이기, 프로젝트 폴더 저장)은 P2라 하지 않았다.
+IMG-8(큰 이미지 줄이기)은 P2라 하지 않았다. 프로젝트 폴더 저장(IMG-9)은 아래 "프로젝트 폴더에 저장".
 
 #### 파일과 모듈
 
@@ -1151,6 +1153,34 @@ examples/drag_source.rs  테스트용: 파일을 끌어 오는 창 (파일 관�
   `is_our_file_name`은 바이트 20 앞이 ASCII인지 본 뒤에 자른다 (`name.get(20..)`, G2 L5: 비ASCII 이름에서 패닉하던 것).
 - 붙여넣은 뒤 `Ctrl+Z`로 링크를 지운 이미지는 그 실행에서는 최근 파일이라 남고, 보관 기간이 지난 뒤 다음 실행에서 지워진다.
 
+#### 프로젝트 폴더에 저장 (IMG-9, D57)
+
+- 설정 `[images] location = "cache" | "project"` (`config::Config::image_location`, `images::Location`, 기본 `cache`). 잘못된 값은
+  다른 값처럼 경고 + 기본값. 설정 창 보관 › 이미지 맨 위 "저장 위치" 드롭다운 (캐시 폴더 / 프로젝트 폴더). 다음 편집 창부터 (SET-7).
+- 저장할 곳은 `images::SaveTarget { cache, project }`. 편집 창이 뜰 때 `image_input::save_target(location)`이
+  `current_dir()`과 홈(`canonicalize`)으로 만든다 (파일 시스템은 건드리지 않음). `images::project_problem`(순수)이 작업 폴더가
+  `/`이거나 홈 그 자체이거나 상대 경로면 이유를 돌려주고, 그러면 `project = Some(Err(이유))` → 늘 캐시. 로그 "이미지 저장 위치: project /x/.lmp/images",
+  "이미지 저장 위치: cache …", "이미지 저장 위치: 캐시로 (작업 폴더가 홈 폴더) …".
+- 저장은 작업 스레드에서 `SaveTarget::save(|폴더| …)`: `prepare_project_dir`가 `.lmp`(0700)를 만들고, **새로 만들었을 때만**
+  `.lmp/.gitignore`에 `*`를 쓴 뒤(`create_new`, 로그 "프로젝트 이미지 폴더를 만듦: …") `.lmp/images`를 `ensure_dir`(0700)로 만든다.
+  이미 있던 `.lmp`는 권한도 `.gitignore`도 건드리지 않는다. `.lmp`를 만들 수 없거나(자리에 파일, 권한) 그 안 저장이 실패하면
+  캐시 폴더에 다시 저장하고 이유를 돌려준다 (로그 "이미지 저장 위치: 캐시로 (이유)"). `InvalidData`(이미지가 아님)는 다시 하지 않는다.
+  `copy_open`은 처음으로 되감고 복사하므로 다시 해도 같은 내용이다. 그래서 `.lmp`는 이미지를 처음 저장할 때 생긴다 (창만 띄워서는 안 생김).
+- 붙여넣기 그림(`save_png`), 파일 목록·끌어다 놓기·이미지 버튼·파일 넣기의 이미지(`copy_image` → `copy_open`) 모두 이 길 하나다.
+  대신 캐시에 저장했으면 `JobResult.fallback` → `Summary.fallback` → 알림 끝에 " · 프로젝트 폴더에 쓸 수 없어 캐시 폴더에 저장했어요".
+- 링크는 그대로 절대 경로(IMG-2)라 썸네일(`local_path`)은 바꿀 것이 없다. 기록 메타데이터(HIST-2): `HistoryStore::with_image_dir`를 두 번 불러
+  캐시와 지금 프로젝트 이미지 폴더(`SaveTarget::project_dir`) 아래 링크를 담는다.
+- 정리: `images::cleanup_dirs(target)` = 캐시 + (위치가 project이고 지금 작업 폴더의 `.lmp`와 `.lmp/images`가 심볼릭 링크가 아닌 진짜 폴더일 때) 그 폴더.
+  보호 목록은 `protected_paths`로 한 번 모으고 `cleanup_all`이 폴더마다 `names_in_dir`로 비교한다 (규칙은 IMG-7 그대로). 폴더와 `.gitignore`는 지우지 않는다.
+  로그는 캐시가 예전 문구 "이미지 정리 (보관 N일): …", 프로젝트는 "이미지 정리 (보관 N일, /x/.lmp/images): …".
+- [모두 지우기](`storage::clear_all`)와 `--purge`는 바꾸지 않았다: 프로젝트 폴더를 모른다. 설정 창 줄 설명·확인 대화상자·README에 적었다.
+- 테스트: 단위 `images::tests::{location_parse_and_problem, project_dir_created_with_gitignore, project_dir_falls_back_to_cache, cleanup_project_dir_too}`,
+  `config::tests::image_location_values`, `history::tests::writes_with_permissions_and_metadata`, `ui::image_input::tests::messages`.
+  통합 `image_project_paste`(0700/0600·`.gitignore`·링크·메타데이터·다시 열면 썸네일·있던 `.gitignore` 그대로), `image_project_fallback`
+  (`.lmp` 자리에 파일 → 캐시 + 알림, 작업 폴더가 홈 → 홈에 `.lmp` 없음), `image_project_cleanup`(다른 프로젝트·다른 이름·참조 중·최근은 남김,
+  위치가 cache면 보지 않음), `image_project_settings`(드롭다운 → `location = "project"`, 주석 보존). `settings_clear_all`은 프로젝트 `.lmp`가 남는지도 본다.
+  root로 돌면 권한으로 쓰기를 막을 수 없어서 "쓸 수 없음"은 `.lmp` 자리에 파일을 두어 만든다.
+
 #### 테스트
 
 - 단위: `images::tests`(이름·링크·되읽기·순번·넣을 글·썸네일 크기·용량·형식·경로·정리 규칙·권한·고정 기록 보호),
@@ -1188,7 +1218,7 @@ examples/drag_source.rs  테스트용: 파일을 끌어 오는 창 (파일 관�
 - 디코딩 중인 썸네일은 원문 링크로 보였다가 끝나면 바뀐다 (보통 수십 ms, 큰 PNG는 더). 바뀔 때 아래 줄이 밀린다.
 - 실기기(GNOME Wayland)에서 볼 것: 브라우저 "이미지 복사"·GNOME 스크린샷·오피스 표 복사 때 들어오는 형식(V7, 로그 "붙여넣기 형식"),
   Nautilus 파일 복사/끌어다 놓기, 이미지 버튼이 포털 파일 선택 창을 쓰는지, HiDPI(배율 2)에서 썸네일 선명도, `webp-pixbuf-loader` 유무.
-- 에이전트가 `~/.cache` 밖 읽기를 막는지(V6)는 확인하지 않았다 (IMG-8 판단 자료).
+- 에이전트가 `~/.cache` 밖 읽기를 막는지(V6)는 확인하지 않았다. 막는 설정을 위해 프로젝트 폴더 저장(IMG-9)을 더했다.
 
 #### 기록 패널(4a)과 합친 부분
 

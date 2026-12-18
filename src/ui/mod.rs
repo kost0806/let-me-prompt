@@ -86,9 +86,12 @@ pub fn run(
     crate::logging::log(&format!("글꼴: {:?}", theme::fonts()));
     crate::syntax::set_enabled(cfg.syntax_highlight); // SYN-3
 
-    // HIST-2: 이미지 폴더 아래를 가리키는 이미지 링크만 메타데이터에 남긴다.
+    // HIST-2: 이미지 폴더 아래를 가리키는 이미지 링크만 메타데이터에 남긴다 (IMG-9: 프로젝트 폴더도).
+    let image_target = image_input::save_target(cfg.image_location);
     let history = paths::history_dir(&paths::real_env).map(|d| {
-        HistoryStore::new(d, cfg.history_limit).with_image_dir(paths::image_dir(&paths::real_env))
+        HistoryStore::new(d, cfg.history_limit)
+            .with_image_dir(image_target.cache.clone())
+            .with_image_dir(image_target.project_dir())
     });
     // 표준 출력 사본은 파이프 모드(INT-10)에서만 쓴다. 아니면 바로 닫는다.
     let stdout = if args.file.is_none() {
@@ -348,7 +351,7 @@ impl Editor {
         };
         let image_input = image_input::ImageInput::attach(
             &view,
-            paths::image_dir(&paths::real_env),
+            image_input::save_target(cfg.image_location),
             &state,
             file_opts,
         );
@@ -1201,9 +1204,12 @@ impl Editor {
     /// IMG-7: 첫 프레임 뒤, 작업 스레드에서 보관 기간이 지난 이미지를 지운다.
     /// 고정한 기록과 지금 문서, 복구 초안·방금 복구한 기록(`drafts`, D33)이 참조하는 이미지는 남긴다.
     fn start_image_cleanup(&self, drafts: Vec<(Option<std::path::PathBuf>, String)>) {
-        let Some(dir) = paths::image_dir(&paths::real_env) else {
+        let target = image_input::save_target(self.config.image_location);
+        let cache = target.cache.clone();
+        let dirs = crate::images::cleanup_dirs(&target);
+        if dirs.is_empty() {
             return;
-        };
+        }
         let keep = self.config.image_keep_days;
         let history = paths::history_dir(&paths::real_env)
             .map(|d| HistoryStore::new(d, self.config.history_limit));
@@ -1231,19 +1237,33 @@ impl Editor {
             .name("lmp-image-cleanup".into())
             .spawn(move || {
                 let t = Instant::now();
-                let r = crate::images::cleanup_with_protection(
-                    &dir,
-                    keep,
+                let protected = crate::images::protected_paths(
                     history.as_ref(),
                     &text,
                     doc_dir.as_deref(),
                     home.as_deref(),
                     &extra,
                 );
-                crate::logging::log(&format!(
-                    "이미지 정리 (보관 {keep}일): {r:?} ({:.1}ms)",
-                    t.elapsed().as_secs_f64() * 1000.0
-                ));
+                let all = crate::images::cleanup_all(
+                    &dirs,
+                    keep,
+                    &protected,
+                    std::time::SystemTime::now(),
+                );
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                // 캐시 폴더는 예전 문구 그대로 (기존 테스트가 읽음). 프로젝트 폴더는 폴더를 붙여 따로 (IMG-9).
+                for (dir, r) in &all {
+                    if Some(dir) == cache.as_ref() {
+                        crate::logging::log(&format!(
+                            "이미지 정리 (보관 {keep}일): {r:?} ({ms:.1}ms)"
+                        ));
+                    } else {
+                        crate::logging::log(&format!(
+                            "이미지 정리 (보관 {keep}일, {}): {r:?}",
+                            dir.display()
+                        ));
+                    }
+                }
             });
         if let Err(e) = spawned {
             crate::logging::log(&format!("이미지 정리 스레드를 띄우지 못함: {e}"));
