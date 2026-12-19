@@ -21,6 +21,7 @@ mod image_thumbs;
 mod keys;
 mod launch;
 mod path_complete;
+mod platform;
 mod preview;
 pub mod settings;
 mod textview;
@@ -1499,16 +1500,13 @@ impl Editor {
 
     /// EXIT-6: SIGTERM/SIGINT/SIGHUP → 저장 후 종료.
     fn attach_signals(self: &Rc<Self>) {
-        for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-            let w = Rc::downgrade(self);
-            glib_unix::unix_signal_add_local(sig, move || {
-                crate::logging::log(&format!("신호 {sig} 받음"));
-                if let Some(ed) = w.upgrade() {
-                    ed.request_close(CloseRequest::Signal);
-                }
-                glib::ControlFlow::Continue
-            });
-        }
+        let w = Rc::downgrade(self);
+        platform::on_exit_signals(move |sig| {
+            crate::logging::log(&format!("신호 {sig} 받음"));
+            if let Some(ed) = w.upgrade() {
+                ed.request_close(CloseRequest::Signal);
+            }
+        });
     }
 
     fn attach_first_frame_timer(self: &Rc<Self>, started: Instant) {
@@ -1522,7 +1520,7 @@ impl Editor {
             let clock2 = clock.clone();
             *id.borrow_mut() = Some(clock.connect_after_paint(move |_| {
                 let since_main = started.elapsed();
-                let since_exec = since_exec_ms();
+                let since_exec = crate::platform::process::since_start_ms();
                 crate::logging::log(&format!(
                     "첫 프레임: main 이후 {:.1}ms, exec 이후 {}",
                     since_main.as_secs_f64() * 1000.0,
@@ -1876,26 +1874,6 @@ fn queue_children(root: &impl IsA<gtk::Widget>) -> Vec<gtk::Widget> {
         out.push(tb);
     }
     out
-}
-
-/// 프로세스가 exec된 뒤 지난 시간 (ms, /proc 기준 10ms 단위).
-fn since_exec_ms() -> Option<u64> {
-    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
-    let after = &stat[stat.rfind(')')? + 2..];
-    let start_ticks: u64 = after.split_whitespace().nth(19)?.parse().ok()?;
-    let uptime: f64 = std::fs::read_to_string("/proc/uptime")
-        .ok()?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()?;
-    // SAFETY: sysconf는 부작용 없는 조회.
-    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-    if hz <= 0 {
-        return None;
-    }
-    let start = start_ticks as f64 / hz as f64;
-    Some(((uptime - start) * 1000.0).max(0.0) as u64)
 }
 
 /// 통합 테스트용 패닉 장치: 환경 변수 `LMP_TEST_PANIC`이 있을 때만 `F12`가 패닉을 일으킨다.

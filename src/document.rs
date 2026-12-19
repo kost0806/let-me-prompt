@@ -8,9 +8,10 @@
 
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+
+use crate::platform;
+use crate::platform::fs::OpenOptionsExt as _;
 
 pub const BOM: &[u8] = b"\xEF\xBB\xBF";
 
@@ -256,36 +257,18 @@ trait Overwrite {
 
 impl Overwrite for File {
     fn reserve(&self, len: u64) -> io::Result<()> {
-        if len == 0 {
-            return Ok(());
-        }
-        // posix_fallocate 대신 fallocate(2)를 바로 부른다: glibc의 posix_fallocate는 파일 시스템이
-        // 지원하지 않으면 블록마다 바이트를 써서 흉내 내는데, 그러면 원본을 건드리게 된다.
-        // KEEP_SIZE: 크기(=원본 내용)는 그대로 두고 블록만 잡는다.
-        // SAFETY: 열린 fd에 대한 시스템 호출.
-        let r = unsafe {
-            libc::fallocate(
-                self.as_raw_fd(),
-                libc::FALLOC_FL_KEEP_SIZE,
-                0,
-                len.min(i64::MAX as u64) as libc::off_t,
-            )
-        };
-        if r == 0 {
-            return Ok(());
-        }
-        let e = io::Error::last_os_error();
-        match e.raw_os_error() {
+        // 크기(=원본 내용)는 그대로 두고 블록만 잡는다 (D31, platform::fs::reserve).
+        match platform::fs::reserve(self, len)? {
+            platform::fs::Reserve::Done => Ok(()),
             // 지원하지 않는 파일 시스템·파일 종류: 확보 없이 진행한다 (되돌리기 경로는 그대로).
-            Some(libc::EOPNOTSUPP | libc::ENOSYS | libc::EINVAL | libc::ESPIPE | libc::ENODEV) => {
+            platform::fs::Reserve::Unsupported(e) => {
                 crate::logging::log(&format!("공간 확보를 지원하지 않음, 그냥 씀: {e}"));
                 Ok(())
             }
-            _ => Err(e),
         }
     }
     fn write_at(&self, buf: &[u8], off: u64) -> io::Result<()> {
-        self.write_all_at(buf, off)
+        platform::fs::write_all_at(self, buf, off)
     }
     fn set_len(&self, len: u64) -> io::Result<()> {
         File::set_len(self, len)
@@ -332,12 +315,7 @@ fn overwrite(f: &impl Overwrite, bytes: &[u8], rollback: Option<&[u8]>) -> Resul
 /// 파일이 없으면(INT-7 새 파일, 또는 편집 중 지워짐) 심볼릭 링크를 따라가지 않고 새로 만든다 (D32).
 /// 편집 중 지워진 파일(`rollback`이 있음)은 0600으로 만든다. 만들다가 실패하면 만든 파일을 지운다.
 pub fn write_in_place(path: &Path, bytes: &[u8], rollback: Option<&[u8]>) -> Result<(), SaveError> {
-    let open_existing = || {
-        OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_CLOEXEC)
-            .open(path)
-    };
+    let open_existing = || OpenOptions::new().write(true).open(path);
     let (f, created) = match open_existing() {
         Ok(f) => (f, false),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -345,8 +323,8 @@ pub fn write_in_place(path: &Path, bytes: &[u8], rollback: Option<&[u8]>) -> Res
             match OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .mode(mode)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .create_mode(mode)
+                .no_follow()
                 .open(path)
             {
                 Ok(f) => (f, true),
@@ -403,7 +381,7 @@ impl Overwrite for FailingWrites<'_> {
         self.0.reserve(len)
     }
     fn write_at(&self, buf: &[u8], off: u64) -> io::Result<()> {
-        self.0.write_all_at(&buf[..buf.len() / 2], off)?;
+        platform::fs::write_all_at(self.0, &buf[..buf.len() / 2], off)?;
         Err(io::Error::from(io::ErrorKind::StorageFull))
     }
     fn set_len(&self, len: u64) -> io::Result<()> {

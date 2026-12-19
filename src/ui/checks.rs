@@ -68,7 +68,7 @@ pub fn should_check_center(display: &gdk::Display) -> bool {
     if std::env::var_os("LMP_CHECK_CENTER").is_some_and(|v| v == "1") {
         return true;
     }
-    let wayland = display.type_().name() == "GdkWaylandDisplay";
+    let wayland = super::platform::is_wayland(display);
     let gnome = std::env::var("XDG_CURRENT_DESKTOP")
         .map(|v| v.split(':').any(|d| d.eq_ignore_ascii_case("GNOME")))
         .unwrap_or(false);

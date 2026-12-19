@@ -89,22 +89,11 @@ struct WebpLib {
 fn webp_lib() -> Option<&'static WebpLib> {
     static LIB: std::sync::OnceLock<Option<WebpLib>> = std::sync::OnceLock::new();
     LIB.get_or_init(|| {
+        use crate::platform::dylib::{LIBWEBP, Library};
+        let lib = Library::open_first(LIBWEBP)?;
+        let sym = |n: &std::ffi::CStr| lib.symbol(n);
         // SAFETY: 이름이 맞는 심볼만 찾아 libwebp 문서의 함수 형식으로 바꾼다. 라이브러리는 내려놓지 않는다.
         unsafe {
-            let mut h = std::ptr::null_mut();
-            for name in [c"libwebp.so.7", c"libwebp.so"] {
-                h = libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
-                if !h.is_null() {
-                    break;
-                }
-            }
-            if h.is_null() {
-                return None;
-            }
-            let sym = |n: &std::ffi::CStr| {
-                let p = libc::dlsym(h, n.as_ptr());
-                (!p.is_null()).then_some(p)
-            };
             Some(WebpLib {
                 get_info: std::mem::transmute::<*mut c_void, WebPGetInfo>(sym(c"WebPGetInfo")?),
                 decode_rgba: std::mem::transmute::<*mut c_void, WebPDecodeRgba>(sym(

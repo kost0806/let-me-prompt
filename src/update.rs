@@ -14,12 +14,13 @@
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::paths::EnvFn;
+use crate::platform;
+use crate::platform::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 
 /// 릴리스를 내는 저장소 `<owner>/<name>`. 확인 주소, 자산 주소 검사(D42 ④), 빌드 출처 증명(`--repo`·`--cert-identity`),
 /// cargo 설치 주소가 모두 이것으로 만들어진다. 저장소 이름이 바뀌면 여기만 고친다 (D54). 옛 이름 주소도 GitHub가 새 이름으로
@@ -356,7 +357,7 @@ pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
     if let Some(p) = dir.parent() {
         fs::create_dir_all(p)?;
     }
-    match fs::DirBuilder::new().mode(0o700).create(dir) {
+    match fs::DirBuilder::new().create_mode(0o700).create(dir) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(e),
@@ -394,13 +395,13 @@ pub fn create_staged(
         match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(mode)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .create_mode(mode)
+            .no_follow()
             .open(&tmp)
         {
             Ok(f) => {
                 // umask와 상관없이 정한 권한으로.
-                f.set_permissions(fs::Permissions::from_mode(mode))?;
+                platform::fs::set_file_mode(&f, mode)?;
                 return Ok((tmp, f));
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists && attempt < 16 => attempt += 1,
@@ -605,7 +606,7 @@ pub fn find_in_path(env: EnvFn, name: &str) -> Option<PathBuf> {
     std::env::split_paths(&path)
         .filter(|d| d.is_absolute())
         .map(|d| d.join(name))
-        .find(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+        .find(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && platform::fs::mode(&m) & 0o111 != 0))
 }
 
 pub fn find_tool(env: EnvFn) -> Option<Tool> {
@@ -637,7 +638,7 @@ impl TempDir {
                 std::process::id(),
                 crate::timeutil::now_ms()
             ));
-            match fs::DirBuilder::new().mode(0o700).create(&p) {
+            match fs::DirBuilder::new().create_mode(0o700).create(&p) {
                 Ok(()) => return Ok(TempDir(p)),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
@@ -685,12 +686,10 @@ pub const STALE_AGE: Duration = Duration::from_secs(3600);
 /// 그 pid의 프로세스가 없음, 지금 사용자 것, 링크가 아님(따라가지도 않음), 종류가 맞음(폴더는 0700),
 /// 마지막으로 바뀐 지 [`STALE_AGE`] 이상. 지운 개수.
 pub fn clean_stale(dir: &Path, shapes: &[Stale]) -> usize {
-    use std::os::unix::fs::MetadataExt;
     let Ok(rd) = fs::read_dir(dir) else {
         return 0;
     };
-    // SAFETY: geteuid는 인자 없는 시스템 호출.
-    let uid = unsafe { libc::geteuid() };
+    let uid = platform::fs::my_uid();
     let now = std::time::SystemTime::now();
     let mut n = 0;
     for e in rd.flatten() {
@@ -710,7 +709,7 @@ pub fn clean_stale(dir: &Path, shapes: &[Stale]) -> usize {
             continue;
         };
         let kind_ok = if shape.dir {
-            m.is_dir() && m.mode() & 0o777 == 0o700
+            m.is_dir() && platform::fs::mode(&m) & 0o777 == 0o700
         } else {
             m.is_file()
         };
@@ -719,7 +718,7 @@ pub fn clean_stale(dir: &Path, shapes: &[Stale]) -> usize {
             .ok()
             .and_then(|t| now.duration_since(t).ok())
             .is_some_and(|age| age >= STALE_AGE);
-        if m.uid() != uid || !kind_ok || !old {
+        if platform::fs::owner(&m) != uid || !kind_ok || !old {
             continue;
         }
         let removed = if shape.dir {
@@ -745,13 +744,9 @@ fn stale_pid(rest: &str, fields: usize) -> Option<i32> {
     parts[0].parse::<i32>().ok().filter(|&p| p > 0)
 }
 
-/// 그 pid의 프로세스가 있는가 (다른 사용자 것이라 신호를 못 보내도 있음으로 본다).
+/// 그 pid의 프로세스가 있는가 (다른 사용자 것이라 신호를 못 보내도 있음으로 본다. 0 이하는 있다고 본다).
 pub fn pid_alive(pid: i32) -> bool {
-    // SAFETY: 신호 0은 보내지 않고 있는지만 본다.
-    if unsafe { libc::kill(pid, 0) } == 0 {
-        return true;
-    }
-    io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    u32::try_from(pid).map_or(true, platform::process::pid_exists)
 }
 
 /// `lmp update`·편집 창 확인이 남길 수 있는 임시 파일 전부 (D42 ③, 리뷰 M2·L3): `$TMPDIR/lmp-update.*`(gh 확인용),
@@ -785,33 +780,6 @@ pub fn clean_stale_all(env: EnvFn, bin: Option<&Path>) -> usize {
         n += clean_stale(&d, &[staged(".update-check.toml.lmp-tmp.")]);
     }
     n
-}
-
-/// 자식 프로세스가 lmp와 함께 끝나게 한다 (D42 ③): `PR_SET_PDEATHSIG`(SIGKILL). 그것을 설정하는 사이에 부모가
-/// 이미 끝났으면(경합) 실행하지 않는다. 신호는 자식을 만든 **스레드**가 끝날 때 가므로, 자식이 끝날 때까지
-/// 기다리는 스레드에서 실행한다 (여기서는 늘 그렇다).
-pub fn die_with_parent(cmd: &mut Command) {
-    use std::os::unix::process::CommandExt;
-    let parent = std::process::id() as libc::pid_t;
-    // SAFETY: fork 뒤 exec 전에 비동기 신호 안전한 시스템 호출(prctl, getppid)만 부르고 할당하지 않는다.
-    unsafe {
-        cmd.pre_exec(move || {
-            if libc::prctl(
-                libc::PR_SET_PDEATHSIG,
-                libc::SIGKILL as libc::c_ulong,
-                0,
-                0,
-                0,
-            ) != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            if libc::getppid() != parent {
-                return Err(io::Error::from_raw_os_error(libc::ESRCH));
-            }
-            Ok(())
-        });
-    }
 }
 
 /// 자식 프로세스를 시간 한도 안에서 기다린다. 넘으면 끝내고 오류.
@@ -858,11 +826,10 @@ pub fn run_capture(
     max_out: u64,
 ) -> Result<Captured, String> {
     use std::io::Read;
-    use std::os::fd::AsRawFd;
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    die_with_parent(cmd);
+    platform::process::die_with_parent(cmd);
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("{what}을(를) 실행하지 못했습니다: {e}"))?;
@@ -873,14 +840,7 @@ pub fn run_capture(
     let mut buf = vec![0u8; 64 << 10];
     let mut exited = None;
     loop {
-        let fds: Vec<libc::c_int> = [
-            stdout.as_ref().map(|p| p.as_raw_fd()),
-            stderr.as_ref().map(|p| p.as_raw_fd()),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        if fds.is_empty() {
+        if stdout.is_none() && stderr.is_none() {
             break;
         }
         let left = limit.saturating_sub(start.elapsed());
@@ -888,31 +848,22 @@ pub fn run_capture(
             kill_wait(&mut child);
             return Err(format!("시간 초과 ({:.1}초)", limit.as_secs_f64()));
         }
-        let mut pfd: Vec<libc::pollfd> = fds
-            .iter()
-            .map(|&fd| libc::pollfd {
-                fd,
-                events: libc::POLLIN,
-                revents: 0,
-            })
-            .collect();
         // 자식이 끝난 뒤에는 이미 파이프에 있는 것만 읽는다 (기다리지 않음).
-        let ms = if exited.is_some() {
-            0
+        let wait = if exited.is_some() {
+            Duration::ZERO
         } else {
-            left.as_millis().clamp(1, 100) as libc::c_int
+            Duration::from_millis(left.as_millis().clamp(1, 100) as u64)
         };
-        // SAFETY: pfd는 이 호출 동안 살아 있는 배열이고 길이를 함께 넘긴다.
-        let r = unsafe { libc::poll(pfd.as_mut_ptr(), pfd.len() as libc::nfds_t, ms) };
-        if r < 0 {
-            let e = io::Error::last_os_error();
-            if e.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            kill_wait(&mut child);
-            return Err(format!("{what}: {e}"));
-        }
-        if r == 0 {
+        let (out_ready, err_ready) =
+            match platform::process::poll_output(stdout.as_ref(), stderr.as_ref(), wait) {
+                Ok(r) => r,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    kill_wait(&mut child);
+                    return Err(format!("{what}: {e}"));
+                }
+            };
+        if !out_ready && !err_ready {
             // 자식은 끝났는데 (손자가) 파이프를 쥐고 있으면 더 기다리지 않는다. 끝난 것을 본 뒤 한 번 더
             // 읽어 끝나기 직전에 쓴 것까지 받는다 (poll과 try_wait 사이에 쓰고 끝났을 수 있음).
             if exited.is_some() {
@@ -923,8 +874,10 @@ pub fn run_capture(
             }
             continue;
         }
-        for p in pfd.iter().filter(|p| p.revents != 0) {
-            let is_out = stdout.as_ref().is_some_and(|s| s.as_raw_fd() == p.fd);
+        for is_out in [true, false] {
+            if !(if is_out { out_ready } else { err_ready }) {
+                continue;
+            }
             let res = if is_out {
                 stdout.as_mut().map(|s| s.read(&mut buf))
             } else {
@@ -1514,6 +1467,7 @@ pub fn checked_asset_urls(r: &Release, origin: &str) -> Result<(String, String),
 mod tests {
     use super::*;
     use std::ffi::OsString;
+    use std::os::unix::fs::PermissionsExt;
 
     fn v(s: &str) -> Version {
         Version::parse(s).unwrap()
@@ -2059,7 +2013,7 @@ mod tests {
         let mut child = std::thread::spawn(|| {
             let mut cmd = Command::new("sleep");
             cmd.arg("30").stdin(Stdio::null());
-            die_with_parent(&mut cmd);
+            platform::process::die_with_parent(&mut cmd);
             cmd.spawn().unwrap()
         })
         .join()

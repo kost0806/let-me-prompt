@@ -84,16 +84,13 @@ pub fn run(args: Args, loaded: Loaded, path: Option<PathBuf>) -> i32 {
             listen_present(&s.window, server);
         }
         // 신호로 끝날 때도 정상 종료 길로 (소켓 파일을 지우도록).
-        for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-            let app = app.downgrade();
-            glib_unix::unix_signal_add_local(sig, move || {
-                crate::logging::log(&format!("설정 창: 신호 {sig} 받음, 닫음"));
-                if let Some(app) = app.upgrade() {
-                    app.quit();
-                }
-                glib::ControlFlow::Continue
-            });
-        }
+        let app = app.downgrade();
+        super::platform::on_exit_signals(move |sig| {
+            crate::logging::log(&format!("설정 창: 신호 {sig} 받음, 닫음"));
+            if let Some(app) = app.upgrade() {
+                app.quit();
+            }
+        });
         // 창이 닫힐 때까지 살려 둔다.
         let keep = RefCell::new(Some(s.clone()));
         s.window.connect_destroy(move |_| {
@@ -110,16 +107,16 @@ pub fn run(args: Args, loaded: Loaded, path: Option<PathBuf>) -> i32 {
 /// 다른 `lmp --settings`가 보낸 "앞으로 올려 줘" 요청을 받는다.
 fn listen_present(window: &gtk::ApplicationWindow, server: Rc<crate::single::Server>) {
     let w = window.downgrade();
-    let fd = server.fd();
-    glib_unix::unix_fd_add_local(fd, glib::IOCondition::IN, move |_, _| {
-        for req in server.accept() {
+    let s = server.clone();
+    super::platform::watch_incoming(server.listener(), move || {
+        for req in s.accept() {
             crate::logging::log(&format!(
                 "설정 창 앞으로 올리기 요청 (토큰 {})",
                 req.token.is_some()
             ));
             if let Some(win) = w.upgrade() {
                 if let Some(t) = &req.token
-                    && WidgetExt::display(&win).type_().name() == "GdkWaylandDisplay"
+                    && super::platform::is_wayland(&WidgetExt::display(&win))
                 {
                     // Wayland: 받은 활성화 토큰으로 포커스를 요청한다 (xdg-activation).
                     win.set_startup_id(t);
@@ -127,7 +124,6 @@ fn listen_present(window: &gtk::ApplicationWindow, server: Rc<crate::single::Ser
                 win.present();
             }
         }
-        glib::ControlFlow::Continue
     });
 }
 
@@ -1385,11 +1381,11 @@ impl SettingsWindow {
 
     fn open_dir(&self, d: &std::path::Path) {
         // 없으면 만든다 (기록·이미지 폴더는 0700).
-        use std::os::unix::fs::DirBuilderExt;
+        use crate::platform::fs::DirBuilderExt as _;
         if let Some(p) = d.parent() {
             let _ = std::fs::create_dir_all(p);
         }
-        let _ = std::fs::DirBuilder::new().mode(0o700).create(d);
+        let _ = std::fs::DirBuilder::new().create_mode(0o700).create(d);
         launch::open_path(d, Some(self.window.upcast_ref()));
     }
 
