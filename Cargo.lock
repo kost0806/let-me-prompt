@@ -453,7 +453,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "lmp"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "gdk4-x11",
  "glib-unix",
