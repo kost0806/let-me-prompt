@@ -14,13 +14,13 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::install::{self, Layout, Ui};
 use crate::paths::EnvFn;
+use crate::platform;
 use crate::update::{self, Client, Method, Release, Version};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -711,7 +711,7 @@ fn replace(
         Prev::Copy => save_prev(ui, env, l).map_err(cleanup)?,
         Prev::Staged(s) => s.commit(ui, env).map_err(cleanup)?,
     }
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))
+    platform::fs::set_mode(&tmp, 0o755)
         .and_then(|_| fs::rename(&tmp, &dest))
         .map_err(|e| cleanup(format!("바꾸지 못했습니다: {e}")))?;
     if let Ok(d) = fs::File::open(dir) {

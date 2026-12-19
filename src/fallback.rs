@@ -117,15 +117,13 @@ pub fn decide(env: EnvFn, args: &[OsString], pid: u32, ppid: u32) -> Action {
 /// `main` 맨 앞(GTK 초기화 전)에서 부른다. 화면이 있으면 아무것도 하지 않는다.
 /// 화면이 없으면 exec하거나 오류로 끝낸다 (돌아오지 않음).
 pub fn exec_if_headless() {
-    use std::os::unix::process::CommandExt;
-
     let env = crate::paths::real_env;
     if has_display(&env) {
         return;
     }
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let pid = std::process::id();
-    let ppid = std::os::unix::process::parent_id();
+    let ppid = crate::platform::process::parent_id();
     match decide(&env, &args, pid, ppid) {
         Action::Continue => {}
         Action::Fail(msg) => {
@@ -136,11 +134,12 @@ pub fn exec_if_headless() {
             let depth = env(ENV_DEPTH)
                 .and_then(|v| v.to_str().and_then(|s| s.trim().parse::<u32>().ok()))
                 .unwrap_or(0);
-            let err = std::process::Command::new(&argv[0])
-                .args(&argv[1..])
-                .env(ENV_PID, pid.to_string())
-                .env(ENV_DEPTH, (depth + 1).to_string())
-                .exec();
+            let err = crate::platform::process::exec(
+                std::process::Command::new(&argv[0])
+                    .args(&argv[1..])
+                    .env(ENV_PID, pid.to_string())
+                    .env(ENV_DEPTH, (depth + 1).to_string()),
+            );
             eprintln!(
                 "lmp: 화면이 없어 대체 에디터를 실행하려 했지만 실패했습니다 ({}: {err}). \
                  LMP_FALLBACK_EDITOR를 확인하세요.",

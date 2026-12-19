@@ -50,13 +50,14 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use toml_edit::{DocumentMut, Item, Table, Value};
 
 use crate::files::InsertMode;
 use crate::images::Location;
+use crate::platform;
+use crate::platform::fs::OpenOptionsExt as _;
 use crate::shortcut::{Action, Shortcut, Shortcuts};
 use crate::theme::ThemeChoice;
 
@@ -672,7 +673,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .unwrap_or_else(|| PathBuf::from("."));
     fs::create_dir_all(&dir)?;
     let mode = fs::metadata(&target)
-        .map(|m| m.permissions().mode() & 0o7777)
+        .map(|m| platform::fs::mode(&m) & 0o7777)
         .unwrap_or(0o644);
     let tmp = dir.join(format!(
         ".{}.{}.tmp",
@@ -687,11 +688,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
             .write(true)
             .create(true)
             .truncate(true)
-            .mode(0o600)
+            .create_mode(0o600)
             .open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
+        platform::fs::set_mode(&tmp, mode)?;
         fs::rename(&tmp, &target)
     })();
     if r.is_err() {
@@ -703,6 +704,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn empty_file_is_defaults() {
@@ -1053,6 +1055,11 @@ open_history = "Ctrl+Banana"
         let p = dir.join("sub").join("config.toml");
         write_field(&p, Field::FontSize, Value::from(18)).unwrap();
         assert_eq!(load(Some(&p)).config.font_size, 18);
+        // 새 파일은 0644 (umask와 상관없이).
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
         // 심볼릭 링크는 링크를 유지하고 대상을 바꾼다. 권한도 유지.
         let real = dir.join("real.toml");
         fs::write(&real, "# 주석\n[appearance]\nfont_size = 12\n").unwrap();

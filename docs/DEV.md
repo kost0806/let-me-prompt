@@ -165,7 +165,7 @@ src/
   document.rs    파일 읽기·디코딩·인코딩·제자리 저장, 공간 확보·되돌리기 (INT-4~7, D31)
   session.rs     닫기 규칙과 종료 코드 결정, 저장 → 기록 순서 (INT-3, EXIT-*, HIST-1)
   history.rs     기록 저장소 (HIST-1/2/6/7, D20, D32)
-  draft.rs       비정상 종료 대비 복구 초안: 쓰기·주인 확인(/proc)·다음 실행에서 기록으로 옮기기 (D30)
+  draft.rs       비정상 종료 대비 복구 초안: 쓰기·주인 확인(프로세스 시작 시각·부팅 id)·다음 실행에서 기록으로 옮기기 (D30)
   history_index.rs 기록 패널 순수 로직: 제목·정렬·검색·시각 문구·메타 줄 (HIST-3)
   paths.rs       XDG 경로 (기록·설정·이미지·상태)
   config.rs      config.toml 읽기(기본값·경고)와 주석 보존 쓰기 (CFG-1/2)
@@ -185,12 +185,22 @@ src/
   lang.rs        코드 언어 목록과 이름 매핑: 펜스 정보 문자열·파일 경로 → Lang, 펜스 이름 (SYN-2, FILE-2)
   syntax.rs      코드 블록 문법 강조 토크나이저(줄 단위, 줄을 넘는 상태)와 블록 캐시 (MD-11, SYN-1~4, 16절)
   theme.rs       색 토큰(§4.7), 글꼴(설정값), GTK CSS 생성 (편집 창 + 설정 창)
-  stdio.rs       닫힌 fd 0·1·2 채우기(D32), fd 1·2를 /dev/null(또는 로그)로 (INT-8)
   logging.rs     LMP_LOG 로그
   timeutil.rs    UTC 시각 형식 (외부 크레이트 없이)
   update.rs      업데이트 공통: semver, 릴리스 응답, 받는 곳 검사, 설치 기록·확인 상태, curl/wget 실행 (UPD-1~6)
   update_cli.rs  lmp update / --check / --rollback (UPD-1~4)
   sha256.rs      SHA-256 (받은 실행 파일 확인)
+  -- OS 계층 (GTK 없음. 리눅스 밖에서는 컴파일 오류) --
+  platform/mod.rs     원칙과 지키기 시험 (아래)
+  platform/fs.rs      권한 비트·소유자·링크 수·같은 파일, O_NOFOLLOW·O_NONBLOCK 열기, 잠금(flock), 공간 확보(fallocate),
+                      같은 이름이 없을 때만 옮기기(renameat2, 파일은 link 대체·폴더는 확인 뒤 rename), 바이트 → 경로
+  platform/process.rs pid 확인, 시작 시각·좀비·부팅 id(/proc), exec 뒤 지난 시간, exec, 떨어진 자식(이중 fork + setsid),
+                      부모와 함께 끝나는 자식(PR_SET_PDEATHSIG), 자식 출력 기다리기(poll)
+  platform/stdio.rs   닫힌 fd 0·1·2 채우기(D32), fd 1·2를 /dev/null(또는 로그)로 (INT-8)
+  platform/ipc.rs     설정 창 소켓 종류 (지금은 unix 소켓)
+  platform/time.rs    지역 시각 (localtime_r)
+  platform/random.rs  무작위 바이트 (getrandom)
+  platform/dylib.rs   공유 라이브러리 불러오기 (dlopen: libwebp)
   -- GTK 계층 (얇게) --
   ui/mod.rs        Application·창·키 처리·신호·닫기 흐름
   ui/hintbar.rs    안내 줄 (기본/오류/잠깐 알림/기록 패널/경고/정보 상태)
@@ -199,6 +209,7 @@ src/
   ui/launch.rs     설정 창 띄우기(떼어 낸 프로세스), 폴더·파일 열기
   ui/keys.rs       키 이벤트 → Shortcut
   ui/x11.rs        X11 배치 (포인터 모니터 작업 영역 가운데, 최소 Xlib)
+  ui/platform.rs   메인 루프에 붙는 OS 기능: 종료 신호(SIGTERM·SIGINT·SIGHUP), 소켓 지켜보기, Wayland인지
   ui/behavior.rs   TextView 보조 동작 (리스트 이어쓰기, Tab), 조합 문자열 추적
   ui/history_panel.rs 기록 패널 (HIST-3~6): 검색 창·목록(GtkListView)·읽기 전용 미리 보기·버튼
   ui/path_complete.rs `@` 경로 자동 완성 목록 (EDIT-10): 겹친 상자, 키·클릭으로 넣기, 작업 스레드 모으기 (19절)
@@ -223,6 +234,12 @@ data/lmp.desktop, data/lmp.svg   WIN-8
 원칙: **결정은 순수 모듈, GTK 계층은 이벤트를 세션 호출로 바꾸기만 한다.**
 예를 들어 "저장에 실패하면 창을 닫을지, 어떤 코드로 끝낼지, 무엇을 기록할지"는 모두 `session::Session::close`가 정하고
 `ui`는 그 결과(`CloseOutcome::Exit(code)` / `Stay { message }`)대로 창을 닫거나 안내 줄을 바꾼다.
+
+원칙 2: **OS 호출은 `platform/`(GTK 없음)과 `ui/platform.rs`(메인 루프·디스플레이)에만 둔다.** `libc`, `std::os::*`,
+`glib_unix`, `/proc`·`/dev/null` 경로, GDK 디스플레이 형식 이름을 다른 제품 코드에서 쓰지 않는다 (`ui/x11.rs`의 `gdk4_x11`만 예외).
+단위 시험 `platform::tests::os_calls_stay_in_platform`이 `src/` 전체를 훑어 지킨다 (시험 코드 `mod tests`와 주석은 뺌).
+권한은 유닉스 모드 숫자로 주고받고(`create_mode(0o600)`, `platform::fs::mode`), 호출하는 쪽의 규칙(0700·0600, 원래 권한 유지)은 그대로 둔다.
+macOS·Windows를 지원하게 되면 이 두 곳에 그 OS의 구현을 더한다. 지금은 리눅스(GNOME Wayland, X11)만 되고 그 밖에서는 컴파일되지 않는다.
 
 ## 핵심 설계 결정
 
@@ -296,7 +313,7 @@ data/lmp.desktop, data/lmp.svg   WIN-8
   id가 없으니 D-Bus 이름도 잡지 않아 두 번째 실행이 첫 실행에 넘기고 끝나는 일이 없다 (통합 테스트 `two_instances`).
 - GTK에는 인자를 넘기지 않는다 (`run_with_args(&["lmp"])`). 인자는 `args.rs`가 직접 해석한다.
 - fork·데몬화 없음. 창이 닫히고 메인 루프가 끝나야 프로세스가 끝난다. 종료 코드는 `Rc<Cell<i32>>`에 담았다가 `process::exit`.
-- **닫힌 표준 fd (D32)**: `main` 맨 앞의 `stdio::ensure_std_fds`가 fd 0·1·2 중 닫힌 것을 `/dev/null`(O_RDWR)로 채운다.
+- **닫힌 표준 fd (D32)**: `main` 맨 앞의 `platform::stdio::ensure_std_fds`가 fd 0·1·2 중 닫힌 것을 `/dev/null`(O_RDWR)로 채운다.
   닫힌 채면 나중에 여는 파일(원본·기록·로그)이 그 번호를 받아 라이브러리 경고가 그 안에 들어갈 수 있다. 참고: Rust 표준 라이브러리도
   리눅스에서 시작할 때 같은 일을 하므로(`sanitize_standard_fds`) 지금은 이중 장치다 (구현 세부에 기대지 않으려고 둠). 통합 테스트 `std_fds_closed`.
 - **파이프 모드 출력 (INT-10)**: `session::StdoutSink`가 실제로 내보낸 바이트를 기억한다. 쓰다가 실패하면 [다시 시도]는 같은 내용이면

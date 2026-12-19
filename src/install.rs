@@ -13,10 +13,10 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, BufRead, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::paths::EnvFn;
+use crate::platform;
 
 /// 내장 파일 (WIN-8).
 pub const DESKTOP_FILE: &str = include_str!("../data/lmp.desktop");
@@ -422,7 +422,7 @@ fn gsettings(args: &[&str]) -> Result<String, String> {
 /// 임시 파일은 새로 만들 때만 연다 (O_EXCL·O_NOFOLLOW, 처음엔 0600, 다 쓴 뒤 `mode`): 미리 놓아 둔
 /// 파일·링크를 따라 쓰지 않는다 (D36).
 pub(crate) fn write_atomic(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use crate::platform::fs::OpenOptionsExt as _;
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::other("상위 폴더 없음"))?;
@@ -434,8 +434,8 @@ pub(crate) fn write_atomic(path: &Path, data: &[u8], mode: u32) -> io::Result<()
         match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .create_mode(0o600)
+            .no_follow()
             .open(&tmp)
         {
             Ok(f) => break (tmp, f),
@@ -445,7 +445,7 @@ pub(crate) fn write_atomic(path: &Path, data: &[u8], mode: u32) -> io::Result<()
     };
     let res = (|| {
         f.write_all(data)?;
-        f.set_permissions(fs::Permissions::from_mode(mode))?;
+        platform::fs::set_file_mode(&f, mode)?;
         f.sync_all()?;
         fs::rename(&tmp, path)
     })();
@@ -462,7 +462,6 @@ pub(crate) fn write_atomic(path: &Path, data: &[u8], mode: u32) -> io::Result<()
 /// - 하드 링크가 있는 파일(nlink > 1)은 inode를 바꾸지 않게 제자리에 덮어쓴다 (실패하면 원래 바이트로 되돌림).
 /// - 그 밖에는 임시 파일 + rename.
 fn rewrite_keep_mode(path: &Path, text: &str) -> io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
     let real = match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => fs::canonicalize(path).map_err(|e| {
             if e.kind() == io::ErrorKind::NotFound {
@@ -478,12 +477,12 @@ fn rewrite_keep_mode(path: &Path, text: &str) -> io::Result<()> {
     };
     match fs::metadata(&real) {
         Ok(m) if !m.is_file() => Err(io::Error::other("일반 파일이 아닙니다")),
-        Ok(m) if m.nlink() > 1 => {
+        Ok(m) if platform::fs::link_count(&m) > 1 => {
             let orig = fs::read(&real)?;
             crate::document::write_in_place(&real, text.as_bytes(), Some(&orig))
                 .map_err(|e| e.error)
         }
-        Ok(m) => write_atomic(&real, text.as_bytes(), m.permissions().mode() & 0o7777),
+        Ok(m) => write_atomic(&real, text.as_bytes(), platform::fs::mode(&m) & 0o7777),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             write_atomic(&real, text.as_bytes(), 0o644)
         }
@@ -535,7 +534,7 @@ pub fn ensure_gui_link(l: &Layout) -> io::Result<bool> {
         GuiLink::Ours => Ok(true),
         GuiLink::Other => Ok(false),
         GuiLink::Missing => {
-            std::os::unix::fs::symlink(GUI_LINK_TARGET, &l.gui_link)?;
+            platform::fs::symlink(Path::new(GUI_LINK_TARGET), &l.gui_link)?;
             Ok(true)
         }
     }
@@ -608,8 +607,8 @@ impl Ui<'_> {
 }
 
 pub(crate) fn stdin_is_tty() -> bool {
-    // SAFETY: isatty는 fd만 본다.
-    unsafe { libc::isatty(0) == 1 }
+    use std::io::IsTerminal;
+    io::stdin().is_terminal()
 }
 
 /// `lmp --install` / `lmp --uninstall` 진입점. 종료 코드를 돌려준다.
@@ -1128,6 +1127,7 @@ fn run_uninstall(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use std::os::unix::fs::PermissionsExt;
 
     fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
         let m: HashMap<String, String> = pairs

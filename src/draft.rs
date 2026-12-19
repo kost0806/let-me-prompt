@@ -11,12 +11,13 @@
 
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::history::{ClosedBy, HistoryStore, NewEntry, RecordOutcome, Trigger};
+use crate::platform::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use crate::platform::{self, process};
 
 /// 기록 폴더 안 초안 폴더 이름.
 pub const DIR: &str = "drafts";
@@ -33,58 +34,29 @@ pub struct Owner {
     pub boot_id: Option<String>,
 }
 
-/// `/proc/<pid>/stat`: (상태 글자, 시작 시각).
-fn proc_stat(pid: u32) -> Option<(char, u64)> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    parse_stat(&stat)
-}
-
-/// `/proc/<pid>/stat` 한 줄에서 상태와 시작 시각. 실행 파일 이름(괄호 안)에 공백·괄호가 있어도 되게 마지막 `)` 뒤를 본다.
-fn parse_stat(stat: &str) -> Option<(char, u64)> {
-    let after = stat.get(stat.rfind(')')? + 2..)?;
-    let mut f = after.split_whitespace();
-    let state = f.next()?.chars().next()?;
-    // 상태(3번째 값) 다음부터 세어 22번째 값 = 상태 뒤 19번째.
-    let start = f.nth(18)?.parse().ok()?;
-    Some((state, start))
-}
-
-fn boot_id() -> Option<String> {
-    fs::read_to_string("/proc/sys/kernel/random/boot_id")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
 impl Owner {
     /// 이 프로세스.
     pub fn current() -> Owner {
         let pid = std::process::id();
         Owner {
             pid,
-            start_ticks: proc_stat(pid).map(|(_, t)| t),
-            boot_id: boot_id(),
+            start_ticks: process::start_info(pid).map(|s| s.start_ticks),
+            boot_id: process::boot_id(),
         }
     }
 
     /// 아직 살아 있는가. 좀비(이미 끝났고 부모가 거두지 않음)는 죽은 것으로 본다.
     pub fn alive(&self) -> bool {
-        if let (Some(b), Some(now)) = (&self.boot_id, boot_id())
+        if let (Some(b), Some(now)) = (&self.boot_id, process::boot_id())
             && *b != now
         {
             return false;
         }
-        match proc_stat(self.pid) {
-            Some((state, start)) => {
-                !matches!(state, 'Z' | 'X') && self.start_ticks.is_none_or(|t| t == start)
-            }
-            None if Path::new("/proc/self/stat").exists() => false,
-            // /proc가 없다: pid만으로 확인한다 (있으면 살아 있다고 보고 건드리지 않음).
-            None => {
-                // SAFETY: 신호 0은 보내지 않고 존재만 확인한다.
-                let r = unsafe { libc::kill(self.pid as libc::pid_t, 0) };
-                r == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-            }
+        match process::start_info(self.pid) {
+            Some(s) => !s.exited && self.start_ticks.is_none_or(|t| t == s.start_ticks),
+            None if process::has_start_info() => false,
+            // 프로세스 표(/proc)가 없다: pid만으로 확인한다 (있으면 살아 있다고 보고 건드리지 않음).
+            None => process::pid_exists(self.pid),
         }
     }
 
@@ -106,10 +78,13 @@ pub struct DraftMeta {
 }
 
 fn private_dir(dir: &Path) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    DirBuilder::new()
+        .recursive(true)
+        .create_mode(0o700)
+        .create(dir)?;
     let m = fs::metadata(dir)?;
-    if m.permissions().mode() & 0o777 != 0o700 {
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    if platform::fs::mode(&m) & 0o777 != 0o700 {
+        platform::fs::set_mode(dir, 0o700)?;
     }
     Ok(())
 }
@@ -176,8 +151,8 @@ impl DraftWriter {
                 .write(true)
                 .create(true)
                 .truncate(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .create_mode(0o600)
+                .no_follow()
                 .open(&tmp)?;
             f.write_all(&buf)?;
             drop(f);
@@ -333,7 +308,7 @@ fn cleanup_leftover(dir: &Path, name: &str, path: &Path) {
         return;
     };
     let Ok(pid) = pid.parse::<u32>() else { return };
-    if pid != std::process::id() && proc_stat(pid).is_none_or(|(s, _)| matches!(s, 'Z' | 'X')) {
+    if pid != std::process::id() && process::start_info(pid).is_none_or(|s| s.exited) {
         let _ = fs::rename(path, dir.join(orig));
     }
 }
@@ -341,7 +316,7 @@ fn cleanup_leftover(dir: &Path, name: &str, path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("lmp-draft-test-{}-{name}", std::process::id()));
@@ -350,11 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn stat_parsing() {
-        let line =
-            "1234 (my (odd) prog) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 99887 20 21";
-        assert_eq!(parse_stat(line), Some(('S', 99887)));
-        assert_eq!(parse_stat("garbage"), None);
+    fn current_owner_is_alive() {
         let me = Owner::current();
         assert!(me.start_ticks.is_some());
         assert!(me.alive());
@@ -373,12 +344,12 @@ mod tests {
         // 끝나서 거둔 프로세스.
         let mut child = std::process::Command::new("true").spawn().unwrap();
         let pid = child.id();
-        let start = proc_stat(pid).map(|(_, t)| t);
+        let start = process::start_info(pid).map(|s| s.start_ticks);
         child.wait().unwrap();
         let o = Owner {
             pid,
             start_ticks: start,
-            boot_id: boot_id(),
+            boot_id: process::boot_id(),
         };
         assert!(!o.alive());
     }
@@ -443,8 +414,8 @@ mod tests {
             .unwrap();
         let live = Owner {
             pid: child.id(),
-            start_ticks: proc_stat(child.id()).map(|(_, t)| t),
-            boot_id: boot_id(),
+            start_ticks: process::start_info(child.id()).map(|s| s.start_ticks),
+            boot_id: process::boot_id(),
         };
         let live_path = plant(&h, live, b"other window", 2_000);
         assert_eq!(recover(&store), 1);
@@ -510,5 +481,15 @@ mod tests {
         }
         assert!(p.exists());
         assert_eq!(fs::read_dir(h.join(DIR)).unwrap().count(), 4);
+    }
+
+    /// 초안 폴더가 0700보다 넓으면 0700으로 좁힌다.
+    #[test]
+    fn loose_dir_is_tightened() {
+        let d = tmp("loose").join(DIR);
+        fs::create_dir_all(&d).unwrap();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+        private_dir(&d).unwrap();
+        assert_eq!(fs::metadata(&d).unwrap().mode() & 0o777, 0o700);
     }
 }

@@ -1,6 +1,6 @@
 //! 설정 창은 하나만 (SET-1/2 보강): 유닉스 소켓 + 잠금 파일. GTK 없음.
 //!
-//! - `$XDG_RUNTIME_DIR/lmp/settings.lock`을 `flock(LOCK_EX|LOCK_NB)`으로 잡은 프로세스가 설정 창 주인이다.
+//! - `$XDG_RUNTIME_DIR/lmp/settings.lock`을 배타 잠금([`platform::fs::try_lock`])으로 잡은 프로세스가 설정 창 주인이다.
 //!   잠금은 프로세스가 죽으면 커널이 풀어 주므로, 죽은 프로세스가 남긴 소켓 파일은 다음 주인이 지우고 새로 만든다.
 //! - 주인은 `settings.sock`에서 기다리고, 잠금을 못 잡은 프로세스는 거기 연결해 `present [활성화 토큰]` 한 줄을
 //!   보낸 뒤 `ok`를 받고 바로 끝난다. 주인은 창을 앞으로 올린다.
@@ -9,11 +9,12 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+use crate::platform;
+use crate::platform::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use crate::platform::ipc::{Listener, Stream};
 
 /// 잠금·소켓을 둘 폴더: `$XDG_RUNTIME_DIR/lmp`, 없으면 `/tmp/lmp-<uid>` (0700, 내 것일 때만).
 pub fn runtime_dir(env: crate::paths::EnvFn) -> Option<PathBuf> {
@@ -23,14 +24,13 @@ pub fn runtime_dir(env: crate::paths::EnvFn) -> Option<PathBuf> {
             return Some(p.join("lmp"));
         }
     }
-    // SAFETY: geteuid는 실패하지 않는 조회.
-    let uid = unsafe { libc::geteuid() };
+    let uid = platform::fs::my_uid();
     Some(std::env::temp_dir().join(format!("lmp-{uid}")))
 }
 
 /// 설정 창 주인. 떨어뜨리면 소켓 파일을 지우고 잠금을 푼다.
 pub struct Server {
-    listener: UnixListener,
+    listener: Listener,
     sock: PathBuf,
     _lock: File,
 }
@@ -54,7 +54,7 @@ const ACCEPT_MAX: usize = 8;
 fn private_dir(dir: &Path) -> io::Result<()> {
     match fs::DirBuilder::new()
         .recursive(true)
-        .mode(0o700)
+        .create_mode(0o700)
         .create(dir)
     {
         Ok(()) => {}
@@ -67,21 +67,20 @@ fn private_dir(dir: &Path) -> io::Result<()> {
 /// 폴더가 내 것이고 0700인가 (심볼릭 링크 아님). 아니면 소켓 기능을 쓰지 않는다:
 /// 다른 사람이 만들어 둔 폴더나 열린 폴더라면 소켓·잠금 파일을 바꿔치기할 수 있으므로 고치지 않고 거절한다.
 fn check_private(m: &fs::Metadata, dir: &Path) -> io::Result<()> {
-    // SAFETY: geteuid는 실패하지 않는 조회.
-    let me = unsafe { libc::geteuid() };
-    if !m.is_dir() || m.uid() != me {
+    let me = platform::fs::my_uid();
+    if !m.is_dir() || platform::fs::owner(m) != me {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!("{}: 내 폴더가 아님", dir.display()),
         ));
     }
-    if m.mode() & 0o777 != 0o700 {
+    if platform::fs::mode(m) & 0o777 != 0o700 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
                 "{}: 권한이 0700이 아님 ({:o})",
                 dir.display(),
-                m.mode() & 0o777
+                platform::fs::mode(m) & 0o777
             ),
         ));
     }
@@ -96,30 +95,23 @@ pub fn claim(dir: &Path, token: Option<&str>) -> io::Result<Claim> {
         .write(true)
         .create(true)
         .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_CLOEXEC)
+        .create_mode(0o600)
         .open(dir.join(LOCK))?;
     let sock = dir.join(SOCK);
-    // SAFETY: 열린 fd에 대한 flock 호출.
-    let r = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if r == 0 {
+    if platform::fs::try_lock(&lock)? {
         // 주인. 죽은 프로세스가 남긴 소켓 파일이 있으면 지운다 (잠금이 풀려 있었으니 아무도 안 쓴다).
         match fs::remove_file(&sock) {
             Ok(()) => crate::logging::log("남은 설정 창 소켓을 지움"),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        let listener = UnixListener::bind(&sock)?;
+        let listener = Listener::bind(&sock)?;
         listener.set_nonblocking(true)?;
         return Ok(Claim::Owner(Server {
             listener,
             sock,
             _lock: lock,
         }));
-    }
-    let err = io::Error::last_os_error();
-    if err.raw_os_error() != Some(libc::EWOULDBLOCK) {
-        return Err(err);
     }
     drop(lock);
     forward(&sock, token)?;
@@ -129,7 +121,7 @@ pub fn claim(dir: &Path, token: Option<&str>) -> io::Result<Claim> {
 fn forward(sock: &Path, token: Option<&str>) -> io::Result<()> {
     let start = Instant::now();
     let mut s = loop {
-        match UnixStream::connect(sock) {
+        match Stream::connect(sock) {
             Ok(s) => break s,
             Err(e) if start.elapsed() < CONNECT_WAIT => {
                 let _ = e;
@@ -161,9 +153,9 @@ pub struct Present {
 }
 
 impl Server {
-    /// 메인 루프에 붙일 fd (읽을 것이 생기면 [`Server::accept`]).
-    pub fn fd(&self) -> RawFd {
-        self.listener.as_raw_fd()
+    /// 메인 루프에서 지켜볼 소켓 (연결이 오면 [`Server::accept`]).
+    pub fn listener(&self) -> &Listener {
+        &self.listener
     }
 
     /// 기다리던 연결을 모두 받아 요청을 읽고 `ok`로 답한다.
@@ -216,6 +208,8 @@ impl Drop for Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    use std::os::unix::net::{UnixListener, UnixStream};
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!(

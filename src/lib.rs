@@ -22,12 +22,12 @@ pub mod logging;
 pub mod markdown;
 pub mod mention;
 pub mod paths;
+pub mod platform;
 pub mod preview;
 pub mod session;
 pub mod sha256;
 pub mod shortcut;
 pub mod single;
-pub mod stdio;
 pub mod storage;
 pub mod syntax;
 pub mod table;
@@ -65,7 +65,7 @@ pub fn run() -> i32 {
         unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
     }
     // INT-8: 무엇보다 먼저 표준 출력·표준 에러를 터미널에서 떼어 낸다.
-    let saved_stdout = stdio::detach_from_terminal(logging::log_path().as_deref());
+    let saved_stdout = platform::stdio::detach_from_terminal(logging::log_path().as_deref());
     logging::init();
     logging::log(&format!("lmp {} 시작", env!("CARGO_PKG_VERSION")));
     logging::log(&format!(

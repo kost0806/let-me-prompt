@@ -314,7 +314,7 @@ pub fn git_list(base: &Path, timeout: Duration) -> Option<(Vec<u8>, bool)> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     // INT-2: lmp가 먼저 끝나면 git도 함께 끝난다 (이 스레드가 git을 기다린다).
-    crate::update::die_with_parent(&mut cmd);
+    crate::platform::process::die_with_parent(&mut cmd);
     let mut child = cmd.spawn().ok()?;
     let mut out = child.stdout.take()?;
     let (tx, rx) = std::sync::mpsc::channel();

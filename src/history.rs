@@ -11,10 +11,12 @@
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::platform;
+use crate::platform::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 
 pub const FORMAT_VERSION: u32 = 1;
 pub const DEFAULT_LIMIT: usize = 200;
@@ -144,14 +146,14 @@ impl HistoryStore {
         if let Some(parent) = self.dir.parent() {
             fs::create_dir_all(parent)?;
         }
-        match DirBuilder::new().mode(0o700).create(&self.dir) {
+        match DirBuilder::new().create_mode(0o700).create(&self.dir) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
         let meta = fs::metadata(&self.dir)?;
-        if meta.permissions().mode() & 0o777 != 0o700 {
-            fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700))?;
+        if platform::fs::mode(&meta) & 0o777 != 0o700 {
+            platform::fs::set_mode(&self.dir, 0o700)?;
         }
         Ok(())
     }
@@ -227,8 +229,8 @@ impl HistoryStore {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+            .create_mode(0o600)
+            .no_follow()
             .open(&tmp)?;
         let r = (|| -> io::Result<()> {
             write_entry(&mut file, meta, content)?;
@@ -236,7 +238,7 @@ impl HistoryStore {
                 file.sync_all()?;
             }
             drop(file);
-            rename_noreplace(&tmp, &self.entry_path(id))
+            platform::fs::rename_file_noreplace(&tmp, &self.entry_path(id))
         })();
         if r.is_err() {
             let _ = fs::remove_file(&tmp);
@@ -344,8 +346,8 @@ impl HistoryStore {
             OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .mode(0o600)
-                .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+                .create_mode(0o600)
+                .no_follow()
                 .open(&tmp)
         };
         let mut f = match open() {
@@ -435,41 +437,6 @@ pub(crate) fn sync_dir(dir: &Path) {
     }
 }
 
-/// 같은 이름이 없을 때만 옮긴다 (D32). `renameat2(RENAME_NOREPLACE)`, 파일 시스템이 지원하지 않으면
-/// `link` + `unlink`(link는 대상이 있으면 실패). 대상이 있으면 `AlreadyExists`.
-pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    let c = |p: &Path| {
-        CString::new(p.as_os_str().as_bytes())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "경로에 NUL"))
-    };
-    let (f, t) = (c(from)?, c(to)?);
-    // SAFETY: 유효한 C 문자열 두 개로 시스템 호출. glibc 래퍼 대신 syscall을 써서 libc 종류와 상관없게 한다.
-    let r = unsafe {
-        libc::syscall(
-            libc::SYS_renameat2,
-            libc::AT_FDCWD,
-            f.as_ptr(),
-            libc::AT_FDCWD,
-            t.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if r == 0 {
-        return Ok(());
-    }
-    let e = io::Error::last_os_error();
-    match e.raw_os_error() {
-        Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP) => {
-            fs::hard_link(from, to)?;
-            let _ = fs::remove_file(from);
-            Ok(())
-        }
-        _ => Err(e),
-    }
-}
-
 fn write_entry(f: &mut File, meta: &EntryMeta, content: &[u8]) -> io::Result<()> {
     let header = serde_json::to_vec(meta).map_err(io::Error::other)?;
     let mut buf = Vec::with_capacity(header.len() + 1 + content.len());
@@ -527,7 +494,7 @@ fn random16(salt: u32) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     fn store(name: &str, limit: usize) -> HistoryStore {
         let d = std::env::temp_dir().join(format!("lmp-hist-test-{}-{name}", std::process::id()));
@@ -694,23 +661,6 @@ mod tests {
         let list = s1.list().unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, id);
-    }
-
-    #[test]
-    fn rename_noreplace_keeps_existing() {
-        let s = store("noreplace", 200);
-        fs::create_dir_all(s.dir()).unwrap();
-        let a = s.dir().join("a");
-        let b = s.dir().join("b");
-        fs::write(&a, b"new").unwrap();
-        fs::write(&b, b"old").unwrap();
-        let e = rename_noreplace(&a, &b).unwrap_err();
-        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
-        assert_eq!(fs::read(&b).unwrap(), b"old");
-        fs::remove_file(&b).unwrap();
-        rename_noreplace(&a, &b).unwrap();
-        assert_eq!(fs::read(&b).unwrap(), b"new");
-        assert!(!a.exists());
     }
 
     #[test]

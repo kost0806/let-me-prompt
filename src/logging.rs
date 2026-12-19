@@ -1,5 +1,5 @@
 //! 디버그 로그 (INT-8). 환경 변수 `LMP_LOG=/경로/파일`을 주면 그 파일에 쓰고,
-//! 없으면 아무 데도 쓰지 않는다. [`crate::stdio::detach_from_terminal`]이
+//! 없으면 아무 데도 쓰지 않는다. [`crate::platform::stdio::detach_from_terminal`]이
 //! fd 2를 그 파일(또는 `/dev/null`)로 돌려 두므로, 여기서는 fd 2에 쓰기만 한다.
 
 use std::io::Write;

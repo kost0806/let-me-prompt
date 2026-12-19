@@ -6,11 +6,12 @@
 use std::collections::HashSet;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::history::HistoryStore;
+use crate::platform;
+use crate::platform::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 
 /// 받아들이는 형식 (IMG-5: PNG, JPEG, GIF, WebP).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +56,6 @@ impl Format {
 /// 하나로 한다 (경로를 다시 열지 않음 → 그사이 경로가 바뀌어도 판별한 그 파일을 복사).
 /// 일반 파일이 아니면 `InvalidData`.
 pub fn open_regular(path: &Path) -> io::Result<File> {
-    use std::os::unix::fs::MetadataExt;
     let not_file = || io::Error::new(io::ErrorKind::InvalidData, "일반 파일이 아님");
     let lm = fs::symlink_metadata(path)?;
     let m = if lm.file_type().is_symlink() {
@@ -66,12 +66,9 @@ pub fn open_regular(path: &Path) -> io::Result<File> {
     if !m.is_file() {
         return Err(not_file());
     }
-    let f = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOCTTY)
-        .open(path)?;
+    let f = OpenOptions::new().read(true).no_block().open(path)?;
     let fm = f.metadata()?;
-    if !fm.is_file() || fm.dev() != m.dev() || fm.ino() != m.ino() {
+    if !fm.is_file() || !platform::fs::same_file(&fm, &m) {
         return Err(not_file());
     }
     Ok(f)
@@ -110,16 +107,13 @@ pub struct Stamp {
 }
 
 impl Stamp {
-    /// 지금 지역 시각 (`localtime_r`). 실패하면 UTC 0시 기준 값.
+    /// 지금 지역 시각 ([`platform::time::local`]). 실패하면 UTC 0시 기준 값.
     pub fn now_local() -> Stamp {
         let t = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|d| d.as_secs() as libc::time_t)
+            .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        // SAFETY: tm은 평범한 C 구조체이고 localtime_r은 넘긴 버퍼에만 쓴다.
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        let ok = unsafe { !libc::localtime_r(&t, &mut tm).is_null() };
-        if !ok {
+        let Some(tm) = platform::time::local(t) else {
             return Stamp {
                 year: 1970,
                 month: 1,
@@ -128,14 +122,14 @@ impl Stamp {
                 min: 0,
                 sec: 0,
             };
-        }
+        };
         Stamp {
-            year: tm.tm_year + 1900,
-            month: (tm.tm_mon + 1) as u32,
-            day: tm.tm_mday as u32,
-            hour: tm.tm_hour as u32,
-            min: tm.tm_min as u32,
-            sec: tm.tm_sec as u32,
+            year: tm.year,
+            month: tm.month,
+            day: tm.day,
+            hour: tm.hour,
+            min: tm.min,
+            sec: tm.sec,
         }
     }
 }
@@ -170,12 +164,10 @@ pub fn is_our_file_name(name: &str) -> bool {
         && matches!(ext, ".png" | ".jpg" | ".gif" | ".webp")
 }
 
-/// 무작위 16비트 (getrandom, 실패하면 시각·pid 섞기).
+/// 무작위 16비트 (운영 체제의 무작위 바이트, 실패하면 시각·pid 섞기).
 pub fn random_u16() -> u16 {
     let mut buf = [0u8; 2];
-    // SAFETY: buf에 2바이트까지만 쓴다.
-    let n = unsafe { libc::getrandom(buf.as_mut_ptr().cast(), 2, 0) };
-    if n == 2 {
+    if platform::random::fill(&mut buf) {
         return u16::from_le_bytes(buf);
     }
     let nanos = SystemTime::now()
@@ -345,7 +337,6 @@ fn percent_decode(s: &str) -> Vec<u8> {
 /// 링크 대상 → 읽을 로컬 파일 경로. `http:` 같은 다른 스킴은 `None` (썸네일을 만들지 않음).
 /// `file://`는 퍼센트 인코딩을 풀고, `~/`는 홈, 상대 경로는 `base`(편집 중인 파일의 폴더) 기준.
 pub fn local_path(url: &str, base: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
     if url.is_empty() {
         return None;
     }
@@ -356,7 +347,7 @@ pub fn local_path(url: &str, base: Option<&Path>, home: Option<&Path>) -> Option
             return None;
         }
         let bytes = percent_decode(rest);
-        return Some(PathBuf::from(std::ffi::OsStr::from_bytes(&bytes)));
+        return Some(platform::fs::path_from_bytes(&bytes));
     }
     // 스킴이 있는 URL (`http:`, `data:` …): 글자·숫자·+-. 뒤에 `:`.
     if let Some(i) = url.find(':') {
@@ -430,7 +421,7 @@ pub fn ensure_dir(dir: &Path) -> io::Result<()> {
     if let Some(parent) = dir.parent() {
         fs::create_dir_all(parent)?;
     }
-    match DirBuilder::new().mode(0o700).create(dir) {
+    match DirBuilder::new().create_mode(0o700).create(dir) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e),
@@ -439,8 +430,8 @@ pub fn ensure_dir(dir: &Path) -> io::Result<()> {
     if !m.is_dir() {
         return Err(io::Error::other("이미지 폴더 자리에 파일이 있음"));
     }
-    if m.permissions().mode() & 0o777 != 0o700 {
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    if platform::fs::mode(&m) & 0o777 != 0o700 {
+        platform::fs::set_mode(dir, 0o700)?;
     }
     Ok(())
 }
@@ -463,7 +454,7 @@ fn create_new(
         let mut f = match OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(0o600)
+            .create_mode(0o600)
             .open(&path)
         {
             Ok(f) => f,
@@ -476,7 +467,7 @@ fn create_new(
             return Err(e);
         }
         // umask가 0600보다 좁아도 0600을 넘지 않는다. 혹시 넓으면 맞춘다.
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        let _ = platform::fs::set_mode(&path, 0o600);
         return Ok(path);
     }
     Err(io::Error::new(
@@ -630,7 +621,7 @@ pub fn prepare_project_dir(cwd: &Path) -> io::Result<(PathBuf, bool)> {
         let mut f = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(0o644)
+            .create_mode(0o644)
             .open(dir.join(".gitignore"))?;
         f.write_all(PROJECT_GITIGNORE.as_bytes())?;
         f.sync_all()
@@ -650,10 +641,10 @@ fn prepare_project_dir_with(
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let tmp = cwd.join(tmp_name(std::process::id(), random_u16()));
-            DirBuilder::new().mode(0o700).create(&tmp)?;
-            let r = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o700))
+            DirBuilder::new().create_mode(0o700).create(&tmp)?;
+            let r = platform::fs::set_mode(&tmp, 0o700)
                 .and_then(|_| fill(&tmp))
-                .and_then(|_| rename_noreplace(&tmp, &lmp));
+                .and_then(|_| platform::fs::rename_dir_noreplace(&tmp, &lmp));
             match r {
                 Ok(()) => true,
                 Err(e) => {
@@ -673,7 +664,7 @@ fn prepare_project_dir_with(
     let owned = match fs::symlink_metadata(&dir) {
         Ok(m) => usable_dir(&m, ".lmp/images")?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            match DirBuilder::new().mode(0o700).create(&dir) {
+            match DirBuilder::new().create_mode(0o700).create(&dir) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e),
@@ -740,17 +731,9 @@ fn remove_stale_tmp(cwd: &Path, now: SystemTime) {
     }
 }
 
-/// 그 pid의 프로세스가 있는가 (`kill(pid, 0)`; 권한이 없어도 있는 것으로 본다).
+/// 그 pid의 프로세스가 있는가 (권한이 없어도 있는 것으로 본다. 0은 있다고, pid_t를 넘으면 없다고 본다).
 fn pid_alive(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
-        return false;
-    };
-    if pid <= 0 {
-        return true;
-    }
-    // SAFETY: 신호 0은 보내지 않고 있는지만 본다.
-    let r = unsafe { libc::kill(pid, 0) };
-    r == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    platform::process::pid_exists(pid)
 }
 
 /// 프로젝트 폴더(`.lmp`, `.lmp/images`)로 써도 되는가 (저장·정리 같은 판정, IMG-9). 되면 내 것인지(`true`)를 돌려준다.
@@ -785,57 +768,14 @@ pub fn dir_trust(
 
 /// [`dir_trust`]를 메타데이터(`symlink_metadata`)로.
 fn usable_dir(m: &fs::Metadata, what: &str) -> io::Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-    // SAFETY: geteuid는 인자 없고 실패하지 않는다.
-    let euid = unsafe { libc::geteuid() };
     dir_trust(
         m.file_type().is_symlink(),
         m.is_dir(),
-        m.uid(),
-        m.mode(),
-        euid,
+        platform::fs::owner(m),
+        platform::fs::mode(m),
+        platform::fs::my_uid(),
     )
     .map_err(|why| io::Error::other(format!("{what}: {why}")))
-}
-
-/// `from`을 `to`로 바꾼다. `to`가 있으면 `AlreadyExists` (빈 폴더도 덮어쓰지 않음).
-/// 파일 시스템이 `RENAME_NOREPLACE`를 모르면(EINVAL) 있는지 본 뒤 `rename` (그 사이 틈은 남음).
-fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    let c = |p: &Path| {
-        CString::new(p.as_os_str().as_bytes())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "경로에 NUL"))
-    };
-    let (f, t) = (c(from)?, c(to)?);
-    // SAFETY: 두 경로는 NUL로 끝나는 C 문자열이고 호출 동안 살아 있다.
-    let r = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            f.as_ptr(),
-            libc::AT_FDCWD,
-            t.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if r == 0 {
-        return Ok(());
-    }
-    rename_fallback(io::Error::last_os_error(), from, to)
-}
-
-/// `renameat2`가 실패했을 때: 파일 시스템이 `RENAME_NOREPLACE`를 모르면(EINVAL·ENOSYS) 있는지 본 뒤 `rename`,
-/// 그 밖의 오류는 그대로.
-fn rename_fallback(e: io::Error, from: &Path, to: &Path) -> io::Result<()> {
-    match e.raw_os_error() {
-        Some(libc::EINVAL) | Some(libc::ENOSYS) => {
-            if fs::symlink_metadata(to).is_ok() {
-                return Err(io::Error::from(io::ErrorKind::AlreadyExists));
-            }
-            fs::rename(from, to)
-        }
-        _ => Err(e),
-    }
 }
 
 /// 이미지를 저장할 곳 (작업 스레드로 넘김, IMG-1·3·9).
@@ -1121,6 +1061,7 @@ pub fn cleanup_all(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     fn stamp() -> Stamp {
         Stamp {
@@ -2003,36 +1944,6 @@ mod tests {
     }
 
     #[test]
-    fn rename_fallback_without_noreplace() {
-        let root = tmpdir("rfb");
-        fs::create_dir_all(root.join("a")).unwrap();
-        let einval = || io::Error::from_raw_os_error(libc::EINVAL);
-        // 대상이 없으면 rename.
-        rename_fallback(einval(), &root.join("a"), &root.join("b")).unwrap();
-        assert!(root.join("b").is_dir() && !root.join("a").exists());
-        // 대상이 있으면(빈 폴더라도) AlreadyExists, 바꾸지 않는다.
-        fs::create_dir_all(root.join("a")).unwrap();
-        let e = rename_fallback(
-            io::Error::from_raw_os_error(libc::ENOSYS),
-            &root.join("a"),
-            &root.join("b"),
-        )
-        .unwrap_err();
-        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
-        assert!(root.join("a").is_dir());
-        // 다른 오류는 그대로.
-        let e = rename_fallback(
-            io::Error::from_raw_os_error(libc::EACCES),
-            &root.join("a"),
-            &root.join("c"),
-        )
-        .unwrap_err();
-        assert_eq!(e.raw_os_error(), Some(libc::EACCES));
-        assert!(!root.join("c").exists());
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
     fn ready_dir_is_not_touched() {
         // 준비된 프로젝트 폴더는 저장할 때 권한을 다시 맞추지 않는다 (남의 폴더에 chmod하지 않게).
         // 캐시 폴더(ensure)는 지금처럼 0700으로 맞춘다.
@@ -2051,6 +1962,73 @@ mod tests {
         let t = SaveTarget::new(Location::Project, Some(root.join("c")), Some(&cwd), None);
         let s = t.save(|d| Ok(d.clone())).unwrap();
         assert_eq!(s.value, ImageDir::ready(cwd.join(".lmp/images")));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 파일 이름의 시각(IMG-2)은 C 라이브러리의 지역 시각이다: `date`가 보이는 값과 같다.
+    #[test]
+    fn stamp_is_local_time() {
+        let date = || {
+            let o = std::process::Command::new("date")
+                .arg("+%Y %m %d %H %M")
+                .output()
+                .unwrap();
+            String::from_utf8(o.stdout).unwrap()
+        };
+        for _ in 0..5 {
+            let before = date();
+            let s = Stamp::now_local();
+            if date() != before {
+                continue; // 그사이 분이 바뀜: 다시
+            }
+            assert_eq!(
+                format!(
+                    "{:04} {:02} {:02} {:02} {:02}\n",
+                    s.year, s.month, s.day, s.hour, s.min
+                ),
+                before
+            );
+            assert!(s.sec <= 60);
+            return;
+        }
+        panic!("분이 계속 바뀜");
+    }
+
+    /// 파일 이름의 무작위 4자리는 부를 때마다 달라진다.
+    #[test]
+    fn random_u16_varies() {
+        let v: std::collections::HashSet<u16> = (0..64).map(|_| random_u16()).collect();
+        assert!(v.len() > 1, "64번 모두 같은 값: {v:?}");
+    }
+
+    /// 남은 임시 폴더 정리의 pid 확인: 0은 있다고 보고(지우지 않음), pid_t를 넘으면 없다고 본다.
+    /// 다른 사용자 프로세스(pid 1)도 있다고 본다.
+    #[test]
+    fn pid_alive_rules() {
+        assert!(pid_alive(std::process::id()));
+        assert!(pid_alive(0));
+        assert!(pid_alive(1));
+        assert!(!pid_alive(u32::MAX));
+        assert!(!pid_alive(i32::MAX as u32 + 1));
+        let mut c = std::process::Command::new("true").spawn().unwrap();
+        let dead = c.id();
+        c.wait().unwrap();
+        assert!(!pid_alive(dead));
+    }
+
+    /// 이미지 폴더: 위 폴더까지 만들고 0700. 넓으면 좁히고, 자리에 파일이 있으면 오류.
+    #[test]
+    fn ensure_dir_tightens_and_rejects_file() {
+        let root = tmpdir("ensure");
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let d = root.join("a").join("images");
+        ensure_dir(&d).unwrap();
+        assert_eq!(mode(&d), 0o700);
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_dir(&d).unwrap();
+        assert_eq!(mode(&d), 0o700);
+        fs::write(root.join("file"), b"x").unwrap();
+        assert!(ensure_dir(&root.join("file")).is_err());
         fs::remove_dir_all(&root).unwrap();
     }
 }

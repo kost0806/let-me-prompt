@@ -89,22 +89,11 @@ struct WebpLib {
 fn webp_lib() -> Option<&'static WebpLib> {
     static LIB: std::sync::OnceLock<Option<WebpLib>> = std::sync::OnceLock::new();
     LIB.get_or_init(|| {
+        use crate::platform::dylib::{LIBWEBP, Library};
+        let lib = Library::open_first(LIBWEBP)?;
+        let sym = |n: &std::ffi::CStr| lib.symbol(n);
         // SAFETY: 이름이 맞는 심볼만 찾아 libwebp 문서의 함수 형식으로 바꾼다. 라이브러리는 내려놓지 않는다.
         unsafe {
-            let mut h = std::ptr::null_mut();
-            for name in [c"libwebp.so.7", c"libwebp.so"] {
-                h = libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
-                if !h.is_null() {
-                    break;
-                }
-            }
-            if h.is_null() {
-                return None;
-            }
-            let sym = |n: &std::ffi::CStr| {
-                let p = libc::dlsym(h, n.as_ptr());
-                (!p.is_null()).then_some(p)
-            };
             Some(WebpLib {
                 get_info: std::mem::transmute::<*mut c_void, WebPGetInfo>(sym(c"WebPGetInfo")?),
                 decode_rgba: std::mem::transmute::<*mut c_void, WebPDecodeRgba>(sym(
@@ -209,19 +198,17 @@ mod tests {
         std::fs::remove_file(&g).unwrap();
     }
 
+    /// 3×2 무손실 WebP (PIL로 만든 바이트).
+    const WEBP_3X2: [u8; 38] = [
+        0x52, 0x49, 0x46, 0x46, 0x1e, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38,
+        0x4c, 0x11, 0x00, 0x00, 0x00, 0x2f, 0x02, 0x40, 0x00, 0x00, 0x07, 0x50, 0xc2, 0xd6, 0x94,
+        0xbc, 0xff, 0x81, 0x88, 0xe8, 0x7f, 0x00, 0x00,
+    ];
+
     #[test]
     fn webp_via_libwebp_or_loader() {
-        // 3×2 무손실 WebP (PIL로 만든 바이트).
         let p = tmp("d.webp");
-        std::fs::write(
-            &p,
-            [
-                0x52, 0x49, 0x46, 0x46, 0x1e, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50,
-                0x38, 0x4c, 0x11, 0x00, 0x00, 0x00, 0x2f, 0x02, 0x40, 0x00, 0x00, 0x07, 0x50, 0xc2,
-                0xd6, 0x94, 0xbc, 0xff, 0x81, 0x88, 0xe8, 0x7f, 0x00, 0x00,
-            ],
-        )
-        .unwrap();
+        std::fs::write(&p, WEBP_3X2).unwrap();
         match decode(&p, 4096, 216) {
             Ok(d) => {
                 assert_eq!((d.width, d.height, d.format), (3, 2, Format::Webp));
@@ -229,6 +216,25 @@ mod tests {
             }
             Err(e) => panic!("WebP: {e} (libwebp {})", webp_lib().is_some()),
         }
+        std::fs::remove_file(&p).unwrap();
+    }
+
+    /// gdk-pixbuf WebP 로더가 있든 없든, libwebp를 직접 불러와(dlopen) 머리 읽기·디코딩·해제까지 한다.
+    #[test]
+    fn libwebp_loaded_directly() {
+        assert!(
+            webp_lib().is_some(),
+            "libwebp.so.7(또는 libwebp.so)을 불러오지 못함"
+        );
+        let p = tmp("direct.webp");
+        std::fs::write(&p, WEBP_3X2).unwrap();
+        let (pb, w, h) = webp(&p, 4096, 216).unwrap();
+        assert_eq!((w, h, pb.width(), pb.height()), (3, 2, 3, 2));
+        let (pb, _, _) = webp(&p, 2, 2).unwrap();
+        assert_eq!(
+            (pb.width() as u32, pb.height() as u32),
+            images::thumb_size(3, 2, 2, 2)
+        );
         std::fs::remove_file(&p).unwrap();
     }
 
