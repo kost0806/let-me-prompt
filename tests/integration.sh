@@ -330,6 +330,19 @@ t_sighup() {   # EXIT-6
   expect_rc 0 && expect_bytes "$T/p.md" 'hup'
 }
 
+t_sigint() {   # EXIT-6: SIGINT도 SIGTERM·SIGHUP처럼 저장하고 0으로 끝난다
+  new_case sigint
+  printf 'i' >"$T/p.md"
+  start "$T/p.md" || return 1
+  typ 'nt'
+  sleep 0.3
+  kill -INT "$PID"
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'int' && expect_quiet || return 1
+  grep -q '"trigger":"signal"' "$(hist_latest)" || { echo "  기록 trigger"; return 1; }
+  grep -aq "신호 $(kill -l INT) 받음" "$T/log" || { echo "  신호 로그 없음"; return 1; }
+}
+
 t_save_failure() {   # EXIT-10, INT-3: 저장 실패 → 창 유지 + 기록, 다시 시도/버리고 닫기
   new_case save_failure
   printf 'ro\n' >"$T/p.md"
@@ -842,6 +855,18 @@ t_hint_center_on() {   # WIN-11: 켜져 있으면 기본 상태 그대로. 스�
   sleep 0.3
   grep -q 'center-new-windows: Unknown' "$T/log" || { echo "  스키마 없음 처리"; return 1; }
   key ctrl+Return; wait_exit; expect_rc 0
+}
+
+t_hint_center_x11_skip() {   # WIN-11: GNOME이어도 X11이면 center-new-windows를 확인하지 않는다 (X11은 lmp가 직접 가운데에 놓음)
+  new_case center_x11_skip
+  fake_mutter_schema
+  printf 'x' >"$T/p.md"
+  EXTRA_ENV="GSETTINGS_SCHEMA_DIR=$T/schemas GSETTINGS_BACKEND=memory XDG_CURRENT_DESKTOP=ubuntu:GNOME" start "$T/p.md" || return 1
+  wait_log '시작 뒤 확인' || return 1
+  ! grep -aq 'center-new-windows:' "$T/log" || { echo "  X11에서 확인함"; return 1; }
+  ! grep -aq '안내 줄 상태: info' "$T/log" || { echo "  정보 상태가 됨"; return 1; }
+  typ 'y'; key ctrl+Return; wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'xy'
 }
 
 t_update_notice() {   # UPD-5: 첫 화면 뒤 백그라운드 확인 → 정보 상태 + [명령 복사] "lmp update", 하루 한 번(상태 파일 0600)
@@ -1820,6 +1845,25 @@ t_settings_single() {   # 설정 창은 하나만: 두 번째 실행은 떠 있�
   true
 }
 
+t_settings_signals() {   # SET-1: 설정 창은 SIGTERM·SIGINT·SIGHUP에 정상 종료(0)하고 소켓 파일을 지운다
+  new_case settings_signals
+  local sig num rc i
+  for sig in TERM INT HUP; do
+    num=$(kill -l "$sig")
+    rm -f "$T/slog"
+    start_settings || return 1
+    [[ -S "$T/lmp/settings.sock" ]] || { echo "  $sig: 소켓 없음"; return 1; }
+    kill -"$sig" "$SPID"
+    for i in $(seq 100); do kill -0 "$SPID" 2>/dev/null || break; sleep 0.05; done
+    if kill -0 "$SPID" 2>/dev/null; then echo "  $sig: 끝나지 않음"; kill -9 "$SPID"; return 1; fi
+    wait "$SPID"; rc=$?
+    [[ $rc = 0 ]] || { echo "  $sig: 종료 코드 $rc"; return 1; }
+    [[ ! -e "$T/lmp/settings.sock" ]] || { echo "  $sig: 소켓이 남음"; return 1; }
+    grep -aq "설정 창: 신호 $num 받음, 닫음" "$T/slog" || { echo "  $sig: 신호 로그 없음"; return 1; }
+    [[ ! -s "$T/sstdout" && ! -s "$T/sstderr" ]] || { echo "  $sig: 출력이 있음"; return 1; }
+  done
+}
+
 t_settings_button_once() {   # 설정 버튼을 여러 번 눌러도 설정 창은 하나. 편집 창은 여러 개 뜬다 (WIN-8 app_id 유지).
   new_case settings_once
   printf 'a' >"$T/p.md"
@@ -2513,6 +2557,32 @@ t_std_fds_closed() {   # D32: fd 0·1·2가 닫힌 채 실행돼도 /dev/null로
   [[ "$(hist_body "$(hist_latest)")" = 'fds' ]] || { echo "  기록 본문 다름"; return 1; }
 }
 
+t_log_file_private() {   # INT-8: LMP_LOG 파일은 0600으로 만든다. 첫 프레임 로그에 exec 이후 시간(10ms 단위)이 있다
+  new_case log_private
+  printf 'x' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  local m; m=$(stat -c %a "$T/log"); [[ "$m" = 600 ]] || { echo "  로그 파일 권한 $m"; return 1; }
+  grep -aqE '첫 프레임: main 이후 [0-9]+\.[0-9]ms, exec 이후 [0-9]+ms \(10ms 단위\)' "$T/log" ||
+    { echo "  첫 프레임 로그: $(grep -a '첫 프레임' "$T/log")"; return 1; }
+  # 로그를 열 수 없으면(폴더) fd 1·2는 /dev/null: 호출한 쪽의 출력 파일을 물고 있지 않는다.
+  mkdir "$T/logdir"
+  LMP_LOG="$T/logdir" HOME="$T/home" XDG_DATA_HOME="$T/data" XDG_RUNTIME_DIR="$T" "$BIN" "$T/p.md" >"$T/stdout" 2>"$T/stderr" &
+  PID=$!
+  WID=""
+  local i; for i in $(seq 100); do WID="$(xdotool search --onlyvisible --pid "$PID" 2>/dev/null | head -1)"; [[ -n "$WID" ]] && break; sleep 0.05; done
+  [[ -n "$WID" ]] || { echo "  창이 뜨지 않음"; return 1; }
+  local fd; for fd in 1 2; do
+    [[ "$(readlink "/proc/$PID/fd/$fd")" = /dev/null ]] || { echo "  fd $fd = $(readlink "/proc/$PID/fd/$fd")"; return 1; }
+  done
+  sleep 0.5; xdotool windowfocus --sync "$WID"; sleep 0.3
+  typ 'y'; key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'xy' && expect_quiet
+}
+
 t_write_fail_rollback() {   # D31: 덮는 도중 실패(파일 크기 한도) → 원본 바이트로 되돌림, 버리고 닫기는 원본 그대로 + 0
   # ulimit -f 64(KB)로 그보다 크게 쓰지 못하게 한다 (SIGXFSZ는 무시 → write가 EFBIG). 공간 확보(KEEP_SIZE)는
   # 통과하므로 앞 64KB를 덮은 뒤 실패하고, 원본(10KB)으로 되돌려야 한다. 70KB 문서는 Alt+↑(HIST-9)로 한 번에 넣는다
@@ -2680,6 +2750,24 @@ PY
   clip_stop
   key ctrl+Return; wait_exit
   tail -1 "$T/p.md" | grep -q '^!\[이미지 2\](/' || { echo "  두 번째 순번:"; tail -2 "$T/p.md"; return 1; }
+}
+
+t_image_name_local_time() {   # IMG-2: 파일 이름의 시각은 지역 시각 (TZ를 따름)
+  new_case image_local_time
+  printf 'x' >"$T/p.md"
+  make_png "$T/clip.png" 20 20 || { echo "  convert 실패"; return 1; }
+  local before after
+  before=$(TZ=KST-9 date +%Y%m%d-%H)
+  EXTRA_ENV="TZ=KST-9" start "$T/p.md" || return 1
+  clip_xclip -t image/png -i "$T/clip.png"
+  key ctrl+v
+  wait_log '이미지 링크 넣음' || { clip_stop; return 1; }
+  clip_stop
+  key ctrl+Return; wait_exit
+  expect_rc 0 || return 1
+  after=$(TZ=KST-9 date +%Y%m%d-%H)
+  local f; f=$(img_files)
+  [[ "${f:0:11}" = "$before" || "${f:0:11}" = "$after" ]] || { echo "  파일 이름 $f (KST $before~$after, UTC $(date -u +%Y%m%d-%H))"; return 1; }
 }
 
 t_image_paste_text_first() {   # IMG-1: 글자와 그림이 같이 있으면 글자 (오피스 표 복사)
@@ -5133,23 +5221,23 @@ t_code_fold_find() {   # MD-14 + EDIT-9: 숨은 줄의 결과로 가면 커서�
 }
 
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
-  new_file discard escape_noop close_button sigterm sighup save_failure save_failure_discard
+  new_file discard escape_noop close_button sigterm sighup sigint save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
   unknown_options two_instances history_dedupe preedit_on_close preedit_discard
   preview_bytes_unchanged preview_click_position preview_type_after_move preview_raw_line
   preview_checkbox_toggle preview_checkbox_undo preview_typing_markdown preview_undo preview_preedit
   x11_center config_applied config_invalid config_syntax_error remember_size win2_fit_workarea
-  hint_no_korean_font hint_center_info hint_center_on settings_window settings_clear_all
+  hint_no_korean_font hint_center_info hint_center_on hint_center_x11_skip settings_window settings_clear_all
   settings_button_detached settings_button_pipe
   table_grid_toggle table_click_cell table_bytes_unchanged table_wide_wraps strike_bold top_click_no_shift
-  fence_deferred raw_task_marker settings_single settings_button_once
+  fence_deferred raw_task_marker settings_single settings_signals settings_button_once
   hist_open_close hist_insert hist_insert_button hist_replace_undo hist_insert_undo hist_replace_saved
   hist_escape_noop hist_save_close_in_panel hist_discard_in_panel hist_window_close_in_panel hist_pin
   hist_search hist_search_korean hist_empty hist_disabled hist_retry_marks_saved hist_images_meta hist_nav_alt renderer_default
   table_code_pipe lone_cr_enter lone_cr_delete panic_save panic_save_failed panic_key_off
   draft_crash_recover draft_removed_on_exit draft_two_windows draft_history_off preedit_signal_during_wait
-  std_fds_closed write_fail_rollback diskfull_untouched signal_diskfull_draft
-  image_paste image_paste_text_first image_paste_uri_list image_undo image_thumbnail image_missing
+  std_fds_closed log_file_private write_fail_rollback diskfull_untouched signal_diskfull_draft
+  image_paste image_name_local_time image_paste_text_first image_paste_uri_list image_undo image_thumbnail image_missing
   image_cleanup image_button_dialog image_drop
   table_indent_first_line table_twin_prefix table_quoted lone_cr_paste
   hist_search_preedit_enter hist_paste_in_panel
