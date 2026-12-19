@@ -529,6 +529,12 @@ mod tests {
         assert_eq!(doc.text, "");
         assert!(doc.save(b"hi").unwrap());
         assert_eq!(std::fs::read(&p).unwrap(), b"hi");
+        // 새 파일은 보통 프로그램처럼 0666에서 umask를 뺀 권한 (std가 만든 파일과 같음).
+        // 편집 중 지워진 파일만 0600 (recreated_file_is_private_and_not_through_symlink).
+        let reference = d.join("ref");
+        std::fs::File::create(&reference).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&p), mode(&reference));
     }
 
     #[test]

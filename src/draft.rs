@@ -511,4 +511,14 @@ mod tests {
         assert!(p.exists());
         assert_eq!(fs::read_dir(h.join(DIR)).unwrap().count(), 4);
     }
+
+    /// 초안 폴더가 0700보다 넓으면 0700으로 좁힌다.
+    #[test]
+    fn loose_dir_is_tightened() {
+        let d = tmp("loose").join(DIR);
+        fs::create_dir_all(&d).unwrap();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+        private_dir(&d).unwrap();
+        assert_eq!(fs::metadata(&d).unwrap().mode() & 0o777, 0o700);
+    }
 }

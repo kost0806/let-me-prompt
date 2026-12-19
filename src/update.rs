@@ -2204,4 +2204,42 @@ mod tests {
         assert_eq!(latest_url(&u), ("http://127.0.0.1:1/x".to_string(), true));
         assert_eq!(latest_url(&|_| None), (LATEST_URL.to_string(), false));
     }
+
+    /// `PATH`에서 찾는 도구는 실행 비트(누구든)가 있는 일반 파일이어야 한다. 폴더와 상대 경로 항목은 건너뛴다.
+    #[test]
+    fn find_in_path_needs_exec_bit() {
+        let dir = std::env::temp_dir().join(format!("lmp-upd-path-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (a, b, c) = (dir.join("a"), dir.join("b"), dir.join("c"));
+        fs::create_dir_all(c.join("tool")).unwrap(); // 이름이 같은 폴더
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(a.join("tool"), b"x").unwrap();
+        fs::set_permissions(a.join("tool"), fs::Permissions::from_mode(0o644)).unwrap();
+        fs::write(b.join("tool"), b"x").unwrap();
+        fs::set_permissions(b.join("tool"), fs::Permissions::from_mode(0o610)).unwrap();
+        let path = std::env::join_paths([Path::new("b"), &c, &a, &b]).unwrap();
+        let env = |k: &str| (k == "PATH").then(|| path.clone());
+        assert_eq!(find_in_path(&env, "tool"), Some(b.join("tool")));
+        let only_a = std::env::join_paths([&a]).unwrap();
+        let env = |k: &str| (k == "PATH").then(|| only_a.clone());
+        assert_eq!(find_in_path(&env, "tool"), None);
+        assert_eq!(find_in_path(&|_| None, "tool"), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `gh` 확인용 임시 폴더는 0700으로 만들고, 없어질 때 지운다.
+    #[test]
+    fn temp_dir_is_private_and_removed() {
+        use std::os::unix::fs::MetadataExt;
+        let t = TempDir::new().unwrap();
+        let m = fs::symlink_metadata(&t.0).unwrap();
+        assert!(m.is_dir());
+        assert_eq!(m.mode() & 0o777, 0o700);
+        let name = t.0.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with(&format!("lmp-update.{}.", std::process::id())));
+        let p = t.0.clone();
+        drop(t);
+        assert!(!p.exists());
+    }
 }

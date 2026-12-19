@@ -1053,6 +1053,11 @@ open_history = "Ctrl+Banana"
         let p = dir.join("sub").join("config.toml");
         write_field(&p, Field::FontSize, Value::from(18)).unwrap();
         assert_eq!(load(Some(&p)).config.font_size, 18);
+        // 새 파일은 0644 (umask와 상관없이).
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
         // 심볼릭 링크는 링크를 유지하고 대상을 바꾼다. 권한도 유지.
         let real = dir.join("real.toml");
         fs::write(&real, "# 주석\n[appearance]\nfont_size = 12\n").unwrap();

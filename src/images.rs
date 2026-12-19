@@ -2053,4 +2053,71 @@ mod tests {
         assert_eq!(s.value, ImageDir::ready(cwd.join(".lmp/images")));
         fs::remove_dir_all(&root).unwrap();
     }
+
+    /// 파일 이름의 시각(IMG-2)은 C 라이브러리의 지역 시각이다: `date`가 보이는 값과 같다.
+    #[test]
+    fn stamp_is_local_time() {
+        let date = || {
+            let o = std::process::Command::new("date")
+                .arg("+%Y %m %d %H %M")
+                .output()
+                .unwrap();
+            String::from_utf8(o.stdout).unwrap()
+        };
+        for _ in 0..5 {
+            let before = date();
+            let s = Stamp::now_local();
+            if date() != before {
+                continue; // 그사이 분이 바뀜: 다시
+            }
+            assert_eq!(
+                format!(
+                    "{:04} {:02} {:02} {:02} {:02}\n",
+                    s.year, s.month, s.day, s.hour, s.min
+                ),
+                before
+            );
+            assert!(s.sec <= 60);
+            return;
+        }
+        panic!("분이 계속 바뀜");
+    }
+
+    /// 파일 이름의 무작위 4자리는 부를 때마다 달라진다.
+    #[test]
+    fn random_u16_varies() {
+        let v: std::collections::HashSet<u16> = (0..64).map(|_| random_u16()).collect();
+        assert!(v.len() > 1, "64번 모두 같은 값: {v:?}");
+    }
+
+    /// 남은 임시 폴더 정리의 pid 확인: 0은 있다고 보고(지우지 않음), pid_t를 넘으면 없다고 본다.
+    /// 다른 사용자 프로세스(pid 1)도 있다고 본다.
+    #[test]
+    fn pid_alive_rules() {
+        assert!(pid_alive(std::process::id()));
+        assert!(pid_alive(0));
+        assert!(pid_alive(1));
+        assert!(!pid_alive(u32::MAX));
+        assert!(!pid_alive(i32::MAX as u32 + 1));
+        let mut c = std::process::Command::new("true").spawn().unwrap();
+        let dead = c.id();
+        c.wait().unwrap();
+        assert!(!pid_alive(dead));
+    }
+
+    /// 이미지 폴더: 위 폴더까지 만들고 0700. 넓으면 좁히고, 자리에 파일이 있으면 오류.
+    #[test]
+    fn ensure_dir_tightens_and_rejects_file() {
+        let root = tmpdir("ensure");
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let d = root.join("a").join("images");
+        ensure_dir(&d).unwrap();
+        assert_eq!(mode(&d), 0o700);
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_dir(&d).unwrap();
+        assert_eq!(mode(&d), 0o700);
+        fs::write(root.join("file"), b"x").unwrap();
+        assert!(ensure_dir(&root.join("file")).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
 }
