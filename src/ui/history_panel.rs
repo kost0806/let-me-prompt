@@ -580,7 +580,8 @@ impl HistoryPanel {
 
     fn query_text(&self) -> String {
         let mut q = self.search.text().to_string();
-        q.push_str(&self.search_ime.preedit());
+        // 유니코드 입력 중 문자열(`u1234`, fcitx5 `U+1234`)은 글자가 아니라 검색어에 끼우지 않는다 (D32, D62).
+        q.push_str(&self.search_ime.typed_preedit());
         q
     }
 

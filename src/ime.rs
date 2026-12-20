@@ -9,7 +9,8 @@
 //!
 //! - 확정을 요청(reset)한 뒤 확정이 언제 들어오는가 ([`InputMethod::commit_wait`]): reset 안에서 바로(ibus·fcitx5 GTK 모듈),
 //!   다음 메인 루프 이후에 늦게(Wayland text-input, D43 ⑪), 아예 안 옴(GTK 기본 입력기는 조합을 지운다).
-//! - 어떤 조합 문자열이 글자가 아니라 입력 과정인가 ([`InputMethod::is_entry_sequence`]): 유니코드 코드 입력 중 문자열 등 (D32).
+//! - 어떤 조합 문자열이 글자가 아니라 입력 과정인가 ([`InputMethod::is_entry_sequence`]): 유니코드 코드 입력 중 문자열
+//!   (GTK 기본 입력기 `u1234`, fcitx5 `U+1234`) 등 (D32, D62).
 //!
 //! 입력기마다 같은 것은 여기에 두지 않는다. 확정과 조합 지우기의 차례는 입력기마다 다르므로(ibus는 조합 지우기 → 확정,
 //! fcitx5는 확정 → 조합 지우기) 위젯 쪽은 그 차례에 기대지 않는다. 키를 누르는 순간 조합을 확정하는 일(ibus-hangul·fcitx5-hangul은
@@ -48,13 +49,14 @@ pub struct GtkSimple;
 pub struct IBus;
 
 /// fcitx5 GTK 모듈 (`fcitx`, `fcitx5`). fcitx5-hangul은 reset 안에서 확정하고, 확정을 조합 지우기보다 먼저 보낸다 (Xvfb에서 확인).
+/// 유니코드 입력(`Ctrl+Shift+U`)은 조합 문자열 `U+ac00`으로 보이고 reset 때 확정하지 않고 지운다 (D62).
 pub struct Fcitx;
 
 /// Wayland text-input-v3 (`wayland`). 입력기는 컴포지터가 잇는다 (GNOME은 ibus, KDE·sway 등은 fcitx5나 ibus).
-/// 확정이 reset 뒤 늦게(비동기로) 올 수 있다 (D43 ⑪).
+/// 확정이 reset 뒤 늦게(비동기로) 올 수 있다 (D43 ⑪). 뒤에 어느 입력기가 있는지 모르므로 유니코드 입력 문자열은 둘 다 본다.
 pub struct WaylandTextInput;
 
-/// 그 밖의 모듈 (kime·uim 등)이나 아직 모를 때. 아는 규칙을 모두 쓴다.
+/// 그 밖의 모듈 (kime·uim 등)이나 아직 모를 때. 아는 규칙을 모두 쓴다 (유니코드 입력 문자열은 `u…`와 `U+…` 둘 다).
 pub struct Other;
 
 pub static GTK_SIMPLE: GtkSimple = GtkSimple;
@@ -77,8 +79,16 @@ pub fn for_module(id: &str) -> &'static dyn InputMethod {
 /// GTK 기본 입력기(GtkIMContextSimple)의 유니코드 입력(`Ctrl+Shift+U`) 중 문자열: `u` + 16진수 (D32).
 /// ibus·fcitx GTK 모듈도 입력기 프로그램에 닿지 못하면 키를 GTK 기본 입력기에 넘기므로 이 모양이 올 수 있다.
 fn is_u_hex(s: &str) -> bool {
-    s.strip_prefix('u')
-        .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    s.strip_prefix('u').is_some_and(is_hex)
+}
+
+/// fcitx5 유니코드 입력(`Ctrl+Shift+U`, unicode 애드온) 중 문자열: `U+` + 16진수 (`U+`, `U+a`, …, `U+ac00`, Xvfb에서 확인. D62).
+fn is_u_plus_hex(s: &str) -> bool {
+    s.strip_prefix("U+").is_some_and(is_hex)
+}
+
+fn is_hex(s: &str) -> bool {
+    s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 impl InputMethod for GtkSimple {
@@ -104,7 +114,7 @@ impl InputMethod for Fcitx {
         "fcitx5"
     }
     fn is_entry_sequence(&self, preedit: &str) -> bool {
-        is_u_hex(preedit)
+        is_u_hex(preedit) || is_u_plus_hex(preedit)
     }
 }
 
@@ -113,7 +123,7 @@ impl InputMethod for WaylandTextInput {
         "Wayland text-input"
     }
     fn is_entry_sequence(&self, preedit: &str) -> bool {
-        is_u_hex(preedit)
+        is_u_hex(preedit) || is_u_plus_hex(preedit)
     }
 }
 
@@ -122,7 +132,7 @@ impl InputMethod for Other {
         "그 밖의 입력기"
     }
     fn is_entry_sequence(&self, preedit: &str) -> bool {
-        is_u_hex(preedit)
+        is_u_hex(preedit) || is_u_plus_hex(preedit)
     }
 }
 
@@ -162,6 +172,26 @@ mod tests {
             for s in ["", "한", "ㅎ", "´", "ug", "u 1", "xu12", "U"] {
                 assert!(!im.is_entry_sequence(s), "{id} {s:?}");
             }
+        }
+    }
+
+    #[test]
+    fn unicode_entry_u_plus_hex() {
+        // fcitx5 unicode 애드온 (D62). Wayland 뒤에도 fcitx5가 있을 수 있고, 모르는 입력기는 아는 규칙을 모두 쓴다.
+        for id in ["fcitx", "fcitx5", "wayland", "kime"] {
+            let im = for_module(id);
+            for s in ["U+", "U+a", "U+ac0", "U+ac00", "U+AC00", "U+1f600"] {
+                assert!(im.is_entry_sequence(s), "{id} {s:?}");
+            }
+            for s in [
+                "U", "U+g", "U+ 1", "U+한", "u+ac00", "+ac00", "xU+12", "U+ac00 ",
+            ] {
+                assert!(!im.is_entry_sequence(s), "{id} {s:?}");
+            }
+        }
+        // GTK 기본 입력기와 ibus는 이 모양을 보이지 않으므로 글자로 본다.
+        for id in ["gtk-im-context-simple", "ibus"] {
+            assert!(!for_module(id).is_entry_sequence("U+ac00"), "{id}");
         }
     }
 }

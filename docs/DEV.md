@@ -347,8 +347,10 @@ macOS·Windows를 지원하게 되면 이 두 곳에 그 OS의 구현을 더한�
   커서 자리에 넣으므로 버퍼 `insert-text` 중 프로그램이 넣은 것(`suppress` — 기록 넣기·처음 내용·보조 동작, `programmatic` — 이미지 링크)을 뺀 것을 센다.
   예전에는 `글 != 전` 비교라 기다리는 동안 이미지 링크가 들어오면 확정으로 잘못 보고 조합 글자를 잃을 수 있었다.
   실제 기계에서 §6.2 시나리오 4로 확인할 것.
-- **유니코드 입력 문자열 (D32)**: GTK 기본 입력기(GtkIMContextSimple)의 `Ctrl+Shift+U` 중 조합 문자열 `u` + 16진수(`^u[0-9a-fA-F]*$`)는
-  글자가 아니라 입력 과정이라 닫을 때(기록 패널을 열 때도) 직접 넣지 않는다 (`InputMethod::is_entry_sequence`, 로그 "유니코드 입력 중 문자열 …은 넣지 않음").
+- **유니코드 입력 문자열 (D32, D62)**: GTK 기본 입력기(GtkIMContextSimple)의 `Ctrl+Shift+U` 중 조합 문자열 `u` + 16진수(`^u[0-9a-fA-F]*$`)와
+  fcitx5의 `U+` + 16진수(`^U\+[0-9a-fA-F]*$`)는 글자가 아니라 입력 과정이라 닫을 때(기록 패널을 열 때도) 직접 넣지 않는다
+  (`InputMethod::is_entry_sequence`, 로그 "유니코드 입력 중 문자열 …은 넣지 않음"). fcitx5는 reset 때 이 문자열을 확정하지 않고 지우므로,
+  고치기 전에는 `U+ac00`이 문서에 들어갔다.
   그래서 통합 테스트로는 "조합 문자열을 직접 넣는" 대체 경로를 더 확인할 수 없다 (`preedit_on_close`는 이제 넣지 않음을 확인). 다른 입력기가
   `u`+16진수 모양의 조합 문자열을 보이는 경우(로마자 그대로 보이는 입력기에서 `ua`, `u1` 등)도 넣지 않게 되는 것이 남은 위험이다.
 - **확정 대기 중 신호 (INT-3 ②)**: 150ms 기다리는 동안(`busy`) 온 SIGTERM/SIGINT/SIGHUP은 버리지 않고 `signal_pending`에 표시한다.
@@ -382,7 +384,8 @@ GTK 설정 `gtk-im-module` → 깔린 모듈 차례로 고른다 (ibus-gtk4가 �
 
 - `ime.rs` (GTK 없음, 단위 시험): 입력기마다 다른 규칙 `InputMethod`.
   - `commit_wait()`: reset 뒤 확정을 기다리는 최대 시간 (기본 `COMMIT_WAIT` 150ms. 확정이 들어오면 그때 끝나므로 reset 안에서 확정하는 입력기는 기다리지 않는다).
-  - `is_entry_sequence()`: 글자가 아니라 입력 과정인 조합 문자열 (D32). 확정되지 않고 지워져도 직접 넣지 않고, 찾기 검색어에도 끼우지 않는다.
+  - `is_entry_sequence()`: 글자가 아니라 입력 과정인 조합 문자열 (D32, D62). 확정되지 않고 지워져도 직접 넣지 않고, 찾기·기록 검색어에도 끼우지 않는다
+    (`Composition::typed_preedit`). GTK 기본 입력기·ibus는 `u` + 16진수, fcitx5는 그것과 `U+` + 16진수(unicode 애드온), Wayland·모르는 모듈은 둘 다.
   - 구현 `GtkSimple`·`IBus`·`Fcitx`·`WaylandTextInput`·`Other`. `for_module(GTK 모듈 이름)`으로 고르고, 모르는 모듈(kime·uim 등)은 `Other`(아는 규칙을 모두 씀).
 - `ui/ime.rs` (GTK):
   - `current()`: 처음 조합이 시작될 때 그 위젯의 키 컨트롤러에 붙은 입력기 문맥(`EventControllerKey::im_context`, GtkTextView·GtkText가 붙여 둔다)에서
@@ -406,7 +409,7 @@ GTK 설정 `gtk-im-module` → 깔린 모듈 차례로 고른다 (ibus-gtk4가 �
 | `Ctrl`을 누르는 순간 | 확정 (단축키보다 먼저) | 확정 | 없음 |
 | `Enter`·`Space`·방향키·클릭 | 확정한 뒤 키 처리 | 같음 | 없음 |
 | 찾기 칸 reset (`select_region`) | 확정 | 확정 | 지움 |
-| 유니코드 입력 중 문자열 | 조합 문자열로 오지 않음 | `U+ac00` | `uac00` |
+| 유니코드 입력 중 문자열 (`Ctrl+Shift+U`) | 조합 문자열로 오지 않음 (ibus 유니코드 입력은 패널·이모지 확장이 맡는데 끄고 재서 확인하지 못함) | `U+ac00` (reset 때 지움) | `uac00` |
 
 - 확정 판정(`Settle::committed`)은 "확정 횟수가 늘었고 조합 중이 아님"이라 차례에 기대지 않는다. 다만 찾기·기록 검색어는 그사이 잠깐 틀린 값으로 한 번 더 걸러진다
   (ibus는 빈 조합 + 확정 전 칸 글, fcitx5는 확정한 칸 글 + 지우기 전 조합. 바로 다음 신호에서 맞는 값으로 다시 거른다).
