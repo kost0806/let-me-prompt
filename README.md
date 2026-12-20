@@ -230,20 +230,35 @@ lmp update --skip-attestation  # 빌드 출처 증명이 실패해도 바꾼다 
 ```
 
 - 설치한 방식에 맞게 바꿉니다. 미리 빌드한 실행 파일로 설치했으면 GitHub Releases의 최신 공개 릴리스에서
-  `lmp-x86_64-linux`를 받고, 소스로 설치했으면 `cargo install --git … --tag <최신 태그> --locked --force --root <폴더>`를
-  실행합니다. `<폴더>`는 lmp를 설치해 둔 cargo 폴더(`.crates.toml`로 찾음)이고, 못 찾으면 `$CARGO_INSTALL_ROOT`·`$CARGO_HOME`·`~/.cargo` 순서입니다.
-  `lmp --install`이 `~/.local/share/lmp/install.toml`에 설치 방식을 남겨 둡니다 (없으면 실행 파일 위치로 짐작하고 근거를 알려 줌).
+  `lmp-x86_64-linux`를 받고, 소스로 설치했으면 `cargo install --git … --tag <최신 태그> --locked --force --quiet --root <폴더>`를
+  실행합니다 (cargo의 진행 출력은 숨기고 오류만 보입니다). `<폴더>`는 lmp를 설치해 둔 cargo 폴더(`.crates.toml`로 찾음)이고,
+  못 찾으면 `$CARGO_INSTALL_ROOT`·`$CARGO_HOME`·`~/.cargo` 순서입니다.
+  `lmp --install`이 `~/.local/share/lmp/install.toml`에 설치 방식을 남겨 둡니다 (없으면 실행 파일 위치로 짐작합니다).
+- 출력은 지금 버전, 진행 단계, 결과뿐입니다:
+
+  ```
+  Let Me Prompt 업데이트 (지금 0.3.2)
+    최신 버전 확인 중… 0.3.3
+    업데이트할까요? (0.3.2 → 0.3.3) [y/N] y
+    받는 중…
+    설치 중…
+  업데이트 성공: 0.3.2 → 0.3.3
+  되돌리려면: lmp update --rollback
+  ```
+
+  실패하면 `업데이트 실패:` 다음에 무엇이 왜 안 됐는지(물어본 주소와 응답, 받은 파일 주소), 할 일, 설치 방식과 그 근거를 쓰고
+  지금 버전을 그대로 두었는지 알려 줍니다.
 - `curl`(없으면 `wget`)이 필요합니다. 받는 곳은 `api.github.com`·`github.com`·GitHub 파일 서버뿐이고 HTTPS만 씁니다.
   GitHub API는 인증 없는 요청을 IP마다 시간당 60번까지 받아서, 프록시·회사망처럼 여럿이 한 IP를 쓰면 403으로 거절할 수 있습니다.
-  그러면 API 대신 `https://github.com/kost0806/let-me-prompt/releases/latest`가 넘겨 주는 태그로 최신 버전을 확인하고 그렇게 알려 줍니다
-  (토큰은 필요 없고 보내지도 않습니다).
+  그러면 API 대신 `https://github.com/kost0806/let-me-prompt/releases/latest`가 넘겨 주는 태그로 최신 버전을 확인합니다
+  (토큰은 필요 없고 보내지도 않습니다). 그렇게 확인되면 따로 알리지 않고, 둘 다 안 되면 주소마다 응답과 짐작되는 까닭을 알려 줍니다.
   실행 파일 주소는 `https://github.com/kost0806/let-me-prompt/releases/download/<태그>/…`여야 하고, 릴리스가 알린 크기보다
   많이 오면 받는 도중에 끊습니다.
 - 받은 파일은 같은 릴리스의 sha256(전송 중 손상 확인)과 맞춰 보고, `--version`으로 한 번 실행해 본 뒤에만 바꿉니다.
   `gh`(GitHub CLI) 2.49 이상이 있으면 빌드 출처 증명도 확인합니다: 이 저장소의 `release.yml`이 그 태그에서
   빌드했는지 (`gh attestation verify --repo … --cert-identity https://github.com/kost0806/let-me-prompt/.github/workflows/release.yml@refs/tags/<태그>`).
   확인에 실패하면 바꾸지 않습니다 (로그인이 만료됐으면 `gh auth login`). 그래도 바꾸려면 `lmp update --skip-attestation`.
-  gh가 없거나 2.49보다 오래됐거나 로그인한 적이 없으면 건너뛰었다고 알려 줍니다.
+  gh가 없거나 2.49보다 오래됐거나 로그인한 적이 없으면 따로 알리지 않고 건너뜁니다.
 - 이전 실행 파일은 `~/.local/share/lmp/lmp.prev`에 남깁니다 (cargo로 바꿀 때도). 이미 떠 있는 창은 닫을 때까지 이전 버전으로 동작합니다.
 - `~/.local/bin/lmp`가 다른 곳을 가리키는 링크면(stow·home-manager 등) 묻기 전에 안내만 하고 끝납니다 (`lmp --install`은 링크를 만들지 않음).
   그 도구로 업데이트하세요 (`--check`도 그렇게 알려 줍니다). cargo 설치를 가리키는 링크는 cargo로 바꾸고 `--rollback`도 되며, 링크는 그대로 둡니다.

@@ -454,29 +454,34 @@ L1~L3은 릴리스마다 하고, L4~L8은 첫 릴리스가 공개된 뒤에 한�
   - 기대: `release-assets.githubusercontent.com` 또는 `objects.githubusercontent.com`. 다른 호스트면 `update::ALLOWED_HOSTS`에 더해야 한다.
 - [ ] **L4 `lmp update --check`** (필수, UPD-1·3)
   - 하기: 최신 버전을 설치한 채 `lmp update --check; echo $?`.
-  - 기대: 이미 최신이라는 안내, 0.
+  - 기대: `최신 버전 확인 중… x.y.z` 다음 `이미 최신 버전입니다.`, 0.
 - [ ] **L5 실제 교체 `lmp update`** (필수, UPD-2~4)
   - 하기: 릴리스로 설치한 상태(설치 기록 `release`)에서, 저장소 사본의 `Cargo.toml` 버전만 `0.0.9`로 바꿔 빌드한 실행 파일을
     lmp 창이 하나도 없을 때 `cp target/release/lmp ~/.local/bin/lmp` (설치 기록은 그대로 둔다). 그 뒤 편집 창 하나를 띄워 둔 채 `lmp update; echo $?` → `y`.
     `gh auth status`가 성공하는 상태에서.
-  - 기대: 0.0.9 → 최신으로 바꾼다는 안내, 증명 확인 통과, `lmp --version`이 최신, `~/.local/share/lmp/lmp.prev`가 0.0.9, 0.
+  - 기대: 출력은 `Let Me Prompt 업데이트 (지금 0.0.9)`, `최신 버전 확인 중… x.y.z`, `업데이트할까요? (0.0.9 → x.y.z)`, `받는 중…`,
+    `설치 중…`, `업데이트 성공: 0.0.9 → x.y.z`, `되돌리려면: lmp update --rollback`뿐이다 (D62: 받은 주소·sha256·경로·출처 증명 결과를
+    쓰지 않음. 증명 확인이 실패하면 `업데이트 실패: 빌드 출처 증명을 확인하지 못했습니다: …`로 멈춘다). `lmp --version`이 최신,
+    `~/.local/share/lmp/lmp.prev`가 0.0.9, 0.
     떠 있던 창은 닫을 때까지 정상. 셸 설정·gsettings는 그대로. (이 방법은 코드로 본 절차다. 다음 정식 릴리스가 나오면 그것으로 한 번 더 한다.)
     v0.1.1 이하에서 설치한 계정이면 `~/.local/bin/lmp-notepad` 링크가 생기고, `.bashrc`의 예전 VISUAL 줄은 그대로 둔 채
     `lmp --install`을 다시 실행하라는 안내가 한 줄 나온다 (D50). 그 뒤 `lmp --install`에서 `y`하면 블록이 그 자리에서 바뀐다.
   - 실패하면: 출력 전체, `ls -l ~/.local/bin/lmp ~/.local/share/lmp/`.
 - [ ] **L6 `lmp update --rollback`** (필수, UPD-4)
   - 하기: L5 뒤 `lmp update --rollback` → `y` → `lmp --version` → 한 번 더 `--rollback`.
-  - 기대: 0.0.9로 돌아가고, 한 번 더 하면 다시 최신 (서로 맞바꿈). 앱 목록 아이콘이 그대로 된다.
+  - 기대: `되돌리기 성공: x.y.z → 0.0.9`로 돌아가고, 한 번 더 하면 다시 최신 (서로 맞바꿈). 앱 목록 아이콘이 그대로 된다.
 - [ ] **L7 빌드 출처 증명을 건너뛰는 경로** (권장, D42 ⑤)
   - 하기: L5 상태를 다시 만들고 `gh auth logout` 뒤 `lmp update`. 다시 만들고 `lmp update --skip-attestation`.
-  - 기대: 앞의 것은 "로그인돼 있지 않아 건너뜀"을 알리고 sha256은 확인한 뒤 바꾼다. 뒤의 것은 gh를 부르지 않고 sha256만 확인하고 바꾼다.
+  - 기대: 앞의 것은 출처 증명에 대해 아무 말 없이 sha256을 확인한 뒤 바꾼다 (D62). 뒤의 것은 gh를 부르지 않고 sha256만 확인하고 바꾼다.
+    둘 다 출력은 L5와 같다.
 - [ ] **L8 편집 창의 새 버전 알림** (권장, UPD-5)
   - 하기: L5의 0.0.9 상태에서 `rm -f ~/.local/state/lmp/update-check.toml` → `lmp ~/lmp-check/sample.md` → 몇 초 기다림 → [명령 복사].
     닫았다가 다시 띄운다. 그다음 네트워크를 끄고 상태 파일을 지운 뒤 한 번 더.
   - 기대: 첫 화면이 뜬 뒤 상태 표시줄이 파랗게 "새 버전 x.y.z가 있어요" + `lmp update`, 복사하면 `lmp update`. 같은 날 다시 띄우면 묻지 않는다.
     오프라인이면 화면에 아무것도 없고 로그에 `업데이트 확인 실패`. 최신 버전에서는 알림이 없는 것이 정상이다.
 - [ ] **L9 소스 설치에서 `lmp update`** (권장, UPD-2): `cargo install --git … --tag <옛 태그> --locked` + `lmp --install`로 설치한 계정에서 `lmp update`.
-  `cargo install … --tag <최신 태그> --locked --force --root …`를 실행하고 `lmp.prev`를 남긴다.
+  `cargo install … --tag <최신 태그> --locked --force --quiet --root …`를 실행하고 `lmp.prev`를 남긴다. cargo의 `Compiling …` 줄은
+  나오지 않고 `소스로 빌드 중 (cargo install, 몇 분 걸릴 수 있습니다)…` 한 줄 뒤 몇 분 걸린 다음 `업데이트 성공`이 나온다 (D62).
 - [ ] **L10 curl 없는 기계** (권장, D40): curl이 없는 Ubuntu에서 `lmp update --check`. wget으로 같은 결과.
 
 ## 결과 보내는 법

@@ -2133,7 +2133,7 @@ PR을 합치면 릴리스한다 (D51). PR마다 릴리스 종류 라벨 `release
   configure-pages v6.0.0, upload-pages-artifact v5.0.1, deploy-pages v5.0.1 (세 Pages 액션은 가벼운 태그라 태그가 곧 커밋).
 - 받는 사람 확인: `gh attestation verify lmp-x86_64-linux --repo <owner>/<repo>`. sha256 파일은 같은 곳에서 받으므로 전송 중 손상 확인용이다 (README).
 
-## 업데이트 (M4-C: UPD-1~6, D37·D38, 리뷰 보강 D42·D44, 요청 한도 D56)
+## 업데이트 (M4-C: UPD-1~6, D37·D38, 리뷰 보강 D42·D44, 요청 한도 D56, 출력 D62)
 
 사용자용 설명은 README "업데이트". 여기는 구현과 검증 방법.
 
@@ -2160,7 +2160,27 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
 - 옵션: `--check`, `--rollback`, `-y`/`--yes`, `--skip-attestation`. 모르는 옵션은 코드 2 (`--check --rollback`,
   `--rollback --skip-attestation`도 2). 종료 코드 0 = 바꿈·이미 최신·확인 성공, 1 = 실패(공개 릴리스 없음, 확인 실패, 거절,
   묻지 않음, 외부 링크 포함), 2 = 잘못된 옵션. 외부 링크(아래)는 묻기 전·받기 전에 거절한다 (D44 ⑥). 실패 안내는 둘로 나눈다 (`update_cli::Fail`): 아무것도 바꾸지 않았으면
-  "지금 버전을 그대로 둡니다", cargo가 이미 실행 파일을 바꾼 뒤의 실패면 무엇이 바뀌었는지와 `lmp.prev`·`--rollback`을 알린다.
+  "지금 버전(0.3.2)을 그대로 둡니다.", cargo가 이미 실행 파일을 바꾼 뒤의 실패면 무엇이 바뀌었는지와 `lmp.prev`·`--rollback`을 알린다.
+- **출력 (D62)**: 지금 버전, 진행 단계, 결과만 쓴다. 성공하면 아래가 전부다 (cargo 방식은 `받는 중…` 대신
+  `소스로 빌드 중 (cargo install, 몇 분 걸릴 수 있습니다)…`이고 cargo는 `--quiet`라 오류만 직접 쓴다):
+
+  ```
+  Let Me Prompt 업데이트 (지금 0.3.2)
+    최신 버전 확인 중… 0.3.3
+    업데이트할까요? (0.3.2 → 0.3.3) [y/N] y
+    받는 중…
+    설치 중…
+  업데이트 성공: 0.3.2 → 0.3.3
+  되돌리려면: lmp update --rollback
+  ```
+
+  쓰지 않는 것: 설치 방식과 그 근거, API 대신 github.com 주소로 확인한 것(D56), 받은 주소, sha256 값, 건너뛰거나 확인한 빌드 출처 증명,
+  `lmp.prev`·설치 기록·`.desktop`·아이콘 경로, 새 실행 파일의 `--install --refresh` 출력(`참고:`·`오류:` 줄만 옮김, `update_cli::say_notes`),
+  "이미 떠 있는 창은…" 안내. 실패하면 `업데이트 실패: <무엇>`(`--check`는 `업데이트 확인 실패`, 되돌리기는 `되돌리기 실패`) 뒤에
+  한 줄에 한 가지씩 들여 쓴다 (`say_fail`: 오류 문자열의 첫 줄이 머리, 나머지 줄이 자세한 내용). 최신 버전 확인이 실패하면 물은 곳마다
+  `GitHub API: 서버 응답 403`·주소 한 줄, API의 403·429면 요청 한도 두 줄(`RATE_LIMIT_ADVICE`), 그다음 `github.com`도 같은 모양
+  (`update::LatestError`의 `tried`, `say_tried`). 받기·검사·설치 실패는 까닭, `주소:`(받은 파일), 명령(cargo·gh), `설치 방식: … (근거)`를 붙인다.
+  숫자 뒤 조사는 쓰지 않는다 (`업데이트할까요? (0.3.2 → 0.3.3)`, `새 버전이 있습니다: 0.3.3`).
 - 질문은 설치와 같은 `install::Ui::ask`(y/N). 표준 입력이 터미널이 아니고 `--yes`가 없으면 묻지 않고 바꾸지 않는다 (1, `--yes` 안내).
 
 ### 설치 방식 (UPD-2)
@@ -2179,8 +2199,9 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
   `$CARGO_INSTALL_ROOT/bin`·`$CARGO_HOME/bin`·`~/.cargo/bin`에 있음 → cargo / `~/.local/bin/lmp`가 `~/.cargo/bin/lmp`와 같은 내용
   → cargo / 그 밖에는 이 실행 파일의 빌드 방식.
 - `release`: 최신 공개 릴리스의 `lmp-x86_64-linux`(+ `.sha256`)를 받아 `~/.local/bin/lmp`를 바꾼다. x86_64가 아니면 안내.
-- `cargo`: `cargo install --git https://github.com/kost0806/let-me-prompt --tag <최신 태그> --locked --force --root <설치 폴더>`
-  (기준과 다른 점: `--tag`를 붙여 기본 브랜치 끝이 아니라 비교한 그 릴리스를 빌드한다). `cargo`는 PATH 또는 cargo bin 폴더에서
+- `cargo`: `cargo install --git https://github.com/kost0806/let-me-prompt --tag <최신 태그> --locked --force --quiet --root <설치 폴더>`
+  (기준과 다른 점: `--tag`를 붙여 기본 브랜치 끝이 아니라 비교한 그 릴리스를 빌드한다. `--quiet`는 진행 출력(Compiling …)과 경고를 숨기고
+  오류만 남긴다, D62. 실패하면 이 명령과 `--root`를 고른 근거를 안내에 붙인다). `cargo`는 PATH 또는 cargo bin 폴더에서
   찾고, 없으면 rustup·미리 빌드한 실행 파일 안내(1). 만든 실행 파일을 `--version`으로 확인한 뒤 `~/.local/bin/lmp`가 따로 있으면
   아래 교체 절차로 그것도 바꾼다. 태그는 cargo 인자가 되므로 `parse_release`가 모양(영숫자·`.-_+`, `-`로 시작 안 함)을 검사한다.
 - **cargo 설치 폴더 (`--root`, 리뷰 L7 c)**: 늘 `--root`를 줘서 cargo가 설치하는 곳과 `lmp update`가 읽는 곳(`<폴더>/bin/lmp`)을
@@ -2199,7 +2220,7 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
 - **외부 링크 (D42 ⑥, D44 ③⑥, 리뷰 L8)**: `lmp --install`은 링크를 만들지 않는다(실행 파일을 복사한다. cargo 설치도 `~/.cargo/bin/lmp`를
   `~/.local/bin/lmp`로 복사). 그래서 `~/.local/bin/lmp`가 심볼릭 링크면 stow·home-manager 같은 다른 도구가 만든 것으로 보고
   업데이트(방식과 상관없이)와 `--rollback`은 안내와 함께 1로 끝난다 (rename이 링크를 일반 파일로 바꿔 버리므로). 업데이트는 방식을
-  정한 직후, 받기 전·묻기 전에 거절하고, `--check`는 확인한 뒤 "이 설치는 lmp update로 바꿀 수 없습니다: …"를 알린다 (0).
+  정한 직후, 받기 전·묻기 전에 거절하고, `--check`는 확인한 뒤 "이 설치는 lmp update로 업데이트할 수 없습니다: …"를 알린다 (0).
   예외는 cargo 설치 폴더의 `bin/lmp`를 가리키는 링크(`cargo_link_target`): 업데이트(cargo가 대상을 바꿈)도 `--rollback`도 그 대상
   자리(정규화한 `…/bin/lmp`)에서 바꾸고 링크는 그대로 둔다 (`swap_path`). 그래서 업데이트 뒤 "되돌리려면: lmp update --rollback"
   안내가 그대로 맞는다. 판정은 `update_cli::is_foreign_link` 하나이고, 편집 창의 새 버전 알림도 이것으로 문구를 고른다 (D47, 아래 "편집 창 알림").
@@ -2222,9 +2243,10 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
   태그 모양(`check_tag`: `parse_release`와 같음)을 보고, 아니면 거절한다 (다른 저장소·호스트·대소문자, 뒤에 붙은 경로·`?`·`#`·`%`).
   자산 주소는 `expected_asset_url`로 만들고 크기는 모른다(아래 "크기 한도"). 둘을 합친 시간 한도는 그대로 (`lmp update` 20초, 편집 창 3초).
   다시 확인하지 않는 것: 주소 검사·연결·시간 초과·크기 한도·잘린 응답(서버가 답한 상태가 아님. 시험 주소가 진짜 github.com으로 새지 않게),
-  404(공개 릴리스 없음), 2xx 응답 내용의 오류. 둘 다 실패하면 API 오류(403·429면 요청 한도 안내)와 github.com 오류를 함께 알린다.
-  `lmp update`는 다시 확인했으면 "GitHub API로 확인하지 못했습니다: 서버 응답 403 (…)", 403·429면 `update::RATE_LIMIT_HINT`,
-  "API 대신 github.com의 최신 릴리스 주소로 확인했습니다."를 출력하고, 편집 창 확인은 같은 내용(`update::fallback_note`)을 로그에만 남긴다.
+  404(공개 릴리스 없음), 2xx 응답 내용의 오류. 둘 다 실패하면 API 오류(403·429면 요청 한도 안내)와 github.com 오류를 함께 알린다
+  (`update::LatestError`: 물은 곳·주소·`GetError`의 목록. `Display`는 로그용 한 줄).
+  `lmp update`는 github.com 주소로 확인에 성공하면 API가 실패한 것을 출력하지 않는다 (D62). 편집 창 확인은 그 사실(`update::fallback_note`,
+  403·429면 `update::RATE_LIMIT_HINT`)을 로그에만 남긴다.
   시험 모드(`LMP_UPDATE_URL`이 loopback)에서는 앞부분이 그 시험 주소의 `http://127.0.0.1:<포트>`다 (`download_origin`).
   참고한 것: Codex CLI의 설치 스크립트(`scripts/install/install.sh`)는 요청 한도가 없는 자체 정적 출처(`releases.openai.com/codex/channels/latest`)를
   먼저 읽고 실패하면 GitHub API로 넘어간다 ("GitHub API may be unavailable or rate limited"). lmp는 따로 둔 출처가 없어 github.com 주소가 그 역할을 한다.
@@ -2251,13 +2273,14 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
   - gh 버전별 (cli/cli 소스 태그별로 확인): `gh attestation`·`verify --repo`·`--cert-identity`는 2.49.0부터, `--signer-workflow` 2.52.0,
     `--hostname` 2.57.0, `--source-ref` 2.68.0부터. 그래서 앞의 셋만 쓴다. 호스트는 `GH_HOST`(gh의 `DefaultHost`가 읽음, 2.49부터)로 정한다.
   - `gh auth status`는 쓰지 않는다: 2.40~2.53은 토큰이 무효여도 0, 2.54부터는 그 호스트의 아무 계정이나 무효면 1이라 뜻이 버전마다 다르다.
-  - 건너뜀(알리고 바꿈, sha256은 늘 확인): gh가 PATH에 없음 / `gh --version` 첫 줄(`gh version X.Y.Z (…)`)이 2.49.0보다 낮음
+  - 건너뜀(말없이 바꿈, D62. sha256은 늘 확인): gh가 PATH에 없음 / `gh --version` 첫 줄(`gh version X.Y.Z (…)`)이 2.49.0보다 낮음
     (모르는 모양이면 verify를 해 본다) / verify 표준 오류의 첫 줄이 cobra의 `unknown command `·`unknown flag: `·`unknown shorthand flag: `
-    ("2.49 이상 필요". 첫 줄만 봐서 확인 실패 문구에 섞인 같은 말로는 건너뛰지 않음) / 종료 코드 4 ("로그인돼 있지 않아"). gh의 4는 `exitAuth`: 명령 실행 전 검사(`CheckAuth`)에서 환경 변수 토큰도
+    (오래된 gh. 첫 줄만 봐서 확인 실패 문구에 섞인 같은 말로는 건너뛰지 않음) / 종료 코드 4 (로그인 안 됨). 확인에 성공해도 알리지 않는다.
+    gh의 4는 `exitAuth`: 명령 실행 전 검사(`CheckAuth`)에서 환경 변수 토큰도
     저장된 호스트도 없을 때만 (2.49 `cmd/gh/main.go`, 2.89 `internal/ghcmd/cmd.go`. verify 안의 API 오류는 감싸져 1). 이 컨테이너의 gh 2.89에서
     인증 없이 4, 모르는 플래그·명령 1 확인.
-  - 그 밖의 실패(무효·만료 토큰의 HTTP 401, 증명 없음 404, 다른 워크플로·태그, 시간 초과)는 멈추고 gh의 `Error:` 줄(없으면 마지막 줄)과
-    `gh auth login`·`lmp update --skip-attestation`을 안내한다. `--skip-attestation`이면 gh를 부르지 않는다.
+  - 그 밖의 실패(무효·만료 토큰의 HTTP 401, 증명 없음 404, 다른 워크플로·태그, 시간 초과)는 멈추고 gh의 `Error:` 줄(없으면 마지막 줄),
+    실행한 명령, `gh auth login`·`lmp update --skip-attestation`을 안내한다. `--skip-attestation`이면 gh를 부르지 않는다.
 
 ### HTTP 클라이언트 (D38) — 시스템 `curl`/`wget` 실행
 
@@ -2353,26 +2376,29 @@ Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시�
   업데이트 시험만 가짜 서버(`fr_start`)와 `LMP_UPDATE_URL`. install.sh의 업데이트 시험은 PATH를 가짜 명령 + curl로 좁혀
   러너의 진짜 `gh`(GitHub 접속)·`cargo`가 끼지 않게 한다. CI(`ci.yml`)는 이 스크립트들과 `cargo test`만 돌리므로 GitHub에 접속하지 않는다.
 - 가짜 새 버전은 셸 스크립트(`fr_asset`: lmp 표식 주석, `--version` → `lmp 9.9.9`, 받은 인자를 `$HOME/fake-lmp.log`에).
-- `tests/install.sh` (+23개): `install_record`(기록 내용·폴더 0700·모르는 키·기록 없음 짐작·삭제), `update_latest`(이미 최신, 화면 없음,
-  요청 머리글), `update_replace`(교체·inode·0755·lmp.prev 0700·임시 파일로 --version·--refresh·셸/gsettings 안 건드림),
+- `tests/install.sh` (+23개): `install_record`(기록 내용·폴더 0700·모르는 키·삭제, 업데이트가 실패할 때만 설치 방식과 기록 없음 짐작 근거를
+  알림), `update_latest`(이미 최신, 화면 없음, 요청 머리글), `update_replace`(교체·inode·0755·lmp.prev 0700·임시 파일로 --version·--refresh·
+  셸/gsettings 안 건드림, 성공 출력 전체 비교 `expect_success`, D62),
   `update_sha_mismatch`, `update_version_fail`(--version 실패·버전 다름), `update_no_release`(404), `update_redirect`(허용 밖 호스트 거절,
   loopback 안 리다이렉트는 따라감, 시험 주소 검사), `update_rollback`(이전 없음, 묻지 않음, 되돌림과 맞바꿈, .desktop 다시 씀),
-  `update_foreign`(LAMMPS 보호), `update_d37`, `update_cargo`(가짜 cargo, `--tag`), `update_noninteractive`, `update_wget`(curl 없이),
+  `update_foreign`(LAMMPS 보호), `update_d37`, `update_cargo`(가짜 cargo, `--tag`·`--quiet`), `update_noninteractive`, `update_wget`(curl 없이),
   `update_attestation`(가짜 gh: 인자 `--repo`·`--cert-identity …release.yml@refs/tags/v9.9.9`와 `GH_HOST=github.com`, `auth status`·`--hostname`
-  등 안 씀, 만료 토큰 401·다른 증명 → 멈춤과 `gh auth login`·`--skip-attestation` 안내, 종료 코드 4 → 로그인 안내와 건너뜀, gh 2.45 → verify 안 부르고
-  건너뜀, 버전 모르는 gh의 unknown flag·unknown command → 건너뜀, `--skip-attestation` → gh 안 부름·sha256은 확인, gh 2.49로 성공, TMPDIR에 안 남음),
-  `update_cargo_inplace`(~/.local이 cargo 설치 폴더: `--root`, 덮어쓰기 전 lmp.prev와 되돌리기, cargo 뒤 버전 다름은 "이미 바뀜", cargo 실패는 "그대로"·lmp.prev 그대로),
+  등 안 씀, 만료 토큰 401·다른 증명 → 멈춤과 명령·`gh auth login`·`--skip-attestation` 안내, 종료 코드 4 → 말없이 건너뜀, gh 2.45 → verify 안 부르고
+  건너뜀, 버전 모르는 gh의 unknown flag·unknown command → 건너뜀, `--skip-attestation` → gh 안 부름·sha256은 확인, gh 2.49로 성공, 성공·건너뜀 모두
+  출처 증명을 출력하지 않음(D62), TMPDIR에 안 남음),
+  `update_cargo_inplace`(~/.local이 cargo 설치 폴더: `--root`, 덮어쓰기 전 lmp.prev와 되돌리기, cargo 뒤 버전 다름은 "이미 바뀜"과 명령·`--root` 근거·설치 방식,
+  cargo 실패는 "그대로"·lmp.prev 그대로),
   `update_cargo_prev`(따로 복사한 설치, 예전 lmp.prev: cargo가 다른 버전 → 실행 파일·lmp.prev 그대로, cargo 실패 → 그대로, cargo 도중 신호 →
   lmp.prev 그대로·써 둔 임시 이름만 남고 1시간 뒤 다음 실행이 지움, 성공하면 교체 직전에 옮김),
   `update_asset_url`(다른 저장소·태그·이름·호스트의 실행 파일 주소, 다른 sha256 주소: 받지 않음), `update_size`(curl·wget 각각: 끝없는 확인 응답·
   알린 크기보다 큰 실행 파일을 받는 도중에 끊음(서버가 보낸 양 < 32MiB, 끝까지 받으면 200MiB), Content-Length가 한도보다 큼, 알린 크기보다 작음),
-  `update_truncated`(curl·wget 각각: 잘려도 올바른 JSON, 잘린 실행 파일), `update_rate_limit`(D56, curl·wget 각각: API 403(GitHub 요청 한도 응답 본문) →
-  안내 세 줄과 github.com 주소 확인(`Accept: text/html`, 요청 수)·`--check`는 받지 않음·`--yes`로 교체, 429와 sha256 다름 → 그대로,
-  github.com이 릴리스 목록으로 넘김 → 공개 릴리스 없음, 다른 저장소의 태그로 넘김 → 받지 않음, github.com도 404 → 두 오류,
+  `update_truncated`(curl·wget 각각: 잘려도 올바른 JSON, 잘린 실행 파일과 그 주소), `update_rate_limit`(D56, curl·wget 각각: API 403(GitHub 요청 한도 응답 본문) →
+  github.com 주소 확인(`Accept: text/html`, 요청 수)·API 실패는 출력하지 않음(D62)·`--check`는 받지 않음·`--yes`로 교체(성공 출력 전체 비교), 429와 sha256 다름 → 그대로,
+  github.com이 릴리스 목록으로 넘김 → 공개 릴리스 없음, 다른 저장소의 태그로 넘김 → 받지 않음, github.com도 404 → 곳마다 응답·주소와 요청 한도 안내(`expect_lines`),
   잘린 API 응답·API 404 → github.com으로 가지 않음), `update_readonly`(설치 폴더 쓰기 불가, root면 nobody로: 그대로·lmp.prev 없음,
   cargo 방식은 "바뀌었고 … 그대로" 안내), `update_symlink`(stow 링크: release·되돌리기·cargo 모두 건드리지 않음, 확인·받기·묻기 전에 거절,
-  `--check`는 바꿀 수 없다고 알림, cargo 설치를 가리키는 링크는 cargo로 바꾸고 `--rollback`도 대상 자리에서·링크 그대로),
-  `update_keep_method`(새 실행 파일이 방식 cargo를 적어도 release 유지, 되돌린 뒤에도), `update_interrupted`(`--version` 단계에서 신호로 끝냄:
+  `--check`는 업데이트할 수 없다고 알림, cargo 설치를 가리키는 링크는 cargo로 바꾸고 `--rollback`도 대상 자리에서·링크 그대로),
+  `update_keep_method`(새 실행 파일이 방식 cargo를 적어도 release 유지, 되돌린 뒤에도, 이 빌드의 `--install --refresh`도 방식을 지킴), `update_interrupted`(`--version` 단계에서 신호로 끝냄:
   자식도 끝남, 남은 `.lmp.lmp-tmp.<pid>.<n>`·`lmp-update.<pid>.<ms>.<n>`은 1시간 전이면 두고 지난 뒤 지움, 살아 있는 pid·0700이 아닌 폴더·
   모양이 다른 이름은 둠). `update_redirect`의
   `http://127.0.0.2:1`은 연결 거절이 아니라 주소 검사 문구로 확인.

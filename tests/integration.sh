@@ -909,7 +909,7 @@ t_update_notice() {   # UPD-5: 첫 화면 뒤 백그라운드 확인 → 정보 
   EXTRA_ENV="LMP_UPDATE_CHECK=1 LMP_UPDATE_URL=$FR_URL/latest" start "$T/p.md" || return 1
   local t0=$SECONDS
   for i in $(seq 80); do grep -q '업데이트 확인 실패' "$T/log" && break; sleep 0.1; done
-  grep -q '업데이트 확인 실패: 시간 초과' "$T/log" || { echo "  시간 초과 로그 없음"; grep 업데이트 "$T/log" | tail -3; return 1; }
+  grep -q '업데이트 확인 실패: GitHub API: 시간 초과' "$T/log" || { echo "  시간 초과 로그 없음"; grep 업데이트 "$T/log" | tail -3; return 1; }
   (( SECONDS - t0 <= 6 )) || { echo "  시간 초과가 늦음 ($((SECONDS - t0))초)"; return 1; }
   [[ "$(grep -c '업데이트 알림' "$T/log")" == 1 ]] || { echo "  실패인데 알림"; return 1; }
   ! grep -q '안내 줄 상태: info' <(sed -n '/업데이트 확인 실패/,$p' "$T/log") || { echo "  실패인데 정보 상태"; return 1; }

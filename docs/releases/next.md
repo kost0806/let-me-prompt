@@ -1,6 +1,26 @@
-Let Me Prompt(`lmp`) {{tag}}: `lmp --install`의 안내에서 매번 나오던 LAMMPS 설명 줄을 뺀 버전입니다. 동작은 그대로입니다.
+Let Me Prompt(`lmp`) {{tag}}: `lmp --install`과 `lmp update`의 안내에서 필요 없는 말을 줄인 버전입니다.
 
 ## 고친 것
+- **업데이트 안내**: `lmp update`가 지금 버전, 진행 단계, 결과만 보여 줍니다.
+
+  ```
+  Let Me Prompt 업데이트 (지금 0.3.2)
+    최신 버전 확인 중… 0.3.3
+    업데이트할까요? (0.3.2 → 0.3.3) [y/N] y
+    받는 중…
+    설치 중…
+  업데이트 성공: 0.3.2 → 0.3.3
+  되돌리려면: lmp update --rollback
+  ```
+
+  - 받은 주소, sha256 값, `lmp.prev`·설치 기록·앱 목록 항목 경로, 설치 방식은 더 이상 보여 주지 않습니다.
+  - GitHub API가 요청 한도(403) 등으로 답해도 github.com 주소로 최신 버전을 확인했으면 따로 알리지 않습니다.
+  - `gh`가 없거나 로그인하지 않아 건너뛴 빌드 출처 증명도 알리지 않습니다. sha256은 늘 확인하고, 증명 확인이 실패하면 지금처럼 멈춥니다.
+  - 소스로 설치했으면 cargo의 진행 출력(`Compiling …`)을 숨기고 오류만 보여 줍니다.
+  - 실패하면 `업데이트 실패:` 다음에 무엇이 왜 안 됐는지 줄마다 나눠 알려 줍니다: 물어본 곳(GitHub API, github.com)마다 응답과 주소,
+    요청 한도로 보이면 그 설명, 받은 파일 주소, 실행한 cargo·gh 명령, 설치 방식과 그 근거, 지금 버전을 그대로 두었는지.
+  - `lmp update --rollback`도 같은 모양입니다 (`되돌리기 성공: 0.3.3 → 0.3.2`).
+  - 새 안내는 {{tag}}로 올린 뒤의 `lmp update`부터 나옵니다. {{tag}}로 올리는 이번 업데이트는 지금 설치된 버전의 안내로 나옵니다.
 - **설치 안내**: `VISUAL`에 절대 경로를 쓰는 까닭(분자동역학 프로그램 LAMMPS의 실행 파일도 이름이 `lmp`)을 설치할 때마다
   보여 주던 줄을 뺐습니다. LAMMPS가 없는 대부분의 환경에서는 필요 없는 안내였습니다. README와 홍보 페이지의 같은 설명도 뺐습니다.
 - `~/.local/bin/lmp`에 실제로 다른 프로그램이 있을 때는 지금처럼 덮어쓰지 않고 멈추며 "LAMMPS의 lmp일 수 있음"이라고 알려 줍니다.
@@ -36,8 +56,19 @@ v0.1.3 이상이면 `lmp update`로 올릴 수 있습니다.
 
 ---
 
-Let Me Prompt (`lmp`) {{tag}} drops a line that `lmp --install` printed every time. Behavior is unchanged.
+Let Me Prompt (`lmp`) {{tag}} trims the output of `lmp --install` and `lmp update`.
 
+- `lmp update` now prints only the current version, progress steps and the result (for example `업데이트 성공: 0.3.2 → 0.3.3`,
+  "update succeeded"). It no longer prints download URLs, the sha256 value, paths of `lmp.prev`, the install record or the desktop entry,
+  or the install method.
+- When the GitHub API refuses (for example a 403 rate limit) but the github.com release page answers, the update goes ahead without
+  mentioning the API failure. A skipped build-provenance check (no `gh`, or not logged in) is no longer announced either; sha256 is
+  always checked, and a failed provenance check still stops the update.
+- Source installs run `cargo install --quiet`, so only cargo's errors are shown instead of every `Compiling …` line.
+- On failure, `업데이트 실패:` ("update failed") is followed by one detail per line: each place asked (GitHub API, github.com) with its
+  response and URL, a rate-limit explanation when it looks like one, the download URL, the cargo or gh command that ran, the install
+  method and why it was chosen, and whether the current version was left in place. `lmp update --rollback` uses the same shape.
+- The new output starts with `lmp update` runs after you are on {{tag}}; the update that brings you to {{tag}} still prints the old output.
 - The installer no longer explains on every run why the `VISUAL` line uses an absolute path (the LAMMPS molecular dynamics package
   also ships a binary called `lmp`). Most systems have no LAMMPS, so the line was noise. The same remark is gone from the README and the website.
 - If `~/.local/bin/lmp` really is another program, the installer still stops without overwriting it and says it may be LAMMPS.
