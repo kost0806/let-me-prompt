@@ -786,7 +786,6 @@ fn run_install(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
     for a in shell.unwrap_or(Shell::Bash).alias_lines(gui) {
         ui.say(&format!("    {a}"));
     }
-    ui.say("  (`lmp` 대신 절대 경로를 씁니다: 분자동역학 프로그램 LAMMPS의 실행 파일도 이름이 lmp입니다.)");
 
     if o.no_shell {
         ui.say("  셸 설정은 건드리지 않았습니다 (--no-shell).");
