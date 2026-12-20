@@ -92,13 +92,13 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (333개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (356개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 python3 -I tests/release_version_test.py   # 릴리스 버전 계산(tools/release_version.py, D48·D51). cargo 빌드·시험 뒤에 (오프라인 cargo metadata, 리눅스 crate만: --filter-platform)
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (199개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개·찾기·바꾸기 7개·이미지 프로젝트 폴더 4개·글자 수 10개·경로 자동 완성 14개·긴 코드 블록 접기 9개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (213개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개·찾기·바꾸기 7개·이미지 프로젝트 폴더 4개·글자 수 10개·경로 자동 완성 14개·긴 코드 블록 접기 9개·실제 입력기 9개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -135,7 +135,12 @@ cargo test --release -- --ignored --nocapture bench   # 분석 모듈만 (순수
   (root가 아님·tmpfs 마운트 실패·xclip 없음 등: `diskfull_untouched`, `signal_diskfull_draft`. `tests/install.sh`의 `interactive`는 `script`가 없을 때).
   `std_fds_closed`는 `0<&- 1>&- 2>&-`로 띄우고 `/proc/<pid>/fd/0~2`가 `/dev/null`(또는 로그)인지 본다.
   `preedit_signal_during_wait`는 쓰기 권한 없는 파일에서 조합 중 `Ctrl+Enter` 직후 SIGTERM → 종료 코드 2.
-- IME(ibus-hangul)는 이 테스트로 검증되지 않는다. 조합 상태는 GTK 기본 입력기의 유니코드 입력(`Ctrl+Shift+U`)으로만 흉내 낸다 (아래 "조합 중 닫기").
+- **입력기**: 다른 테스트는 GTK 기본 입력기로 고정하고(`GTK_IM_MODULE=gtk-im-context-simple`) 조합 상태를 데드 키·유니코드 입력(`Ctrl+Shift+U`)으로
+  흉내 낸다 (아래 "조합 중 닫기"). 실제 입력기 테스트 `ime_ibus_*`·`ime_fcitx_*`(5a절)는 ibus + ibus-hangul + ibus-gtk4, fcitx5 + fcitx5-hangul +
+  fcitx5-frontend-gtk4, dbus-daemon(ibus는 dconf도)이 깔려 있을 때만 돌고 없으면 건너뛴다. 테스트마다 따로 세션 버스와 입력기 프로그램을 띄워
+  한글 모드로 두고(ibus `off-keys=''`, fcitx5 `ShareInputState=All`), 두벌식 `g k s`로 "한"을 조합한 채 ✕·`Ctrl+Enter`·기록 버튼·찾기 칸을 지나
+  확정이 reset 안에서 들어와 직접 넣지 않는지 본다. `ime_fcitx_unicode`는 `U+ac00`을 넣지 않는지 본다 (D62, 고치기 전 빌드에서 실패).
+  GNOME Wayland text-input은 여기서 돌릴 수 없다 (CHECKLIST).
 - **통합 테스트 좌표** (라이브 프리뷰 클릭 테스트): 창 기준(`xdotool mousemove --window`)으로 본문 글자는 x=26부터,
   14px 줄의 세로 가운데는 y ≈ 65 + 23.5 × 줄 번호 (Xvfb, 창 관리자 없음, Noto Sans CJK KR). 글꼴·여백·줄 높이를 바꾸면 다시 잴 것.
 - 디버그 스위치: `LMP_LOG_TAGS=1`(로그를 켰을 때 다시 칠할 때마다 버퍼 태그 상태를 남김, `preview_raw_line` 테스트가 씀.
