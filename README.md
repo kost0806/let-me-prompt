@@ -103,7 +103,6 @@ if test -n "$WAYLAND_DISPLAY$DISPLAY"; set -gx VISUAL "$HOME/.local/bin/lmp-note
 - **화면이 없으면(SSH) `lmp`**: lmp가 `vi` 같은 대체 에디터로 넘기는데(아래 "화면이 없을 때"), Claude Code가 GUI 에디터로
   보면 터미널을 넘겨주지 않아 대체 에디터가 제대로 동작하지 않습니다. 화면 판단은 lmp와 같습니다
   (`WAYLAND_DISPLAY`·`DISPLAY` 중 하나라도 비어 있지 않음).
-- 분자동역학 프로그램 LAMMPS의 실행 파일도 이름이 `lmp`라서, `lmp` 대신 절대 경로를 씁니다.
 - `VISUAL`은 git 커밋 메시지 등 다른 프로그램도 씁니다. Claude Code·Codex에서만 쓰려면 `VISUAL` 대신 별칭을 넣으세요:
 
   ```sh
