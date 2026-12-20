@@ -53,12 +53,16 @@ jobs:
           persist-credentials: false
       - name: 테스트에 필요한 패키지
         # tests/integration.sh: Xvfb, xdotool, xprop(x11-utils), import·convert(imagemagick), python3 + PIL,
-        # xclip(있으면 클립보드 확인), xsettingsd(있으면 창이 뜬 뒤 화면 배율 바꾸기 확인), 한글 글꼴.
+        # xclip(있으면 클립보드 확인), xsettingsd(있으면 창이 뜬 뒤 화면 배율 바꾸기 확인), 한글 글꼴,
+        # 실제 입력기 시험 ime_*(있으면 돔): ibus·ibus-hangul·ibus-gtk4, fcitx5·fcitx5-hangul·fcitx5-frontend-gtk4,
+        # 세션 버스(dbus-daemon), ibus 설정용 dconf·gsettings. dbus-x11은 넣지 않는다 (GLib이 버스를 스스로 띄워 GTK 경고가 남).
         # tests/install.sh: script(util-linux), zsh·fish는 있으면 씀.
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev \
-            xvfb xdotool x11-utils imagemagick fonts-noto-cjk python3-pil xclip xsettingsd zsh fish
+            xvfb xdotool x11-utils imagemagick fonts-noto-cjk python3-pil xclip xsettingsd zsh fish \
+            ibus ibus-hangul ibus-gtk4 fcitx5 fcitx5-hangul fcitx5-frontend-gtk4 \
+            dbus-daemon dconf-service dconf-gsettings-backend libglib2.0-bin
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-12)
         with:
           toolchain: 1.97.0

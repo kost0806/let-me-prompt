@@ -53,6 +53,9 @@ sudo apt-get install -y libgtk-4-dev          # GTK 4.14
 # 통합 테스트용
 sudo apt-get install -y xvfb xdotool imagemagick fonts-noto-cjk x11-utils
 sudo apt-get install -y xsettingsd             # 있으면: 창이 뜬 뒤 화면 배율 바꾸기 (table_grid_scale_live, 없으면 건너뜀)
+# 있으면: 실제 입력기 시험 ime_* (없으면 건너뜀). dbus-x11은 넣지 않는다 (GLib이 세션 버스를 스스로 띄워 모든 시험에 GTK 경고가 남)
+sudo apt-get install -y --no-install-recommends ibus ibus-hangul ibus-gtk4 fcitx5 fcitx5-hangul fcitx5-frontend-gtk4 \
+  dbus-daemon dconf-service dconf-gsettings-backend libglib2.0-bin
 ```
 
 - Rust edition 2024 (rustc 1.85 이상; 개발은 1.97에서 했다).
