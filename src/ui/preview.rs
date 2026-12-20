@@ -458,17 +458,16 @@ impl Preview {
 
         {
             let w = Rc::downgrade(&this);
-            // behavior의 처리기보다 먼저 불리므로 `state.composing()`은 아직 바뀌기 전 값이다.
-            view.connect_preedit_changed(move |v, s| {
+            this.state.ime.connect_changed(move |was, s| {
                 if let Some(p) = w.upgrade() {
                     if s.is_empty() {
                         p.schedule(); // 조합이 끝났다: 미뤄 둔 다시 칠하기 (MD-R5)
-                    } else if !p.state.composing() && p.scheduled.get() {
+                    } else if !was && p.scheduled.get() {
                         // 조합 시작인데 다시 칠하기가 밀려 있다 (예: 클릭 직후 바로 한글 입력):
-                        // 지금 칠해 커서 줄을 원문으로 만든 뒤 고정한다.
-                        p.render();
+                        // 지금 칠해 커서 줄을 원문으로 만든 뒤 고정한다 (조합 중에도 이번 한 번은 칠한다).
+                        p.render_now();
                     }
-                    v.queue_draw(); // 조합 글자 배경
+                    p.view.queue_draw(); // 조합 글자 배경
                 }
             });
         }
@@ -1113,6 +1112,11 @@ impl Preview {
         if self.state.composing() {
             return;
         }
+        self.render_now();
+    }
+
+    /// 조합 중인지 보지 않고 다시 칠한다 (조합이 막 시작될 때 밀려 있던 다시 칠하기, [`Self::render`]).
+    fn render_now(&self) {
         let t0 = Instant::now();
         let buffer = self.view.buffer();
         let Ok(mut inner) = self.inner.try_borrow_mut() else {

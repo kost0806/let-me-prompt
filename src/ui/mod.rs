@@ -18,6 +18,7 @@ mod icons;
 mod image_decode;
 mod image_input;
 mod image_thumbs;
+mod ime;
 mod keys;
 mod launch;
 mod path_complete;
@@ -49,7 +50,6 @@ use self::hintbar::HintBar;
 use self::history_panel::{HistoryPanel, Reuse};
 use self::icons::Icon;
 
-/// 조합 중 저장 종료할 때 입력기의 확정을 기다리는 최대 시간 (EXIT-9).
 /// 닫을 때 진행 중인 이미지 저장을 기다리는 최대 시간 (D33).
 const IMAGE_SAVE_WAIT: Duration = Duration::from_secs(2);
 /// 저장하고 닫으려는데 이미지 저장이 2초 안에 끝나지 않았을 때 (D33). 창은 닫지 않는다.
@@ -897,7 +897,7 @@ impl Editor {
         }
         // 편집 영역에서 조합 중이었으면 먼저 확정하고, 확정이 들어온 뒤에 패널을 열어 검색 창에 포커스를 준다 (D43 ⑪, D45 ③).
         // GNOME Wayland text-input은 늦게 온 확정을 그때 포커스가 있는 위젯에 넣으므로, 먼저 검색 창에 포커스를 주면 확정이 검색 창으로 샌다.
-        // 그래서 조합 중일 때만 패널이 최대 PREEDIT_COMMIT_WAIT(150ms) 늦게 열린다. 기다리는 동안 패널이 없으므로 패널의 넣기·바꾸기도 없다.
+        // 그래서 조합 중일 때만 패널이 최대 확정 대기 시간(ime::COMMIT_WAIT, 150ms) 늦게 열린다. 기다리는 동안 패널이 없으므로 패널의 넣기·바꾸기도 없다.
         // 찾기 상자 칸에서 조합 중이면 그것도 먼저 칸에 확정한다 (패널 검색 창으로 새지 않게, EDIT-9).
         let w = Rc::downgrade(self);
         self.find.settle_then("기록 열기", move |_| {
@@ -1606,18 +1606,16 @@ impl Editor {
             return;
         }
         // 조합 중인 글자를 입력기에 확정시키고(reset), 확정이 버퍼에 들어올 때까지 잠깐 기다린다.
-        // 입력기가 확정하지 않고 지워 버리면 추적해 둔 조합 문자열을 직접 넣는다.
-        let mut preedit: Option<(u64, String)> = None;
-        if self.state.composing() && self.view.is_editable() {
-            let pending = self.state.preedit.borrow().clone();
-            let commits = self.state.commits.get();
-            crate::logging::log(&format!("조합 중 닫기: {pending:?} 확정 시도"));
-            self.view.reset_im_context();
+        // 입력기가 확정하지 않고 지워 버리면 추적해 둔 조합 문자열을 직접 넣는다 (ime::Settle).
+        let mut preedit = None;
+        if let Some(s) = self.state.ime.begin_settle(|p| {
+            crate::logging::log(&format!("조합 중 닫기: {p:?} 확정 시도"));
+        }) {
             if req == CloseRequest::Signal || req == CloseRequest::Panic {
                 // 신호 처리는 조합 확정을 기다리지 않는다.
-                self.insert_if_not_committed(commits, &pending);
+                s.finish();
             } else {
-                preedit = Some((commits, pending));
+                preedit = Some(s);
             }
         }
         if req == CloseRequest::Panic || (preedit.is_none() && self.image_input.pending() == 0) {
@@ -1646,17 +1644,13 @@ impl Editor {
             let req = if signal { CloseRequest::Signal } else { req };
             {
                 let mut p = preedit.borrow_mut();
-                if let Some((commits, pending)) = p.as_ref() {
+                if let Some(s) = p.as_ref() {
                     // 확정 판정은 입력기가 확정해 넣었는가로 본다 (글 비교가 아니라: 그사이 이미지 링크가 들어올 수 있음).
-                    let committed = ed.state.commits.get() != *commits;
-                    if (committed && !ed.state.composing())
-                        || signal
-                        || start.elapsed() >= behavior::PREEDIT_COMMIT_WAIT
-                    {
-                        ed.insert_if_not_committed(*commits, pending);
-                        *p = None;
-                    } else {
+                    if !(s.committed() || signal || s.expired()) {
                         return glib::ControlFlow::Continue;
+                    }
+                    if let Some(s) = p.take() {
+                        s.finish();
                     }
                 }
             }
@@ -1683,11 +1677,6 @@ impl Editor {
             ed.finish(req);
             glib::ControlFlow::Break
         });
-    }
-
-    /// 조합 중 닫을 때: 입력기가 `commits` 뒤로 확정해 넣지 않았으면 조합 문자열을 직접 넣는다.
-    fn insert_if_not_committed(&self, commits: u64, pending: &str) {
-        behavior::insert_if_not_committed(&self.view, &self.state, commits, pending);
     }
 
     fn finish(&self, req: CloseRequest) {

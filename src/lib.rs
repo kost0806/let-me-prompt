@@ -16,6 +16,7 @@ pub mod find;
 pub mod history;
 pub mod history_index;
 pub mod images;
+pub mod ime;
 pub mod install;
 pub mod lang;
 pub mod logging;
@@ -31,6 +32,8 @@ pub mod single;
 pub mod storage;
 pub mod syntax;
 pub mod table;
+#[cfg(test)]
+mod testutil;
 pub mod theme;
 pub mod timeutil;
 pub mod ui;
