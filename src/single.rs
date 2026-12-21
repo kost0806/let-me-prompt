@@ -212,11 +212,8 @@ mod tests {
     use std::os::unix::fs::DirBuilderExt;
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "lmp-single-test-{name}-{}-{}",
-            std::process::id(),
-            crate::timeutil::now_ms()
-        ));
+        // 맥의 임시 폴더는 이름이 길어 소켓 경로 한도(104바이트)에 걸리기 쉽다: 이름을 짧게.
+        let d = std::env::temp_dir().join(format!("lmp-st-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         d
     }

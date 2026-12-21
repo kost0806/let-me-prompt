@@ -315,7 +315,13 @@ mod tests {
         let mut cmd = Command::new("sh");
         cmd.arg("-c")
             .arg(format!(
-                "echo $$ $PPID $(ps -o sid= -p $$) > {}",
+                "echo $$ $PPID $(ps -o {}= -p $$) > {}",
+                // 맥의 ps에는 세션 번호가 없다. setsid는 프로세스 그룹도 새로 만든다.
+                if cfg!(target_os = "macos") {
+                    "pgid"
+                } else {
+                    "sid"
+                },
                 d.display()
             ))
             .stdin(Stdio::null())

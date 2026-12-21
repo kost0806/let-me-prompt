@@ -925,7 +925,13 @@ mod tests {
             l.icon,
             PathBuf::from("/h/.local/share/icons/hicolor/scalable/apps/lmp.svg")
         );
-        assert_eq!(l.bashrc, PathBuf::from("/h/.bashrc"));
+        // 맥의 터미널은 bash를 로그인 셸로 띄운다 (`bash_rc`).
+        let bash = if cfg!(target_os = "macos") {
+            "/h/.bash_profile"
+        } else {
+            "/h/.bashrc"
+        };
+        assert_eq!(l.bashrc, PathBuf::from(bash));
         assert_eq!(l.zshrc, PathBuf::from("/h/.zshrc"));
         assert_eq!(l.fish, PathBuf::from("/h/.config/fish/conf.d/lmp.fish"));
 
@@ -985,7 +991,7 @@ mod tests {
         }
     }
 
-    /// D50: 링크를 쓰는 줄은 화면 판단(fallback::has_display와 같은 두 변수)이 있을 때만 링크 이름을 쓴다.
+    /// D50: 링크를 쓰는 줄은 화면 판단(fallback::has_display와 같은 기준)이 있을 때만 링크 이름을 쓴다.
     /// 링크가 없으면 예전(v0.1.x)과 같은 한 줄.
     #[test]
     fn gui_lines() {
@@ -1001,11 +1007,11 @@ mod tests {
             let v = sh.visual_lines(true);
             assert_eq!(v.len(), 3);
             assert!(v[1].starts_with('#'));
-            assert!(v[2].contains("\"$WAYLAND_DISPLAY$DISPLAY\""));
+            assert!(v[2].contains(has_screen!()));
             assert!(v[2].contains(&format!("$HOME/.local/bin/{GUI_LINK_NAME}\"")));
             // Claude Code 별칭만 링크를 쓴다.
             let [claude, codex] = sh.alias_lines(true);
-            assert!(claude.contains(GUI_LINK_NAME) && claude.contains("$WAYLAND_DISPLAY$DISPLAY"));
+            assert!(claude.contains(GUI_LINK_NAME) && claude.contains(has_screen!()));
             assert!(!codex.contains(GUI_LINK_NAME));
             assert!(
                 !sh.alias_lines(false)

@@ -96,11 +96,15 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      # 단위 시험이 실패해도 화면 시험까지 돌린다: 한 번의 실행으로 모두 알 수 있게.
       - run: cargo build --locked --release
+        if: ${{ !cancelled() }}
+        id: build
       - name: 창·키·클립보드 (실제 화면)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: python3 -I tests/native.py window --lmp target/release/lmp --shots shots
       - name: 설치·삭제
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: python3 -I tests/native.py install --lmp target/release/lmp --shots shots
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
@@ -144,8 +148,11 @@ jobs:
       - run: cargo test --locked
         shell: msys2 {0}
       - run: cargo build --locked --release
+        if: ${{ !cancelled() }}
         shell: msys2 {0}
       - name: 묶음 만들기
+        if: ${{ !cancelled() }}
+        id: bundle
         run: |
           python -I tools/package_windows.py --exe target/release/lmp.exe --prefix "$env:MSYS2/ucrt64" --out lmp-x86_64-windows.zip
           if ($LASTEXITCODE) { exit 1 }
@@ -154,9 +161,10 @@ jobs:
           MSYS2: ${{ steps.msys2.outputs.msys2-location }}
       # 아래 시험은 MSYS2 밖에서, 푼 묶음의 실행 파일로 한다: 묶음에 빠진 DLL이 있으면 뜨지 않는다.
       - name: 창·키·클립보드 (실제 화면)
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         run: python -I tests/native.py window --lmp "unpacked lmp/bin/lmp.exe" --shots shots
       - name: 설치·삭제
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         run: python -I tests/native.py install --lmp "unpacked lmp/bin/lmp.exe" --shots shots
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}

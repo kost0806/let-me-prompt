@@ -2167,7 +2167,8 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    /// 맥·윈도우에는 이 장치가 없거나 다르다 (`platform::process::die_with_parent`).
+    #[cfg(target_os = "linux")]
     #[test]
     fn child_dies_with_parent_thread() {
         use std::os::unix::process::ExitStatusExt;
