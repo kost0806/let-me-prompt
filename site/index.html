@@ -182,13 +182,13 @@
     <div class="feature">
       <div>
         <h3><span class="ko">라이브 프리뷰와 표 렌더링</span><span class="en">Live preview with table grids</span></h3>
-        <p><span class="ko">커서가 있는 줄(코드 블록과 표는 블록 전체)만 원문으로, 나머지는 렌더링된 모양으로 보여 줍니다. 줄이 바뀌어도 커서는 같은 원문 위치에 있습니다.</span>
-          <span class="en">Only the cursor line (or the whole block for code and tables) is shown as raw Markdown; the rest is rendered. The cursor stays on the same source position as lines switch.</span></p>
+        <p><span class="ko">커서가 있는 줄(코드 블록은 블록 전체)만 원문으로, 나머지는 렌더링된 모양으로 보여 줍니다. 표는 커서가 들어가도 격자 그대로 칸 안에서 고칩니다. 줄이 바뀌어도 커서는 같은 원문 위치에 있습니다.</span>
+          <span class="en">Only the cursor line (or the whole block for code) is shown as raw Markdown; the rest is rendered. Tables stay a grid even with the cursor inside, and you edit them cell by cell. The cursor stays on the same source position as lines switch.</span></p>
         <ul>
           <li><span class="ko">제목, 굵게·기울임, 인라인 코드, 코드 블록</span><span class="en">Headings, bold/italic, inline code, code blocks</span></li>
           <li><span class="ko">목록과 체크박스 (상자를 누르면 체크)</span><span class="en">Lists and checkboxes (click the box to toggle)</span></li>
-          <li><span class="ko">GFM 표 렌더링</span><span class="en">GFM tables drawn as a grid</span></li>
-          <li><span class="ko">상단 바 표 버튼으로 열·행 수를 골라 빈 표 삽입. 표 안에서 <kbd>Tab</kbd>으로 칸 이동, <kbd>Enter</kbd>로 행 추가, 표 옆 막대로 행·열 추가·삭제</span><span class="en">Insert an empty table from the top-bar table button by picking columns and rows; inside a table, <kbd>Tab</kbd> moves between cells, <kbd>Enter</kbd> adds a row, and a small bar beside it adds or deletes rows and columns</span></li>
+          <li><span class="ko">GFM 표를 격자로 보여 주고 격자에서 바로 편집: 고치는 칸만 원문 글자로, 화살표로 칸 사이를 이동, 친 <code>|</code>는 <code>\|</code>로 저장</span><span class="en">GFM tables drawn as a grid and edited right in it: only the cell you edit shows raw text, arrow keys move between cells, and a typed <code>|</code> is saved as <code>\|</code></span></li>
+          <li><span class="ko">상단 바 표 버튼을 누르고 칸 격자에서 크기를 골라 빈 표 삽입. 표 안에서 <kbd>Tab</kbd>으로 칸 이동, <kbd>Enter</kbd>로 행 추가, 표 옆 막대로 행·열 추가·삭제</span><span class="en">Insert an empty table from the top-bar table button by picking its size on a grid of cells; inside a table, <kbd>Tab</kbd> moves between cells, <kbd>Enter</kbd> adds a row, and a small bar beside it adds or deletes rows and columns</span></li>
           <li><span class="ko">밝은·어두운 테마 (시스템 설정을 따르거나 직접 선택)</span><span class="en">Light and dark themes (follow the system or pick one)</span></li>
           <li><span class="ko">상태 표시줄 왼쪽에 <code>마크다운 · 12줄 · 340자</code>, 글을 선택하면 <code>(선택 25자)</code>도 (공백은 세고 줄바꿈은 세지 않음)</span><span class="en">Line and character counts on the left of the hint bar (<code>마크다운 · 12줄 · 340자</code>), plus the selection's count when text is selected (spaces count, line breaks do not)</span></li>
         </ul>
@@ -475,6 +475,7 @@
           <tr><td><kbd>@</kbd> + <span class="ko">글자</span><span class="en">letters</span></td><td><span class="ko">작업 폴더의 파일 경로 선택: <kbd>↑</kbd>/<kbd>↓</kbd> 선택, <kbd>Enter</kbd>·<kbd>Tab</kbd> 넣기, <kbd>Esc</kbd> 목록만 닫기</span><span class="en">Pick a file path from the working directory: <kbd>↑</kbd>/<kbd>↓</kbd> to choose, <kbd>Enter</kbd> or <kbd>Tab</kbd> to insert, <kbd>Esc</kbd> closes just the list</span></td></tr>
           <tr><td><kbd>Tab</kbd> <kbd>Shift+Tab</kbd></td><td><span class="ko">들여쓰기·내어쓰기 (표 안에서는 다음·이전 칸, 마지막 칸의 <kbd>Tab</kbd>은 행 추가)</span><span class="en">Indent / outdent (inside a table: next / previous cell; <kbd>Tab</kbd> in the last cell adds a row)</span></td></tr>
           <tr><td><kbd>Enter</kbd> <span class="ko">(표 안)</span><span class="en">(in a table)</span></td><td><span class="ko">아래에 행 추가. 빈 마지막 행에서는 표를 끝냄</span><span class="en">Add a row below; on an empty last row, end the table</span></td></tr>
+          <tr><td><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <span class="ko">(표 안)</span><span class="en">(in a table)</span></td><td><span class="ko">칸 안에서 이동, 칸 끝에서는 옆 칸·위아래 행으로, 표 가장자리에서는 표 밖으로</span><span class="en">Move within the cell, to the next cell or row at its edge, and out of the table at the table's edge</span></td></tr>
         </tbody>
       </table>
     </div>

@@ -31,10 +31,38 @@ pub struct BlockColors {
     pub muted: gdk::RGBA,
     /// 찾기 결과 바탕 (EDIT-9).
     pub find: gdk::RGBA,
+    /// 격자 편집 (TBL-5): 선택 바탕, 캐럿, 조합 글자 바탕 (편집 영역과 같은 색).
+    pub sel: gdk::RGBA,
+    pub caret: gdk::RGBA,
+    pub preedit_bg: gdk::RGBA,
 }
 
 /// 블록에 칠할 찾기 결과 (EDIT-9): (단위 첫 줄부터 센 줄, 줄 안 원문 바이트 범위).
 pub type Marks = [(usize, std::ops::Range<u32>)];
+
+/// 격자 편집(TBL-5, D65)에서 원문으로 보이는 칸: 표 모델 행·열과 그 칸의 원문 글자(앞뒤 공백 뺀 것), 그 글자의 줄 기준 시작 바이트.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Active {
+    pub row: usize,
+    pub col: usize,
+    pub raw: String,
+    pub start: u32,
+}
+
+/// 격자 편집 상태를 그릴 것 ([`BlockView::draw_edit`]). 위치는 활성 칸 원문 글자 기준 바이트.
+pub struct CellEdit {
+    /// 캐럿 (선택이 있으면 선택의 움직이는 끝). `None`이면 캐럿이 활성 칸 밖(여러 칸 선택).
+    pub caret: Option<usize>,
+    /// 활성 칸 안 선택.
+    pub sel: Option<std::ops::Range<usize>>,
+    /// 다른 칸까지 걸친 선택 (찾기 결과처럼 칠함).
+    pub marks: Vec<(usize, std::ops::Range<u32>)>,
+    /// 조합 중인 글자 (캐럿 자리에 끼워 그림, MD-R5).
+    pub preedit: Option<String>,
+    /// 활성 칸의 지금 원문 글자가 격자를 만들 때와 다르면 그 글자: 조합 중에는 다시 칠하지 않으므로(MD-R5) 그사이 확정된 글자
+    /// (한글을 잇달아 칠 때)를 여기로 받아 그린다. 칸 크기는 조합이 끝나고 다시 칠할 때 맞는다.
+    pub text: Option<String>,
+}
 
 /// 블록 대체 표시물 하나. 좌표는 블록 왼쪽 위 기준 px.
 pub trait BlockView {
@@ -46,6 +74,23 @@ pub trait BlockView {
     fn draw_marked(&self, snap: &gtk::Snapshot, x: f32, y: f32, c: &BlockColors, marks: &Marks) {
         let _ = marks;
         self.draw(snap, x, y, c);
+    }
+    /// 격자 편집 상태(캐럿·선택·조합 글자)까지 그리기 (TBL-5). 격자가 아닌 블록은 찾기 결과만.
+    fn draw_edit(
+        &self,
+        snap: &gtk::Snapshot,
+        x: f32,
+        y: f32,
+        c: &BlockColors,
+        marks: &Marks,
+        edit: &CellEdit,
+    ) {
+        let _ = edit;
+        self.draw_marked(snap, x, y, c, marks);
+    }
+    /// 격자 테두리 상자 `(x, y, 너비, 높이)` (블록 왼쪽 위 기준 px). 격자가 아닌 블록은 `None` (표 도구 막대 자리, TBL-8).
+    fn grid_box(&self) -> Option<(f64, f64, f64, f64)> {
+        None
     }
     /// 블록 안 좌표 → 원문 위치 `(단위 첫 줄부터 센 줄, 줄 안 바이트)` (MD-R6).
     fn hit(&self, x: f64, y: f64) -> (usize, u32);
@@ -143,6 +188,8 @@ pub struct TableBlock {
     strike_h: f64,
     /// [`BlockView::fold_px`] 캐시.
     fold: RefCell<Option<FoldCache>>,
+    /// 원문으로 보이는 칸 (격자 편집, TBL-5): (행, 열).
+    active: Option<(usize, usize)>,
 }
 
 /// [`BlockView::fold_px`] 캐시: (줄마다 접은 높이, 줄마다 자리).
@@ -150,6 +197,8 @@ type FoldCache = (Rc<[i32]>, Rc<[i32]>);
 
 impl TableBlock {
     /// `avail`: 표에 쓸 수 있는 너비 px (`None`이면 제한 없음: 창 크기를 아직 모를 때).
+    /// `active`: 격자 편집 중인 칸 (TBL-5). 그 칸은 기호를 뺀 글자가 아니라 원문 글자를 그대로 보인다 (커서 줄이 원문인 것과
+    /// 같은 생각, MD-R2): 캐럿 자리 = 원문 위치라 기호 안쪽도 고칠 수 있다.
     pub fn build(
         table: &Table,
         first_line: usize,
@@ -157,6 +206,7 @@ impl TableBlock {
         base: &FontBase,
         accent: &gdk::RGBA,
         avail: Option<f64>,
+        active: Option<&Active>,
     ) -> Self {
         let k = base.size_px / 14.0;
         let m = Metrics {
@@ -176,11 +226,25 @@ impl TableBlock {
         for (ri, row) in table.rows.iter().enumerate() {
             let mut views = Vec::with_capacity(cols);
             for ci in 0..cols {
-                let cell = row.cells.get(ci).cloned().unwrap_or(Cell {
+                let mut cell = row.cells.get(ci).cloned().unwrap_or(Cell {
                     text: String::new(),
                     runs: Vec::new(),
                     src: row.len..row.len,
                 });
+                if let Some(a) = active.filter(|a| (a.row, a.col) == (ri, ci)) {
+                    // 원문 글자 하나의 1:1 조각: 클릭(`source_at`)·찾기 결과(`display_range`)가 그대로 원문 위치로 맞는다.
+                    cell.runs = if a.raw.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![crate::table::Run {
+                            text: 0..a.raw.len(),
+                            src: a.start,
+                            exact: true,
+                            style: 0,
+                        }]
+                    };
+                    cell.text = a.raw.clone();
+                }
                 let layout = pango::Layout::new(ctx);
                 layout.set_font_description(Some(if ri == 0 { &bold } else { &desc }));
                 layout.set_text(&cell.text);
@@ -255,6 +319,7 @@ impl TableBlock {
             strike_y,
             strike_h,
             fold: RefCell::new(None),
+            active: active.map(|a| (a.row, a.col)),
         }
     }
 
@@ -314,20 +379,15 @@ fn cell_attrs(cell: &Cell, mono: &str, accent: &gdk::RGBA) -> pango::AttrList {
 }
 
 impl TableBlock {
-    /// 격자 그리기: 머리글 배경 → 찾기 결과 바탕 → 글자 → 테두리.
-    fn paint(&self, snap: &gtk::Snapshot, x: f32, y: f32, c: &BlockColors, marks: &Marks) {
+    /// 셀 글자 아래에 원문 범위 `marks`를 `color`로 칠한다 (찾기 결과 EDIT-9, 여러 칸 선택 TBL-5).
+    fn paint_marks(
+        &self,
+        snap: &gtk::Snapshot,
+        (x0, y0): (f64, f64),
+        marks: &Marks,
+        color: &gdk::RGBA,
+    ) {
         let g = &self.grid;
-        let (x0, y0) = (x as f64, y as f64 + self.margin_top);
-        let w = g.width() as f32;
-        let h = g.height() as f32;
-        let rect = |rx: f64, ry: f64, rw: f64, rh: f64| {
-            graphene::Rect::new((x0 + rx) as f32, (y0 + ry) as f32, rw as f32, rh as f32)
-        };
-        // 머리글 배경 (TBL-1 "머리글 행 강조").
-        if g.row_y.len() > 1 {
-            snap.append_color(&c.head_bg, &rect(0.0, 0.0, w as f64, g.row_y[1] + 1.0));
-        }
-        // 찾기 결과 (EDIT-9): 셀 글자 아래에.
         for (rel, src) in marks {
             let Some(ri) = self.row_lines.iter().position(|(l, _)| l == rel) else {
                 continue;
@@ -345,11 +405,42 @@ impl TableBlock {
                         lh as f32,
                     );
                     snap.push_rounded_clip(&gtk::gsk::RoundedRect::from_rect(rr, 2.0));
-                    snap.append_color(&c.find, &rr);
+                    snap.append_color(color, &rr);
                     snap.pop();
                 }
             }
         }
+    }
+
+    /// 격자 그리기: 머리글 배경 → 찾기 결과·선택 바탕 → 글자(활성 칸은 조합 글자를 끼워) → 캐럿 → 테두리.
+    fn paint(
+        &self,
+        snap: &gtk::Snapshot,
+        x: f32,
+        y: f32,
+        c: &BlockColors,
+        marks: &Marks,
+        edit: Option<&CellEdit>,
+    ) {
+        let g = &self.grid;
+        let (x0, y0) = (x as f64, y as f64 + self.margin_top);
+        let w = g.width() as f32;
+        let h = g.height() as f32;
+        let rect = |rx: f64, ry: f64, rw: f64, rh: f64| {
+            graphene::Rect::new((x0 + rx) as f32, (y0 + ry) as f32, rw as f32, rh as f32)
+        };
+        // 머리글 배경 (TBL-1 "머리글 행 강조").
+        if g.row_y.len() > 1 {
+            snap.append_color(&c.head_bg, &rect(0.0, 0.0, w as f64, g.row_y[1] + 1.0));
+        }
+        // 찾기 결과 (EDIT-9)·여러 칸 선택 (TBL-5): 셀 글자 아래에.
+        self.paint_marks(snap, (x0, y0), marks, &c.find);
+        if let Some(e) = edit {
+            self.paint_marks(snap, (x0, y0), &e.marks, &c.sel);
+        }
+        // 격자 편집 중인 칸: 조합 글자를 끼운 레이아웃 (MD-R5)과 캐럿 자리 (원문 글자 기준 바이트).
+        let active = self.active.zip(edit);
+        let mut caret: Option<(f64, f64, f64)> = None;
         // 글자.
         for (ri, views) in self.rows.iter().enumerate() {
             for (ci, v) in views.iter().enumerate() {
@@ -357,7 +448,55 @@ impl TableBlock {
                 let (cx, cy, _, _) = g.content(ri, ci);
                 snap.save();
                 snap.translate(&graphene::Point::new((x0 + cx) as f32, (y0 + cy) as f32));
-                snap.append_layout(&v.layout, &c.text);
+                let mut layout = v.layout.clone();
+                if let Some((_, e)) = active.filter(|(rc, _)| *rc == (ri, ci)) {
+                    let base = e.text.as_deref().unwrap_or(&v.cell.text);
+                    if e.text.is_some() {
+                        let l = v.layout.copy();
+                        l.set_text(base);
+                        l.set_attributes(None);
+                        layout = l;
+                    }
+                    let len = base.len();
+                    let at = e.caret.map(|k| k.min(len));
+                    if let Some(sel) = &e.sel {
+                        let r = sel.start.min(len)..sel.end.min(len);
+                        for (lx, ly, lw, lh) in text_segments(&layout, r) {
+                            snap.append_color(
+                                &c.sel,
+                                &graphene::Rect::new(lx as f32, ly as f32, lw as f32, lh as f32),
+                            );
+                        }
+                    }
+                    let mut caret_at = at;
+                    if let (Some(pre), Some(k)) =
+                        (e.preedit.as_deref().filter(|p| !p.is_empty()), at)
+                    {
+                        let mut t = base.to_string();
+                        t.insert_str(k, pre);
+                        let l = v.layout.copy();
+                        l.set_text(&t);
+                        let attrs = pango::AttrList::new();
+                        let mut u = pango::AttrInt::new_underline(pango::Underline::Single);
+                        u.set_start_index(k as u32);
+                        u.set_end_index((k + pre.len()) as u32);
+                        attrs.insert(u);
+                        l.set_attributes(Some(&attrs));
+                        for (lx, ly, lw, lh) in text_segments(&l, k..k + pre.len()) {
+                            snap.append_color(
+                                &c.preedit_bg,
+                                &graphene::Rect::new(lx as f32, ly as f32, lw as f32, lh as f32),
+                            );
+                        }
+                        caret_at = Some(k + pre.len());
+                        layout = l;
+                    }
+                    if let Some(k) = caret_at {
+                        let r = layout.index_to_pos(k as i32);
+                        caret = Some((x0 + cx + px(r.x()), y0 + cy + px(r.y()), px(r.height())));
+                    }
+                }
+                snap.append_layout(&layout, &c.text);
                 for s in &v.strikes {
                     for (lx, ly, lw, _) in text_segments(&v.layout, s.clone()) {
                         snap.append_color(
@@ -383,6 +522,13 @@ impl TableBlock {
             snap.append_color(&c.border, &rect(0.0, *ry, w as f64, 1.0));
         }
         snap.append_color(&c.border, &rect(0.0, g.height() - 1.0, w as f64, 1.0));
+        // 캐럿 (편집 영역 캐럿과 같은 색·굵기 1px). GTK 캐럿은 숨긴 원문 줄 위에 있어 CSS로 숨긴다 (ui/preview.rs).
+        if let Some((cx, cy, ch)) = caret {
+            snap.append_color(
+                &c.caret,
+                &graphene::Rect::new(cx.round() as f32, cy as f32, 1.0, ch as f32),
+            );
+        }
     }
 }
 
@@ -392,11 +538,27 @@ impl BlockView for TableBlock {
     }
 
     fn draw(&self, snap: &gtk::Snapshot, x: f32, y: f32, c: &BlockColors) {
-        self.paint(snap, x, y, c, &[]);
+        self.paint(snap, x, y, c, &[], None);
     }
 
     fn draw_marked(&self, snap: &gtk::Snapshot, x: f32, y: f32, c: &BlockColors, marks: &Marks) {
-        self.paint(snap, x, y, c, marks);
+        self.paint(snap, x, y, c, marks, None);
+    }
+
+    fn draw_edit(
+        &self,
+        snap: &gtk::Snapshot,
+        x: f32,
+        y: f32,
+        c: &BlockColors,
+        marks: &Marks,
+        edit: &CellEdit,
+    ) {
+        self.paint(snap, x, y, c, marks, Some(edit));
+    }
+
+    fn grid_box(&self) -> Option<(f64, f64, f64, f64)> {
+        Some((0.0, self.margin_top, self.grid.width(), self.grid.height()))
     }
 
     fn hit(&self, x: f64, y: f64) -> (usize, u32) {
@@ -649,12 +811,24 @@ impl BlockCache {
         base: &FontBase,
         accent: &gdk::RGBA,
         avail: Option<i32>,
+        active: Option<&Active>,
     ) -> Option<Rc<dyn BlockView>> {
         match unit.kind {
             UnitKind::Table => {
                 let table = analysis.table(unit)?;
                 let g = self.generation;
-                if let Some(e) = self.map.get(&table.key) {
+                // 격자 편집 중인 칸(TBL-5)이 있으면 다른 표시물: 열쇠에 활성 칸(행, 열, 보이는 원문 범위)을 섞는다. 원문 범위는 같은 글이어도
+                // 커서 자리에 따라 다르다 (친 공백 위 커서, `table_edit::cell_span_at`).
+                let key = match active {
+                    Some(a) => {
+                        use std::hash::{Hash, Hasher};
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        (table.key, a).hash(&mut h);
+                        h.finish()
+                    }
+                    None => table.key,
+                };
+                if let Some(e) = self.map.get(&key) {
                     let fits = |a: Option<i32>| a.is_none_or(|a| e.natural <= a as f64);
                     if e.avail == avail || (fits(e.avail) && fits(avail)) {
                         e.used.set(g);
@@ -668,6 +842,7 @@ impl BlockCache {
                     base,
                     accent,
                     avail.map(|a| a as f64),
+                    active,
                 );
                 let natural = b.natural_width;
                 if crate::logging::enabled() {
@@ -680,7 +855,7 @@ impl BlockCache {
                 }
                 let block: Rc<dyn BlockView> = Rc::new(b);
                 self.map.insert(
-                    table.key,
+                    key,
                     Entry {
                         block: block.clone(),
                         avail,
@@ -758,6 +933,7 @@ mod tests {
             &base(),
             &gdk::RGBA::BLUE,
             avail,
+            None,
         )
     }
 
@@ -824,6 +1000,51 @@ mod tests {
         // 줄 위치.
         assert_eq!(b.line_y(0), Some(b.margin_top as i32));
         assert!(b.line_y(2).unwrap() > b.line_y(0).unwrap());
+    }
+
+    #[test]
+    fn active_cell_shows_raw_text() {
+        // 격자 편집 중인 칸(TBL-5)은 기호까지 원문 글자: 그 칸의 클릭은 원문 바이트로 바로 간다 (`**` 안쪽도).
+        let t = "| 환경 | **결과** |\n|:-|-:|\n| Chrome 131 | 재현됨 |\n";
+        let a = analyze(t, FileMode::Markdown);
+        let u = a.units.iter().find(|u| u.kind == UnitKind::Table).unwrap();
+        let head = t.lines().next().unwrap();
+        let start = head.find("**").unwrap();
+        let active = Active {
+            row: 0,
+            col: 1,
+            raw: "**결과**".into(),
+            start: start as u32,
+        };
+        let build = |act: Option<&Active>| {
+            TableBlock::build(
+                a.table(u).unwrap(),
+                u.lines.start,
+                &ctx(),
+                &base(),
+                &gdk::RGBA::BLUE,
+                None,
+                act,
+            )
+        };
+        let b = build(Some(&active));
+        let plain = build(None);
+        // 원문 글자(`**` 포함)가 보여 칸이 더 넓다.
+        let width = |b: &TableBlock| b.grid.content(0, 1).2;
+        assert!(width(&b) > width(&plain));
+        // 칸 왼쪽 끝 → 여는 `**` 앞 (기호를 뺀 칸이면 '결' 앞, `**` 뒤였다).
+        let (x, y, _, _) = b.grid.content(0, 1);
+        let (line, byte) = b.hit(x + 0.5, b.margin_top + y + 3.0);
+        assert_eq!((line, byte as usize), (0, start));
+        // 칸 오른쪽 끝 → 닫는 `**` 뒤.
+        let (x, y, w, _) = b.grid.content(0, 1);
+        let (_, byte) = b.hit(x + w - 0.5, b.margin_top + y + 3.0);
+        assert_eq!(byte as usize, start + "**결과**".len());
+        // 다른 칸은 그대로 (기호를 뺀 글자 → 원문 위치).
+        let (x, y, _, _) = b.grid.content(1, 0);
+        let (line, byte) = b.hit(x + 1.0, b.margin_top + y + 3.0);
+        assert_eq!(line, 2);
+        assert_eq!(&t.lines().nth(2).unwrap()[byte as usize..][..1], "C");
     }
 
     #[test]

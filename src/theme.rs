@@ -835,6 +835,19 @@ popover.lmp-tablepop > contents {{
 .lmp-tablepop-title {{
   font-weight: 600;
 }}
+.lmp-tablepop-size {{
+  color: {accent};
+  font-weight: 500;
+}}
+.lmp-tablepop-hint {{
+  color: {muted};
+  font-size: 11.5px;
+}}
+popover.lmp-tablepop.lmp-flat > contents {{
+  box-shadow: none;
+  border-radius: 0;
+  border: 1px solid {control_border};
+}}
 "#,
         bar_bg = p.bar_bg,
         find_border = p.find_border,
@@ -843,6 +856,8 @@ popover.lmp-tablepop > contents {{
         hint_sep = p.hint_sep,
         control_border = p.control_border,
         text = p.text,
+        accent = p.accent,
+        muted = p.muted,
     )
 }
 
@@ -967,6 +982,13 @@ textview.lmp-editor > text {{
 textview.lmp-editor > text > selection {{
   background-color: alpha({accent}, 0.25);
   color: {text};
+}}
+textview.lmp-editor.lmp-grid-edit,
+textview.lmp-editor.lmp-grid-edit > text {{
+  caret-color: transparent;
+}}
+textview.lmp-editor.lmp-grid-edit > text > selection {{
+  background-color: transparent;
 }}
 textview.lmp-editor:disabled > text {{
   color: {muted};

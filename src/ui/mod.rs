@@ -406,6 +406,7 @@ impl Editor {
             crlf,
         );
         table.attach_insert(&buttons.table);
+        table.set_palette(appearance.palette());
         // EDIT-10: 목록도 편집 영역 위에 겹쳐 뜬다 (포커스를 받지 않음).
         let path = (cfg.path_complete && mode == crate::markdown::FileMode::Markdown).then(|| {
             path_complete::PathComplete::attach(&view, &edit_area, &state, appearance.palette())
@@ -459,6 +460,7 @@ impl Editor {
                     if let Some(p) = &ed.path {
                         p.set_palette(ed.appearance.palette());
                     }
+                    ed.table.set_palette(ed.appearance.palette());
                     ed.window.queue_draw();
                     for b in queue_children(&ed.window) {
                         b.queue_draw();

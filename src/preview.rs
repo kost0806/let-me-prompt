@@ -911,6 +911,11 @@ impl Analysis {
         self.lines.len()
     }
 
+    /// 줄 내용의 바이트 범위 (줄 끝 문자 제외, 분석한 원문 기준).
+    pub fn line_bytes(&self, line: usize) -> Option<Range<usize>> {
+        self.lines.get(line).map(|l| l.start..l.end)
+    }
+
     /// 이 줄이 속한 여러 줄 단위 블록.
     pub fn unit_of(&self, line: usize) -> Option<&Unit> {
         self.info

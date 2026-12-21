@@ -1,9 +1,11 @@
-//! 표 넣기·편집 (TBL-6~8, D64) — GTK와 무관한 순수 모듈.
+//! 표 넣기·편집 (TBL-5~8, D64·D65) — GTK와 무관한 순수 모듈.
 //!
 //! - [`empty_table`]·[`insertion`]: 열(머리글 칸)·행 수로 만든 빈 표 원문과, 커서 줄에 따라 넣을 자리(앞뒤 빈 줄 포함).
 //! - [`parse_row`]: 표 줄 하나를 칸으로 나눈다 (줄 앞 접두 `> `·들여쓰기, 여는·닫는 파이프가 있는지).
 //! - 표 안 편집: [`tab`](다음·이전 칸), [`enter`](새 행 / 마지막 빈 행이면 표 끝내기), [`insert_row`]·[`delete_row`]·
 //!   [`insert_col`]·[`delete_col`]. 결과는 표 첫 줄 기준의 바꾸기 목록([`Change`])과 바꾼 뒤 커서 자리([`Plan`]).
+//! - 격자 편집 (TBL-5): 칸 안 범위([`cell_span_at`]), 커서 맞추기([`snap`]), 화살표([`step`]·[`extend`]), 지우기 경계([`erase`]),
+//!   칸에 넣을 글([`cell_text`]), 마우스 고르기([`select_at`]·[`drag_to`]). 표 넣기 격자 선택기 크기([`pick_view`] 등).
 //!
 //! 원칙 (INT-5): 사용자가 누른 동작이 바꾸는 자리만 바꾼다. 다른 칸의 글자·공백·정렬 표기는 그대로 둔다
 //! (열을 넣고 빼면 줄마다 그 칸 자리만 바뀐다). 위치는 모두 **줄 시작 기준 바이트**이고, 줄 끝 문자는 줄에 넣지 않는다.
@@ -11,10 +13,44 @@
 
 use std::ops::Range;
 
-/// 표 삽입 창의 열(머리글 칸) 수 범위.
+/// 표 삽입 격자 선택기로 고를 수 있는 열(머리글 칸) 수 범위.
 pub const COLS: Range<usize> = 1..21;
-/// 표 삽입 창의 행(머리글 아래 행) 수 범위.
+/// 표 삽입 격자 선택기로 고를 수 있는 행(머리글 아래 행) 수 범위.
 pub const ROWS: Range<usize> = 1..51;
+
+/// 표 삽입 격자 선택기 (TBL-6, D65 A안): 처음 보이는 칸 수 (열, 머리글 아래 행). 머리글 행은 따로 한 줄 더 보인다.
+pub const PICK_VIEW: (usize, usize) = (8, 5);
+/// 격자 선택기가 늘어나는 상한 (열, 행): 창이 화면을 넘지 않게. 행은 화살표로 이보다 더(최대 [`ROWS`]) 고를 수 있다.
+pub const PICK_VIEW_MAX: (usize, usize) = (20, 15);
+
+/// 고른 크기 `(열, 행)`에 맞춘 격자 선택기 크기: 고른 칸보다 한 칸씩 더 보여(가장자리에 닿으면 늘어남) 처음 크기 이상 상한 이하.
+pub fn pick_view((cols, rows): (usize, usize)) -> (usize, usize) {
+    (
+        (cols + 1).clamp(PICK_VIEW.0, PICK_VIEW_MAX.0),
+        (rows + 1).clamp(PICK_VIEW.1, PICK_VIEW_MAX.1),
+    )
+}
+
+/// 격자 선택기 화살표: 크기를 `(dx, dy)`만큼 바꾼다 ([`COLS`]·[`ROWS`] 안).
+pub fn pick_step((cols, rows): (usize, usize), dx: i32, dy: i32) -> (usize, usize) {
+    let f = |v: usize, d: i32, r: &Range<usize>| {
+        (v as i64 + d as i64).clamp(r.start as i64, r.end as i64 - 1) as usize
+    };
+    (f(cols, dx, &COLS), f(rows, dy, &ROWS))
+}
+
+/// 격자 선택기 안 칸 `(열 번호, 줄 번호)`(0부터, 줄 0은 머리글)이 뜻하는 크기: 머리글 줄을 가리키면 본문 1행.
+pub fn pick_at(col: usize, row: usize) -> (usize, usize) {
+    (
+        (col + 1).clamp(COLS.start, COLS.end - 1),
+        row.clamp(ROWS.start, ROWS.end - 1),
+    )
+}
+
+/// 격자 선택기 크기 글: "3열 × 머리글 + 2행".
+pub fn pick_label((cols, rows): (usize, usize)) -> String {
+    format!("{cols}열 × 머리글 + {rows}행")
+}
 
 /// 비어 있는 칸 (`|  |`): 커서는 두 공백 사이에 둔다 ([`cell_caret`]).
 const EMPTY_CELL: &str = "  ";
@@ -528,6 +564,320 @@ fn has_pipe(s: &str) -> bool {
     false
 }
 
+// ---- 격자 편집 (TBL-5, D65) -------------------------------------------------
+//
+// 표는 커서가 안에 있어도 격자로 보이고, 커서는 칸 글자 안에만 머문다. 버퍼 커서는 여전히 원문(숨긴 표 줄) 위에 있으므로,
+// 아래 규칙은 "원문 위치"로 말한다: 칸 안 범위([`cell_span`]), 엉뚱한 자리(파이프·여백·구분 줄)의 커서를 칸으로 맞추기([`snap`]),
+// 화살표 이동([`step`]), 칸 경계에서 멈추는 지우기([`erase`]), 칸에 넣을 글([`cell_text`]: `|` 이스케이프).
+
+/// 칸 안에서 커서가 머물 수 있는 범위: 앞뒤 공백·탭을 뺀 글자. 빈 칸이면 [`cell_caret`] 한 점 (`|  |`의 가운데).
+pub fn cell_span(line: &str, cell: &Range<usize>) -> Range<usize> {
+    let s = &line[cell.clone()];
+    let lead = s.len() - s.trim_start_matches([' ', '\t']).len();
+    let t = s.trim_matches([' ', '\t']);
+    if t.is_empty() {
+        let c = cell_caret(line, cell);
+        c..c
+    } else {
+        cell.start + lead..cell.start + lead + t.len()
+    }
+}
+
+/// 칸 안쪽: 칸(파이프 사이)에서 양 끝 여백을 한 칸씩 뺀 곳 (`| a |`의 `a`, `|  |`의 가운데 한 점). 그보다 안쪽 공백은
+/// 사용자가 친 것일 수 있다 ([`cell_span_at`]).
+fn inner(line: &str, cell: &Range<usize>) -> Range<usize> {
+    let b = line.as_bytes();
+    let (mut s, mut e) = (cell.start, cell.end);
+    if s < e && matches!(b[s], b' ' | b'\t') {
+        s += 1;
+    }
+    if s < e && matches!(b[e - 1], b' ' | b'\t') {
+        e -= 1;
+    }
+    s..e
+}
+
+/// 커서가 `byte`에 있을 때의 칸 안 범위: [`cell_span`]에, 커서가 칸 안쪽(파이프 옆 여백 한 칸씩을 뺀 곳) 앞뒤 공백 위에 있으면 그 자리까지 더한다.
+/// 단어 뒤에 공백을 친 바로 뒤(`| New  |`), 단어를 지운 뒤(`| Chrome  |`)의 커서가 글자 끝으로 끌려가지 않게 (끌려가면 다음
+/// 글자가 공백 앞에 붙는다). 여는·닫는 파이프 옆 여백 한 칸은 칸 밖이다.
+pub fn cell_span_at(line: &str, cell: &Range<usize>, byte: usize) -> Range<usize> {
+    let span = cell_span(line, cell);
+    let inn = inner(line, cell);
+    if inn.start <= byte && byte <= inn.end {
+        span.start.min(byte)..span.end.max(byte)
+    } else {
+        span
+    }
+}
+
+/// 격자에서 커서가 든 칸 ([`grid_cell`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GridCell {
+    /// 표 기준 줄 (구분 줄이 아닌 행).
+    pub line: usize,
+    /// 칸 번호 (격자 열).
+    pub cell: usize,
+    /// 칸 안 범위 ([`cell_span`]).
+    pub span: Range<usize>,
+}
+
+/// 줄 `line`의 칸 `cell`의 칸 안 범위. 격자 열 수(구분 줄 칸 수)를 넘는 칸은 격자에 보이지 않으므로 마지막 열로 줄인다.
+fn span_of(lines: &[&str], line: usize, cell: usize) -> Option<(usize, Range<usize>)> {
+    let row = parse_row(lines.get(line)?);
+    let n = row.cells.len().min(columns(lines));
+    let c = cell.min(n.checked_sub(1)?);
+    Some((c, cell_span(lines[line], &row.cells[c])))
+}
+
+/// 표 기준 줄 `rel`, 바이트 `byte`의 커서가 격자에서 든 칸. 구분 줄이면 머리글의 같은 자리 칸, 격자 열 수를 넘는 칸(GFM이
+/// 버리는 칸)이면 마지막 열. 칸이 없는 줄이면 `None`.
+pub fn grid_cell(lines: &[&str], rel: usize, byte: usize) -> Option<GridCell> {
+    if columns(lines) == 0 || rel >= lines.len() {
+        return None;
+    }
+    let row = parse_row(lines[rel]);
+    let at = cell_at(&row, byte);
+    let line = if rel == 1 { 0 } else { rel };
+    let (cell, mut span) = span_of(lines, line, at)?;
+    // 커서가 든 그 칸이면 사용자가 친 앞뒤 공백 위 커서도 칸 안이다 (구분 줄·격자 밖 칸은 아님).
+    if rel != 1 && cell == at {
+        span = cell_span_at(lines[rel], &row.cells[at], byte);
+    }
+    Some(GridCell { line, cell, span })
+}
+
+/// 커서를 칸 안으로 맞춘 자리 (표 기준 줄, 바이트). 이미 칸 안이면 그대로. 구분 줄이면 머리글 같은 자리 칸의 글자 끝.
+pub fn snap(lines: &[&str], rel: usize, byte: usize) -> Option<(usize, usize)> {
+    let g = grid_cell(lines, rel, byte)?;
+    if rel == 1 {
+        return Some((g.line, g.span.end));
+    }
+    Some((g.line, byte.clamp(g.span.start, g.span.end)))
+}
+
+/// 첫 머리글 칸 글자 맨 앞인가 (선택 없이). 격자에서는 줄 맨 앞에 커서를 둘 수 없으므로, 문서 맨 위 표에서 이 자리의
+/// `Enter`가 표 위에 빈 줄을 넣는다 (TBL-7: 표 위에 글을 쓰려고 줄을 띄울 때, D65).
+pub fn at_first_cell_start(lines: &[&str], rel: usize, byte: usize) -> bool {
+    rel == 0 && span_of(lines, 0, 0).is_some_and(|(_, span)| byte <= span.start)
+}
+
+/// 격자 안 커서 이동 키 ([`step`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Move {
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    WordLeft,
+    WordRight,
+}
+
+/// 커서 이동 결과.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Go {
+    /// 표 안 그 자리 (표 기준 줄, 바이트).
+    To(usize, usize),
+    /// 표 위로 나간다 (표 바로 위 줄 끝).
+    Above,
+    /// 표 아래로 나간다 (표 바로 아래 줄 처음).
+    Below,
+}
+
+/// 앞·뒤 행 (구분 줄은 건너뜀).
+fn row_before(line: usize) -> Option<usize> {
+    match line {
+        0 | 1 => None,
+        2 => Some(0),
+        l => Some(l - 1),
+    }
+}
+
+fn row_after(lines: &[&str], line: usize) -> Option<usize> {
+    let next = if line == 0 { 2 } else { line + 1 };
+    (next < lines.len()).then_some(next)
+}
+
+/// 칸 안 글자 수만큼 나아간 자리 (칸 끝을 넘지 않음).
+fn advance(line: &str, span: &Range<usize>, chars: usize) -> usize {
+    line[span.clone()]
+        .char_indices()
+        .nth(chars)
+        .map_or(span.end, |(i, _)| span.start + i)
+}
+
+fn is_space(c: char) -> bool {
+    c.is_whitespace()
+}
+
+/// 칸 안 단어 경계: 뒤로(`back`)는 공백을 건너고 단어 처음까지, 앞으로는 공백을 건너고 단어 끝까지 (GTK `Ctrl+←/→`처럼).
+fn word_edge(line: &str, span: &Range<usize>, byte: usize, back: bool) -> usize {
+    if back {
+        let s = &line[span.start..byte];
+        let t = s.trim_end_matches(is_space);
+        let w = t.trim_end_matches(|c: char| !is_space(c));
+        span.start + w.len()
+    } else {
+        let s = &line[byte..span.end];
+        let t = s.trim_start_matches(is_space);
+        let w = t.trim_start_matches(|c: char| !is_space(c));
+        span.end - w.len()
+    }
+}
+
+/// 격자 안 커서 이동. `←`·`→`는 칸 글자 처음·끝에서 앞·뒤 칸(행 끝이면 앞·뒤 행)으로 넘어가고, 표 처음·끝에서는 표 밖으로
+/// ([`Go::Above`]·[`Go::Below`]). `↑`·`↓`는 같은 열의 위·아래 행, 칸 안 글자 자리(글자 수)를 지키되 그 칸 글자 끝을 넘지 않는다.
+/// 행에 그 열 칸이 없으면(뒤 칸을 생략한 행) 그 행의 마지막 칸. `Home`·`End`는 칸 글자 처음·끝.
+pub fn step(lines: &[&str], rel: usize, byte: usize, mv: Move) -> Option<Go> {
+    let g = grid_cell(lines, rel, byte)?;
+    let text = lines[g.line];
+    let b = if rel == 1 {
+        g.span.end
+    } else {
+        byte.clamp(g.span.start, g.span.end)
+    };
+    let to = |l: usize, x: usize| Some(Go::To(l, x));
+    let cell_end = |l: usize, c: usize| span_of(lines, l, c).map(|(_, s)| s.end);
+    let cell_start = |l: usize, c: usize| span_of(lines, l, c).map(|(_, s)| s.start);
+    let last_cell = |l: usize| {
+        parse_row(lines[l])
+            .cells
+            .len()
+            .min(columns(lines))
+            .saturating_sub(1)
+    };
+    let prev = || match (g.cell, row_before(g.line)) {
+        (c, _) if c > 0 => to(g.line, cell_end(g.line, c - 1)?),
+        (_, Some(l)) => to(l, cell_end(l, last_cell(l))?),
+        (_, None) => Some(Go::Above),
+    };
+    let next = || match row_after(lines, g.line) {
+        _ if g.cell < last_cell(g.line) => to(g.line, cell_start(g.line, g.cell + 1)?),
+        Some(l) => to(l, cell_start(l, 0)?),
+        None => Some(Go::Below),
+    };
+    let vertical = |target: Option<usize>, out: Go| match target {
+        Some(l) => {
+            let chars = text[g.span.start..b].chars().count();
+            let (_, span) = span_of(lines, l, g.cell)?;
+            to(l, advance(lines[l], &span, chars))
+        }
+        None => Some(out),
+    };
+    match mv {
+        Move::Left if b > g.span.start => {
+            let c = text[..b].chars().next_back().map_or(1, char::len_utf8);
+            to(g.line, b - c)
+        }
+        Move::Left => prev(),
+        Move::Right if b < g.span.end => {
+            let c = text[b..].chars().next().map_or(1, char::len_utf8);
+            to(g.line, b + c)
+        }
+        Move::Right => next(),
+        Move::WordLeft if b > g.span.start => to(g.line, word_edge(text, &g.span, b, true)),
+        Move::WordLeft => prev(),
+        Move::WordRight if b < g.span.end => to(g.line, word_edge(text, &g.span, b, false)),
+        Move::WordRight => next(),
+        Move::Home => to(g.line, g.span.start),
+        Move::End => to(g.line, g.span.end),
+        Move::Up => vertical(row_before(g.line), Go::Above),
+        Move::Down => vertical(row_after(lines, g.line), Go::Below),
+    }
+}
+
+/// `Shift`을 누른 이동(선택 늘이기): 칸을 넘지 않는다. [`step`]이 다른 칸·표 밖으로 가면 이 칸 글자 처음(뒤쪽 이동)·끝(앞쪽 이동).
+pub fn extend(lines: &[&str], rel: usize, byte: usize, mv: Move) -> Option<(usize, usize)> {
+    let g = grid_cell(lines, rel, byte)?;
+    let back = matches!(mv, Move::Left | Move::Up | Move::Home | Move::WordLeft);
+    let edge = if back { g.span.start } else { g.span.end };
+    Some(match step(lines, rel, byte, mv)? {
+        Go::To(l, x) if l == g.line && (g.span.start..=g.span.end).contains(&x) => (l, x),
+        _ => (g.line, edge),
+    })
+}
+
+/// 마우스로 끌어 고른 선택의 움직이는 끝: 누른 자리(`from`)의 칸을 넘지 않는다. 다른 칸·행으로 끌면 그쪽 칸 글자 끝·처음.
+/// 결과는 (표 기준 줄, 바이트). `from`이 칸 밖이면 `None`.
+pub fn drag_to(lines: &[&str], from: (usize, usize), to: (usize, usize)) -> Option<(usize, usize)> {
+    let g = grid_cell(lines, from.0, from.1)?;
+    let same = grid_cell(lines, to.0, to.1).is_some_and(|t| (t.line, t.cell) == (g.line, g.cell));
+    Some(if same {
+        (g.line, to.1.clamp(g.span.start, g.span.end))
+    } else if (to.0, to.1) > (from.0, from.1) {
+        (g.line, g.span.end)
+    } else {
+        (g.line, g.span.start)
+    })
+}
+
+/// 두 번 누르기: 칸 안 그 자리 단어 (공백으로 나눈 것). 세 번 누르기(`whole`): 칸 글자 전체. (표 기준 줄, 바이트 범위).
+pub fn select_at(
+    lines: &[&str],
+    rel: usize,
+    byte: usize,
+    whole: bool,
+) -> Option<(usize, Range<usize>)> {
+    let g = grid_cell(lines, rel, byte)?;
+    if whole {
+        return span_of(lines, g.line, g.cell).map(|(_, span)| (g.line, span));
+    }
+    let text = lines[g.line];
+    let b = byte.clamp(g.span.start, g.span.end);
+    let start = g.span.start
+        + text[g.span.start..b]
+            .trim_end_matches(|c: char| !is_space(c))
+            .len();
+    let end = b + text[b..g.span.end].len()
+        - text[b..g.span.end]
+            .trim_start_matches(|c: char| !is_space(c))
+            .len();
+    Some((g.line, start..end))
+}
+
+/// 지우기 키가 지울 범위 (줄 안 바이트, 선택이 없을 때). 칸 경계를 넘지 않는다: 칸 글자 처음에서 `Backspace`(`back`),
+/// 끝에서 `Delete`는 `None`(아무것도 지우지 않음 — 파이프를 지워 칸이 합쳐지지 않게). `word`면 단어 하나 (`Ctrl`).
+pub fn erase(
+    lines: &[&str],
+    rel: usize,
+    byte: usize,
+    back: bool,
+    word: bool,
+) -> Option<Range<usize>> {
+    if rel == 1 {
+        return None;
+    }
+    let g = grid_cell(lines, rel, byte)?;
+    let text = lines[g.line];
+    let b = byte.clamp(g.span.start, g.span.end);
+    match (back, word) {
+        (true, _) if b <= g.span.start => None,
+        (false, _) if b >= g.span.end => None,
+        (true, true) => Some(word_edge(text, &g.span, b, true)..b),
+        (false, true) => Some(b..word_edge(text, &g.span, b, false)),
+        (true, false) => Some(b - text[..b].chars().next_back().map_or(1, char::len_utf8)..b),
+        (false, false) => Some(b..b + text[b..].chars().next().map_or(1, char::len_utf8)),
+    }
+}
+
+/// 칸에 넣을 글 (입력·붙여넣기): 이스케이프되지 않은 `|`는 `\|`로(칸이 나뉘지 않게), 줄바꿈·탭은 공백 하나로, 끝의 줄바꿈은 뗀다
+/// (표 행은 한 줄이다). `before`는 넣을 자리 앞의 줄 글: 홀수 개 `\` 뒤의 `|`는 이미 글자다.
+pub fn cell_text(before: &str, text: &str) -> String {
+    let mut escaped = before.bytes().rev().take_while(|&c| c == b'\\').count() % 2 == 1;
+    let t = text.trim_end_matches(['\r', '\n']).replace("\r\n", "\n");
+    let mut out = String::with_capacity(t.len() + 2);
+    for c in t.chars() {
+        match c {
+            '|' if !escaped => out.push_str("\\|"),
+            '\n' | '\r' | '\t' => out.push(' '),
+            _ => out.push(c),
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    out
+}
+
 /// 계획을 줄 목록에 적용한 결과 (시험과 문서용; GTK 계층은 버퍼에 바로 적용한다).
 pub fn apply(lines: &[&str], plan: &Plan) -> Vec<String> {
     let mut out: Vec<String> = lines.iter().map(|l| (*l).to_string()).collect();
@@ -918,5 +1268,302 @@ mod tests {
                 text: "각".into()
             }
         );
+    }
+
+    /// `^`가 커서 자리인 표 줄들 → (줄들, (줄, 바이트)).
+    fn caret(src: &[&str]) -> (Vec<String>, (usize, usize)) {
+        let mut at = (0, 0);
+        let lines = src
+            .iter()
+            .enumerate()
+            .map(|(i, l)| match l.find('^') {
+                Some(b) => {
+                    at = (i, b);
+                    l.replacen('^', "", 1)
+                }
+                None => (*l).to_string(),
+            })
+            .collect();
+        (lines, at)
+    }
+
+    fn refs(v: &[String]) -> Vec<&str> {
+        v.iter().map(String::as_str).collect()
+    }
+
+    /// 이동 결과를 `^` 표시 줄로 (표 밖이면 "위"·"아래").
+    fn go(src: &[&str], mv: Move) -> String {
+        let (lines, (l, b)) = caret(src);
+        match step(&refs(&lines), l, b, mv).expect("칸") {
+            Go::To(l, b) => mark(&lines, (l, b)),
+            Go::Above => "위".into(),
+            Go::Below => "아래".into(),
+        }
+    }
+
+    const T: [&str; 4] = [
+        "| 이름 | 값 |",
+        "|---|:-:|",
+        "| **굵게** 글 |  |",
+        "| x | y |",
+    ];
+
+    #[test]
+    fn grid_spans_and_snap() {
+        let r = parse_row(T[2]);
+        assert_eq!(&T[2][cell_span(T[2], &r.cells[0])], "**굵게** 글");
+        // 빈 칸은 가운데 한 점.
+        let e = cell_span(T[2], &r.cells[1]);
+        assert_eq!((e.start, e.len()), (r.cells[1].start + 1, 0));
+        let t = T.map(|s| s);
+        // 파이프·여백 위 커서는 칸 글자 끝·처음으로.
+        assert_eq!(snap(&t, 0, 0), Some((0, 2)), "여는 파이프 → 첫 칸 처음");
+        assert_eq!(snap(&t, 0, 1), Some((0, 2)));
+        let after = "| 이름".len();
+        assert_eq!(
+            snap(&t, 0, after + 1),
+            Some((0, after)),
+            "뒤 여백 → 글자 끝"
+        );
+        assert_eq!(
+            snap(&t, 0, T[0].len()),
+            Some((0, T[0].len() - 2)),
+            "닫는 파이프 뒤 → 마지막 칸 끝"
+        );
+        // 구분 줄 → 머리글 같은 자리 칸 끝.
+        assert_eq!(snap(&t, 1, 6), Some((0, T[0].len() - 2)));
+        // 열 수를 넘는 칸(GFM이 버림)은 마지막 열.
+        let extra = ["| a | b |", "|---|---|", "| 1 | 2 | 3 |"];
+        assert_eq!(snap(&extra, 2, 11), Some((2, 7)));
+        assert_eq!(grid_cell(&extra, 2, 11).map(|g| g.cell), Some(1));
+        // 인용 안 표: 접두는 칸이 아니다.
+        let q = ["> | a | b |", "> |---|---|"];
+        assert_eq!(snap(&q, 0, 0), Some((0, 4)));
+        // 첫 머리글 칸 글자 맨 앞 (Enter = 표 위에 빈 줄). 빈 칸은 가운데 한 점이 맨 앞이다.
+        assert!(at_first_cell_start(&t, 0, 2));
+        assert!(!at_first_cell_start(&t, 0, 3));
+        assert!(!at_first_cell_start(&t, 2, 2), "본문 행은 아님");
+        assert!(at_first_cell_start(&q, 0, 4));
+        let empty = ["|  |  |", "| --- | --- |"];
+        assert!(at_first_cell_start(&empty, 0, 2));
+        assert!(!at_first_cell_start(&empty, 0, 5), "둘째 칸");
+        // 칸이 없는 표(구분 줄이 이상함)는 None.
+        assert_eq!(snap(&["| a |"], 0, 2), None);
+        assert_eq!(grid_cell(&["|", "|---|"], 0, 0), None);
+    }
+
+    #[test]
+    fn grid_left_right() {
+        // 칸 안은 글자 하나씩 (한글도 글자 단위).
+        assert_eq!(go(&["| 이^름 | 값 |", T[1]], Move::Right), "| 이름^ | 값 |");
+        assert_eq!(go(&["| 이^름 | 값 |", T[1]], Move::Left), "| ^이름 | 값 |");
+        // 칸 끝에서 → 다음 칸 처음, 칸 처음에서 ← 앞 칸 끝.
+        assert_eq!(go(&["| 이름^ | 값 |", T[1]], Move::Right), "| 이름 | ^값 |");
+        assert_eq!(go(&["| 이름 | ^값 |", T[1]], Move::Left), "| 이름^ | 값 |");
+        // 행 끝 → 다음 행 첫 칸 (구분 줄 건너뜀), 행 처음 ← 앞 행 마지막 칸.
+        assert_eq!(
+            go(&["| 이름 | 값^ |", T[1], "| a | b |"], Move::Right),
+            "| ^a | b |"
+        );
+        assert_eq!(
+            go(&["| 이름 | 값 |", T[1], "| ^a | b |"], Move::Left),
+            "| 이름 | 값^ |"
+        );
+        // 빈 칸으로 들어가고 나온다.
+        assert_eq!(
+            go(&[T[0], T[1], "| **굵게** 글^ |  |"], Move::Right),
+            "| **굵게** 글 | ^ |"
+        );
+        assert_eq!(
+            go(&[T[0], T[1], "| a | ^ |", "| x | y |"], Move::Right),
+            "| ^x | y |"
+        );
+        // 표 처음·끝에서는 표 밖으로.
+        assert_eq!(go(&["| ^이름 | 값 |", T[1]], Move::Left), "위");
+        assert_eq!(go(&[T[0], T[1], "| x | y^ |"], Move::Right), "아래");
+        // 여백 위 커서는 먼저 칸 안으로 맞춘 뒤 움직인다.
+        assert_eq!(go(&["^| 이름 | 값 |", T[1]], Move::Right), "| 이^름 | 값 |");
+        // 칸 처음·끝.
+        assert_eq!(
+            go(&[T[0], T[1], "| **굵^게** 글 |  |"], Move::Home),
+            "| ^**굵게** 글 |  |"
+        );
+        assert_eq!(
+            go(&[T[0], T[1], "| **굵^게** 글 |  |"], Move::End),
+            "| **굵게** 글^ |  |"
+        );
+        // 파이프 없는 줄(표 뒤에 붙은 행)도 칸 하나.
+        assert_eq!(
+            go(&["| a | b |", "|---|---|", "lazy^ 행"], Move::End),
+            "lazy 행^"
+        );
+    }
+
+    #[test]
+    fn grid_up_down() {
+        // 같은 열, 칸 안 글자 수를 지킨다.
+        assert_eq!(
+            go(&["| 이름 | 값 |", T[1], "| abc | d^ef |"], Move::Up),
+            "| 이름 | 값^ |"
+        );
+        assert_eq!(
+            go(&["| 이^름 | 값 |", T[1], "| abc | def |"], Move::Down),
+            "| a^bc | def |"
+        );
+        // 짧은 칸이면 그 칸 글자 끝.
+        assert_eq!(
+            go(&["| 이름 | 값 |", T[1], "| abcdef^ | x |"], Move::Up),
+            "| 이름^ | 값 |"
+        );
+        // 그 열 칸이 없는 행(뒤 칸 생략)은 마지막 칸.
+        assert_eq!(
+            go(&["| a | b^ |", "|---|---|", "| 1 |"], Move::Down),
+            "| 1^ |"
+        );
+        // 머리글 위, 마지막 행 아래는 표 밖. 구분 줄 위의 커서는 머리글로 여긴다.
+        assert_eq!(go(&["| ^a | b |", "|---|---|"], Move::Up), "위");
+        assert_eq!(
+            go(&["| a | b |", "|---|---|", "| 1^ | 2 |"], Move::Down),
+            "아래"
+        );
+        assert_eq!(
+            go(&["| a | b |", "|-^--|---|", "| 1 | 2 |"], Move::Down),
+            "| 1^ | 2 |"
+        );
+    }
+
+    #[test]
+    fn grid_words_and_extend() {
+        assert_eq!(
+            go(&["| 한 둘^ 셋 | x |", "|---|---|"], Move::WordLeft),
+            "| 한 ^둘 셋 | x |"
+        );
+        assert_eq!(
+            go(&["| 한 ^둘 셋 | x |", "|---|---|"], Move::WordRight),
+            "| 한 둘^ 셋 | x |"
+        );
+        assert_eq!(
+            go(&["| 한 둘 셋^ | x |", "|---|---|"], Move::WordRight),
+            "| 한 둘 셋 | ^x |"
+        );
+        assert_eq!(
+            go(&["| 한 둘 셋 | ^x |", "|---|---|"], Move::WordLeft),
+            "| 한 둘 셋^ | x |"
+        );
+        // Shift: 칸을 넘지 않는다.
+        let (l, at) = caret(&["| ab^ | x |", "|---|---|", "| 1 | 2 |"]);
+        let l = refs(&l);
+        assert_eq!(extend(&l, at.0, at.1, Move::Right), Some((0, 4)));
+        assert_eq!(extend(&l, at.0, at.1, Move::Left), Some((0, 3)));
+        assert_eq!(extend(&l, at.0, at.1, Move::Down), Some((0, 4)));
+        assert_eq!(extend(&l, at.0, at.1, Move::Up), Some((0, 2)));
+        assert_eq!(extend(&l, at.0, at.1, Move::Home), Some((0, 2)));
+        assert_eq!(extend(&l, 0, 2, Move::Left), Some((0, 2)));
+    }
+
+    #[test]
+    fn grid_typed_spaces() {
+        // 단어 뒤에 공백을 친 바로 뒤: 커서는 그 자리 (글자 끝으로 끌려가면 다음 글자가 공백 앞에 붙는다).
+        let t = ["| New  | b |", "|---|---|"];
+        assert_eq!(
+            snap(&t, 0, 6),
+            Some((0, 6)),
+            "친 공백 뒤 커서는 칸 안 (그대로)"
+        );
+        assert_eq!(grid_cell(&t, 0, 6).map(|g| g.span), Some(2..6));
+        assert_eq!(
+            grid_cell(&t, 0, 4).map(|g| g.span),
+            Some(2..5),
+            "글자 안이면 공백을 빼고"
+        );
+        assert_eq!(
+            step(&t, 0, 6, Move::Right),
+            Some(Go::To(0, 9)),
+            "→는 다음 칸"
+        );
+        assert_eq!(step(&t, 0, 6, Move::Left), Some(Go::To(0, 5)));
+        assert_eq!(erase(&t, 0, 6, true, false), Some(5..6), "공백 지우기");
+        // 닫는 파이프 옆 여백 한 칸 뒤(파이프 앞)는 칸 밖: 글자 끝으로.
+        assert_eq!(snap(&t, 0, 7), Some((0, 5)));
+        assert_eq!(snap(&["| a |", "|---|"], 0, 4), Some((0, 3)));
+        // 빈 칸에 친 공백: 가운데 한 점부터 커서까지.
+        let e = ["|   |", "|---|"];
+        assert_eq!(grid_cell(&e, 0, 3).map(|g| g.span), Some(2..3));
+        assert_eq!(snap(&e, 0, 3), Some((0, 3)));
+        // 칸 전체 고르기(세 번 누르기)는 친 공백을 빼고.
+        assert_eq!(select_at(&t, 0, 6, true), Some((0, 2..5)));
+        // 여는 파이프 옆 여백 위 커서는 글자 처음으로.
+        assert_eq!(snap(&t, 0, 1), Some((0, 2)));
+    }
+
+    #[test]
+    fn grid_erase() {
+        let (l, (r, b)) = caret(&["| ab | ^cd |", "|---|---|"]);
+        let l = refs(&l);
+        // 칸 처음 Backspace, 칸 끝 Delete는 아무것도 지우지 않는다 (파이프 보호).
+        assert_eq!(erase(&l, r, b, true, false), None);
+        assert_eq!(erase(&l, r, b, false, false), Some(b..b + 1));
+        assert_eq!(erase(&l, r, b + 2, false, false), None);
+        assert_eq!(erase(&l, r, b + 2, true, false), Some(b + 1..b + 2));
+        // 단어 지우기도 칸 안에서.
+        let (l, (r, b)) = caret(&["| 한 둘^ | x |", "|---|---|"]);
+        let l = refs(&l);
+        assert_eq!(erase(&l, r, b, true, true), Some(b - "둘".len()..b));
+        assert_eq!(erase(&l, r, b, false, true), None);
+        // 빈 칸·구분 줄.
+        assert_eq!(erase(&["|  |", "|---|"], 0, 2, true, false), None);
+        assert_eq!(erase(&["|  |", "|---|"], 0, 2, false, false), None);
+        assert_eq!(erase(&["| a |", "|---|"], 1, 2, true, false), None);
+    }
+
+    #[test]
+    fn grid_cell_text() {
+        assert_eq!(cell_text("| a", "|"), "\\|");
+        assert_eq!(cell_text("| a\\", "|"), "|", "이미 \\ 뒤");
+        assert_eq!(cell_text("| a\\\\", "|"), "\\|", "\\\\ 뒤는 글자 \\ 다음");
+        assert_eq!(cell_text("", "a|b\\|c"), "a\\|b\\|c");
+        assert_eq!(cell_text("", "\\\\|"), "\\\\\\|");
+        assert_eq!(cell_text("", "줄1\r\n줄2\n\t끝\n"), "줄1 줄2  끝");
+        assert_eq!(cell_text("", "그냥"), "그냥");
+    }
+
+    #[test]
+    fn grid_mouse_selection() {
+        let t = ["| 한 둘 | xy |", "|---|---|", "| 1 | 2 |"];
+        let b = "| 한 ".len();
+        // 같은 칸 안으로 끌면 그 자리, 오른쪽 칸·아래 행으로 끌면 칸 끝, 왼쪽·위로 끌면 칸 처음.
+        assert_eq!(drag_to(&t, (0, b), (0, b + 3)), Some((0, b + 3)), "같은 칸");
+        assert_eq!(
+            drag_to(&t, (0, b), (0, t[0].len() - 3)),
+            Some((0, "| 한 둘".len()))
+        );
+        assert_eq!(drag_to(&t, (0, b), (2, 2)), Some((0, "| 한 둘".len())));
+        assert_eq!(drag_to(&t, (0, b), (0, 0)), Some((0, 2)));
+        // 단어·칸 전체.
+        assert_eq!(
+            select_at(&t, 0, b + 3, false),
+            Some((0, b.."| 한 둘".len()))
+        );
+        assert_eq!(select_at(&t, 0, 2, false), Some((0, 2..b - 1)));
+        assert_eq!(select_at(&t, 0, b, true), Some((0, 2.."| 한 둘".len())));
+        assert_eq!(
+            select_at(&t, 1, 3, true),
+            Some((0, 2.."| 한 둘".len())),
+            "구분 줄 → 머리글"
+        );
+    }
+
+    #[test]
+    fn picker_rules() {
+        assert_eq!(pick_view((3, 2)), PICK_VIEW, "처음 크기");
+        assert_eq!(pick_view((8, 5)), (9, 6), "가장자리에 닿으면 한 칸 더");
+        assert_eq!(pick_view((20, 50)), PICK_VIEW_MAX, "상한");
+        assert_eq!(pick_step((3, 2), 1, 0), (4, 2));
+        assert_eq!(pick_step((1, 1), -1, -1), (1, 1), "1보다 작아지지 않음");
+        assert_eq!(pick_step((20, 50), 1, 1), (20, 50), "상한 COLS·ROWS");
+        assert_eq!(pick_at(0, 0), (1, 1), "머리글 줄 → 본문 1행");
+        assert_eq!(pick_at(2, 3), (3, 3));
+        assert_eq!(pick_at(99, 99), (20, 50));
+        assert_eq!(pick_label((3, 2)), "3열 × 머리글 + 2행");
     }
 }

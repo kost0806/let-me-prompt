@@ -40,7 +40,8 @@ M1 MVP 중 1a(창·종료·저장·기록)와 1b(라이브 프리뷰, 이미지 
   모두 바꾸기 알림. 18절.
 - 편의 기능 넷 (D57~D60): `@` 파일 경로 자동 완성(EDIT-10, 19절), 이미지를 프로젝트 폴더에 저장(IMG-9, 15절),
   긴 코드 블록 접기(MD-14, 20절), 안내 줄 글자 수(WIN-7, 12절).
-- 표 넣기·편집 (TBL-6~8, D64): 상단 바 표 버튼으로 열·행 수를 골라 빈 표, 표 안 `Tab`·`Shift+Tab`·`Enter`, 행·열 넣기·지우기 막대. 21절.
+- 표 넣기·편집 (TBL-5~8, D64·D65): 표는 커서가 들어가도 격자 그대로 칸 안에서 편집(TBL-5, TBL-2 바꿈), 상단 바 표 버튼의 칸 격자 선택기로 빈 표,
+  표 안 `Tab`·`Shift+Tab`·`Enter`, 행·열 넣기·지우기 막대. 21절.
 
 아직 없는 것: TBL-4(표 정렬 명령, P2), IMG-8(P2),
 강조색 따라가기(CFG-5), 초성 검색(HIST-9 일부, P2).
@@ -93,13 +94,13 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (365개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (375개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 python3 -I tests/release_version_test.py   # 릴리스 버전 계산(tools/release_version.py, D48·D51). cargo 빌드·시험 뒤에 (오프라인 cargo metadata, 리눅스 crate만: --filter-platform)
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (209개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개·찾기·바꾸기 7개·이미지 프로젝트 폴더 4개·글자 수 10개·경로 자동 완성 14개·긴 코드 블록 접기 9개·표 넣기·편집 5개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (212개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개·찾기·바꾸기 7개·이미지 프로젝트 폴더 4개·글자 수 10개·경로 자동 완성 14개·긴 코드 블록 접기 9개·표 넣기·편집 8개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -182,7 +183,8 @@ src/
   find.rs        찾기 순수 로직: 원문에서 찾기(대소문자 접기), 다음·이전, 개수 문구, 선택으로 검색어, 상자에 가린 만큼 (EDIT-9, 18절)
   lang.rs        코드 블록 언어 표 (확장자·펜스 이름. 지금은 파일 넣기용 최소판, SYN-* 때 바뀜)
   table.rs       표 모델(셀 글자·원문 위치·정렬), 열 너비 맞추기, 격자 기하·클릭 판정, 원문 칸 맞춤 계산 (TBL-1~3)
-  table_edit.rs  표 넣기·편집 규칙: 빈 표 원문과 넣을 자리, 행 칸 나누기, Tab·Enter, 행·열 넣기·지우기의 바꾸기 목록 (TBL-6~8, 21절)
+  table_edit.rs  표 넣기·편집 규칙: 빈 표 원문과 넣을 자리, 격자 선택기 크기, 행 칸 나누기, Tab·Enter, 행·열 넣기·지우기의 바꾸기 목록,
+                 격자 칸 편집(칸 안 범위·커서 맞추기·화살표·지우기 경계·`|` 이스케이프·마우스 고르기) (TBL-5~8, 21절)
   single.rs      설정 창 하나만: 잠금 파일 + unix 소켓 (SET-1)
   editing.rs     리스트 이어쓰기·내어쓰기 규칙 (EDIT-6/7)
   lang.rs        코드 언어 목록과 이름 매핑: 펜스 정보 문자열·파일 경로 → Lang, 펜스 이름 (SYN-2, FILE-2)
@@ -217,9 +219,9 @@ src/
   ui/history_panel.rs 기록 패널 (HIST-3~6): 검색 창·목록(GtkListView)·읽기 전용 미리 보기·버튼
   ui/path_complete.rs `@` 경로 자동 완성 목록 (EDIT-10): 겹친 상자, 키·클릭으로 넣기, 작업 스레드 모으기 (19절)
   ui/find.rs       찾기·바꾸기 상자 (EDIT-9): 칸·버튼·키, 지금 결과 고르기, 바꾸기, 가린 결과 밀기 (18절)
-  ui/table_tools.rs 표 넣기 창(상단 바 표 버튼), 표 안 Tab·Enter, 표 도구 막대 (TBL-6~8, 21절)
+  ui/table_tools.rs 표 넣기 격자 선택기(상단 바 표 버튼), 표 안 키(Tab·Enter, 격자 화살표·지우기·`|`·붙여넣기), 표 도구 막대 (TBL-5~8, 21절)
   ui/preview.rs    라이브 프리뷰 GTK 계층: 바뀐 줄만 태그 다시 칠하기, 장식·블록 그리기, 체크박스·블록 클릭, 화면 튐 보정
-  ui/blocks.rs     블록 대체 표시물(BlockView)과 캐시, 표 격자(Pango 측정·그리기·클릭 → 원문 위치), 코드 접기 막대(FoldBar, 20절)
+  ui/blocks.rs     블록 대체 표시물(BlockView)과 캐시, 표 격자(Pango 측정·그리기·클릭 → 원문 위치, 격자 편집 활성 칸·캐럿·선택·조합 글자), 코드 접기 막대(FoldBar, 20절)
   ui/textview.rs   GtkTextView 하위 클래스 (snapshot_layer로 장식을 그림)
   ui/appearance.rs CSS 적용, 포털 color-scheme 조회·구독
   ui/icons.rs      시안 SVG를 cairo로 옮긴 아이콘
@@ -487,7 +489,7 @@ macOS·Windows를 지원하게 되면 이 두 곳에 그 OS의 구현을 더한�
   | 인용 | `>` 숨김, 왼쪽 여백 + 세로줄(깊이 3까지), 흐린 글자 |
   | 구분선 | `---`를 투명하게 두고 가로선 |
   | 링크 | 텍스트만 강조색 + 밑줄, `[`·`](url)` 숨김. 클릭해도 열지 않음(편집 위치로 커서만 감) |
-  | 표 | 커서 밖: 격자 (아래 "표 격자"). 커서 안: 단위 전체가 고정폭 13px 원문, 파이프는 보조 색, 칸 맞춤 (TBL-3) |
+  | 표 | 격자 (아래 "표 격자"). 커서가 들어가도 격자 그대로 칸 안에서 편집 (21절 "격자 편집"). 표 밖까지 걸친 선택·리스트 항목 안 표·아주 큰 표: 단위 전체가 고정폭 13px 원문, 파이프는 보조 색, 칸 맞춤 (TBL-3) |
   | 이미지 | 이미지만 있는 줄은 썸네일 (MD-12, 15절). 글 가운데 이미지는 원문 그대로. 설명 안의 강조는 해석하지 않음 |
   | git 메시지 | `COMMIT_EDITMSG` 등에서 `#` 줄은 주석(보조 색), 제목 아님 (INT-11). 같은 길이 공백으로 가린 사본을 파싱해 위치 유지 |
 - 강조 규칙은 pulldown-cmark(CommonMark) 그대로다. `**결과(예시)**를`처럼 닫는 `**` 앞이 문장 부호이고 뒤에 글자가 붙으면 굵게가 아니다
@@ -694,15 +696,15 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
    높이별 태그 묶음(`height_tags`, 이름 `lmp-blockh-N`)에서 꺼내 붙인다. 높이가 바뀌면(창 너비가 바뀌어 줄바꿈이 달라짐) 그 줄만 다시 칠한다.
 4. **그리기**: `paint`(BelowText)가 보이는 받침 줄마다 `line_yrange(받침 줄).y`, x = 그 줄 시작의 `iter_location().x`에 `draw`.
 5. **클릭** (MD-R6): 캡처 단계 `GestureClick`이 체크박스 다음으로 `block_at`을 본다. 블록 위면 `hit`으로 원문 위치를 얻어 `place_cursor` →
-   단위가 원문이 되고, 화면 튐 보정이 누른 행을 그 자리에 둔다 (`line_y`). 로그 "블록 클릭 → 줄:바이트".
+   이미지는 원문이 되고 화면 튐 보정이 누른 행을 그 자리에 둔다 (`line_y`). 표는 격자 그대로 그 칸을 편집한다 (21절 "격자 편집"). 로그 "블록 클릭 → 줄:바이트".
 6. 원문이 바뀔 때마다 분석은 다시 하지만 표시물은 캐시에서 나오므로, 표 밖 편집은 표를 다시 재지 않는다.
 
 **이미지 썸네일(IMG-5)**도 같은 방법이다 (`UnitKind::Image`, `ui/image_thumbs.rs`의 `ImageBlock`). 15절.
 **긴 코드 블록 접기(MD-14)**도 같은 방법이다 (`UnitKind::CodeBlock`, `Analysis::fold_code`, `ui/blocks.rs`의 `FoldBar`). 단위 전체가 아니라
 뒷부분(`Analysis::block_lines`)만 접는다. 20절.
 
-장단점: 버퍼·저장·실행 취소·검색을 전혀 건드리지 않고 위젯 수명·위치 동기화가 없다. 대신 격자 안 글자는 선택·스크린 리더에 드러나지 않는다
-(복사는 원문으로 됨). 접은 코드 블록의 가운데 줄은 `invisible`이라 GTK가 보이는 글자로 치지 않는다: 복사는 그 전에 다시 칠해 원문이 되게 했고,
+장단점: 버퍼·저장·실행 취소·검색을 전혀 건드리지 않고 위젯 수명·위치 동기화가 없다. 대신 격자 안 글자는 스크린 리더에 드러나지 않고,
+격자 편집의 캐럿·선택은 GTK가 아니라 우리가 그린다 (복사는 원문으로 됨, 21절). 접은 코드 블록의 가운데 줄은 `invisible`이라 GTK가 보이는 글자로 치지 않는다: 복사는 그 전에 다시 칠해 원문이 되게 했고,
 스크린 리더에는 빠진다 (20절).
 
 쓰지 말 것 — **child anchor(U+FFFC)**: 앵커를 넣고 빼는 것이 버퍼 편집이라 실행 취소 기록에 들어가거나(`begin_irreversible_action`이면 기록이 비워짐),
@@ -858,7 +860,8 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
     표 아래에서 ↑를 누르면 마지막 행이 아니라 받침 줄(머리글)로 간다. 줄 높이 배율(`line-height`)로 줄여도 0px이 되면 같다.
     접은 코드 블록(20절)은 가운데 줄에 쓰되 마지막 줄(닫는 펜스)은 남겨 ↑가 거기로 간다.
   - 보이는 영역 맨 위가 받침 줄이 아닌 표 줄이면 그리기(`paint`)는 받침 줄부터 훑는다 (격자를 그리는 장식은 받침 줄에만 있다).
-- 원문 ↔ 격자 전환은 다른 여러 줄 단위와 같다: 표 안 한 줄이라도 커서·선택이 걸치면 표 전체가 원문.
+- 원문 ↔ 격자 전환: 선택이 표 밖까지 걸치면 표 전체가 원문이다 (다른 여러 줄 단위와 같음). 커서·선택이 표 안에만 있으면 격자 그대로
+  칸을 편집한다 (21절 "격자 편집", D65). 리스트 항목 안 표는 커서가 들어가면 원문이다 (`table_edit::editable`).
 - **아주 큰 표 (D32)**: 200행(머리글 포함, 구분 줄 빼고) 또는 셀(행 × 열) 4,000개를 넘으면(`table::too_big`) 표 모델을 만들지 않는다.
   단위(`UnitKind::Table`)는 남고 `block`이 없어서 `resolve`가 커서 밖에서도 원문 모양(고정폭 + 파이프 기호 색)으로 칠하고,
   원문 칸 맞춤(TBL-3)도 재지 않는다 (셀마다 Pango 측정이라 표 크기에 비례해 느려지므로). 단위 테스트 `huge_table_stays_raw`, `too_big_limits`.
@@ -886,7 +889,7 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
 
 - 글자 자리 계산은 GTK 레이아웃을 묻는다. 장식이 많은 화면에서 그리기 비용이 조금 늘지만 보이는 줄만 훑는다.
 - 리스트 항목이 줄바꿈될 때 둘째 화면 줄의 내어쓰기(hanging indent)는 없다.
-- 격자 안 글자는 마우스로 선택할 수 없다 (누르면 원문이 된다). 스크린 리더에는 원문 줄이 접힌 상태로 남는다.
+- 격자 안 글자는 스크린 리더에 원문 줄이 접힌 상태로 남는다 (격자 편집 중인 칸도 같음).
 - 원문 표의 칸 맞춤은 줄바꿈이 생길 만큼 긴 행에서는 맞지 않을 수 있다 (줄바꿈된 줄은 그대로).
 - 표에서 커서를 옮겨 원문↔격자가 바뀌며 커서 줄 위치 고정이 아래 여백을 늘리는 프레임에 `Gtk-WARNING Trying to snapshot GtkGizmo … without a
   current allocation`이 한 번 나올 수 있다 (G2 L12 조사, 고치지 않음). 경고의 위젯은 스크롤 막대의 `trough`(GtkGizmo ← GtkRange ← GtkScrollbar ←
@@ -1873,10 +1876,10 @@ Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다.
 - 숨은 줄의 찾기 결과 위치는 막대의 개수로만 알 수 있다.
 - 접은 상태를 블록마다 기억하거나 손으로 접고 펴는 기능은 없다 (D59).
 
-### 21. 표 넣기·편집 (TBL-6~8, D64)
+### 21. 표 넣기·편집 (TBL-5~8, D64·D65)
 
-원문 표를 손으로 치지 않고 넣고 고치게 한다. 규칙은 `src/table_edit.rs`(순수), 버퍼에 적용·위젯은 `src/ui/table_tools.rs`(`TableTools`).
-버퍼는 늘 원문이고(1절) 바뀌는 바이트만 바꾼다 (INT-5).
+원문 표를 손으로 치지 않고 넣고 고치게 한다. 규칙은 `src/table_edit.rs`(순수), 버퍼에 적용·위젯은 `src/ui/table_tools.rs`(`TableTools`),
+격자 편집 그리기는 `src/ui/preview.rs`·`src/ui/blocks.rs`. 버퍼는 늘 원문이고(1절) 바뀌는 바이트만 바꾼다 (INT-5).
 
 - **표 범위**: 어느 줄부터 어느 줄까지가 표인지는 라이브 프리뷰의 문서 분석(`preview::Analysis::unit_of`, `UnitKind::Table`)으로 정한다.
   `ui::preview::Preview::unit_at`이 지금 분석을 돌려주고, 분석이 버퍼보다 늦으면(`text_dirty`, 입력 직후) `TableTools`가 그 자리에서
@@ -1892,14 +1895,46 @@ Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다.
   줄은 맨 앞·맨 뒤에 넣을 때 파이프를 더하고, 지운 뒤 파이프가 없어지는 줄은 `| … |`로 감싼다.
 - **넣기** (`empty_table`·`insertion`): D64 ②. 넣는 기준 줄은 커서가 여러 줄 단위(표, 밑줄 제목) 안이면 그 단위 마지막 줄, 아니면 커서 줄.
   코드 블록 안 판정은 분석의 `UnitKind::CodeBlock`(펜스 줄 포함)이다.
+- **격자 편집** (TBL-5, D65): 커서가 표 안이어도 표를 원문으로 바꾸지 않고 칸 안에서 편집한다. 버퍼 커서는 숨긴 표 원문 줄 위에 있고,
+  화면에만 칸 안 캐럿을 그린다.
+  - 상태: `Preview::render`가 `grid_state(삽입 줄, 삽입 바이트, 선택 끝 줄)`로 `GridEdit { lines, active: Active, line, span, snap }`를 정한다.
+    조건은 삽입·선택 끝이 같은 `UnitKind::Table` 단위 안, `table_edit::editable`, 표 모델이 있음(D32 큰 표가 아님). 그러면 원문 범위(`raw`)를
+    비워 표가 격자로 남는다. `grid`가 바뀌면(표·활성 칸) 그 표의 모든 줄을 다시 칠하고(받침 줄이 활성 칸을 섞은 표시물을 씀), 편집 영역에 CSS
+    클래스 `lmp-grid-edit`를 붙인다: GTK 캐럿(`caret-color`)과 선택 색을 투명하게. GTK 4.14는 캐럿 색을 `> text`가 아니라 `textview` 노드에서
+    읽으므로 둘 다에 준다. 그래서 진짜 캐럿 색은 글자 색이고, 칸 캐럿도 글자 색(`BlockColors::caret`)으로 그린다.
+  - 커서 맞추기: `table_edit::snap`이 칸 글자 밖 커서(줄 맨 앞·파이프·여백·구분 줄)를 가까운 칸 글자로 옮길 자리를 주고, `render`가 내부 상태를
+    놓은 뒤 선택이 없을 때만 `place_cursor`한다 (로그 `격자 편집: 커서를 칸 안으로 L:B`). 칸 안 범위는 `cell_span`(앞뒤 공백 뺀 글자, 빈 칸은 가운데
+    한 점)에 커서 자리를 더한 `cell_span_at`이다: 파이프 옆 여백 한 칸보다 안쪽 공백 위 커서는 그대로 둔다. 이것이 없으면 `New` 뒤에 친 공백 뒤
+    커서가 글자 끝으로 끌려가 다음 글자가 공백 앞에 붙었다 (`New York` → `NewYork `, 통합 시험 `table_grid_edit`의 `Ctrl+Backspace`가 잡음).
+  - 활성 칸 그리기: `BlockCache::get(..., active)`가 `Active { row, col, raw, start }`를 열쇠에 섞어 따로 만든 표시물을 준다. 그 칸은 기호를 뺀
+    글자 대신 원문 글자 `raw`를 런 하나(`exact`, 원문 시작 `start`)로 가져 `source_at`·`display_range`가 원문 바이트로 바로 간다. 칸 너비도 원문
+    글자로 잰다. `paint`가 `cell_edit`으로 `CellEdit { caret, sel, marks, preedit, text }`를 만들어 `draw_edit`에 넘긴다: 캐럿은 1px 막대
+    (`index_to_pos`), 칸 안 선택은 강조색 배경, 여러 칸에 걸친 선택은 찾기 결과처럼 줄마다 원문 범위(`marks`), 조합 중 글자는 레이아웃 사본에
+    끼워 밑줄 + 옅은 배경(MD-R5). 조합 중에는 다시 칠하지 않으므로(그사이 확정된 한글이 격자에 늦게 보임) `text`에 버퍼의 지금 칸 글자를 실어 그린다.
+  - 키 (`TableKey::Move`·`Erase`·`Pipe`, `grid_only`): 같은 갈고리(`EditState::table_keys`)에서 받는다. 처리 전에 `Preview::grid_editing()`이
+    밀린 다시 칠하기를 먼저 해(조합 중이 아니면) 맞춘 커서 자리에서 본다. 규칙은 `table_edit::step`(←→↑↓ Home End Ctrl+←→, `Go::To/Above/Below`),
+    `extend`(Shift: 칸 안에서만), `erase`(칸 경계면 `None` = 키를 먹음, 글자 하나는 GTK에 맡김, Ctrl 낱말은 직접 지움), `cell_text`(`|` → `\|`,
+    줄바꿈·탭 → 공백). 표 밖에서 `↑`·`↓`가 격자 표로 들어가면 `enter_grid`가 `Preview::grid_entry`로 같은 x의 칸 자리를 찾는다. 조합 중 지우기 키는
+    입력기에 맡기고, 다른 키는 확정 뒤(`key_after_settle`) 처리한다. `Tab`·`Enter`는 칸 안 선택이 있어도 표 규칙이다. 문서 맨 위 표의 첫 머리글 칸
+    맨 앞(`at_first_cell_start`) `Enter`는 `line_above_table`이 버퍼 맨 앞에 줄바꿈 하나를 넣는다.
+  - 붙여넣기: 편집 영역 `paste-clipboard` 신호(이미지 붙여넣기 다음에 이음)에서 격자면 기본 처리를 막고, 조합을 확정한 뒤 클립보드 글을 읽어
+    `grid_insert`(선택 지우기 + `cell_text` + `insert_interactive_at_cursor`, 사용자 동작 하나)로 넣는다.
+  - 마우스: 격자 클릭은 `hit`(활성 칸은 원문 바이트) → `place_cursor`, 두 번·세 번 누르기는 `select_in_cell`(`table_edit::select_at`),
+    끌기는 클릭과 묶은 `GestureDrag`(캡처 단계)가 `drag_select`(`table_edit::drag_to`: 누른 칸 안으로 줄임, 격자 밖이면 끈 방향으로 칸 끝·처음).
+  - 도구 막대 자리(`place`): 격자면 `Preview::table_box`(버퍼 좌표 격자 상자) 오른쪽 끝, 높이는 첫 본문 행 줄 위까지(머리글 행). 숨긴 줄의
+    줄 끝 x는 격자와 상관없어 쓰지 않는다.
 - **표 안 키** (`EditState::table_keys`): `behavior::attach_tab`의 편집 영역 캡처 키 처리기가 들여쓰기보다 먼저 부르는 갈고리(`KeyHook`).
   창 캡처 처리기(단축키·찾기·경로 목록)가 먼저 돌므로 경로 목록이 떠 있으면 그쪽 `Tab`·`Enter`가 이긴다. 조합 중(`state.composing()`)이면
   키를 멈추고 `image_input.settle_then("표 키", …)`로 확정한 뒤 같은 키를 처리한다. 확정 뒤 표 규칙이 없는 `Enter`(커서가 표 밖으로 나감 등)는
   `insert_interactive_at_cursor("\n")`로 줄바꿈을 넣는다 (키를 이미 먹었으므로). 표 안 `Tab`은 칸을 못 옮겨도(첫 칸 `Shift+Tab`) 늘 먹는다.
-- **넣기 창**: `attach_insert`가 `gtk::Popover`(CSS `lmp-tablepop`)를 상단 바 상자에 붙이고 `set_pointing_to`로 버튼을 가리킨다.
-  버튼에 붙이면 `can-focus` 거짓인 버튼 아래라 칸이 포커스를 받지 못했다 (키를 쳐도 편집 영역으로 감). 칸은 `GtkSpinButton` 둘
-  (`table_edit::COLS` 1~20, `ROWS` 1~50). `Enter`는 창의 캡처 키 처리기가 받는다: 칸의 `activate`는 친 숫자를 확정하는 첫 `Enter`에 오지 않았다
-  (GTK 4.14). 넣기 전에 `SpinButton::update`로 친 숫자를 값으로 만든다. 닫히면(`closed`) 편집 영역에 포커스를 돌려준다.
+- **넣기 창 (격자 선택기, D65 ⑤)**: `attach_insert`가 `gtk::Popover`(CSS `lmp-tablepop`)를 상단 바 상자에 붙이고 `set_pointing_to`로 버튼을
+  가리킨다 (`halign(Start)`: 버튼 왼쪽 끝에서 오른쪽으로 자람). 버튼에 붙이면 `can-focus` 거짓인 버튼 아래라 창 안 위젯이 포커스를 받지 못했다.
+  안은 제목 줄("표 삽입" + 강조색 크기 글), 포커스를 받는 `gtk::DrawingArea`(칸 20px, 간격 3px, `draw_pick`이 cairo로 둥근 칸), 안내 한 줄.
+  크기 규칙은 `table_edit::pick_view`(보이는 격자: 고른 크기 + 1, 8×5 ~ 20×15), `pick_step`(화살표, 열 1~20 · 행 1~50), `pick_at`(마우스 칸 →
+  크기, 머리글 줄은 본문 1행), `pick_label`. 마우스 움직임 → `pick_hover`, 누르기 → 넣기, 창의 캡처 키 처리기가 화살표·`Enter`·`Space`를 받는다.
+  합성기가 없으면(`gdk::Display::is_composited` 거짓) 화살표를 빼고 CSS `lmp-flat`(그림자·둥근 모서리 없이 테두리만): Xvfb에서 창 모서리가
+  검게 보였다. 열면 격자에 포커스를 주고, 배정이 끝난 첫 틱에 격자 왼쪽 위를 창 표면 좌표로 남긴다(`표 넣기 격자 자리`, 시험이 마우스로 누름).
+  닫히면(`closed`) 편집 영역에 포커스를 돌려준다. 색은 `set_palette`(테마가 바뀌면 다시).
   상단 바 버튼은 `ui/mod.rs`의 `attach_table`이 잇는다: 기록 패널이 열려 있으면 `PANEL_TABLE_NOTICE` 알림, 닫는 중·저장 중이면 무시,
   아니면 `toggle_insert`(조합 확정 → 코드 블록이면 `IN_CODE_NOTICE` 경고 → 창 열기).
 - **도구 막대**: 편집 영역 `gtk::Overlay`(찾기 상자·경로 목록과 같은 `edit_area`)에 얹은 `gtk::Box`(CSS `lmp-tablebar`), 버튼 여섯은
@@ -1909,25 +1944,34 @@ Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다.
   여백(`margin_start`·`margin_top`)으로 자리를 잡으므로 `measure` 값에서 여백을 뺀다. 찾기 상자가 열리면 `set_suppressed(true)`로 숨긴다.
 - **CSS** (`theme.rs` `table_css`): 막대는 찾기 상자와 같은 배경·테두리·그림자, 버튼 26×26, 흐린 버튼은 `hint_sep` 색. 아이콘은 `icons.rs`의
   `Icon::Table`(상단 바)과 `RowAbove`·`RowBelow`·`ColLeft`·`ColRight`·`RowDelete`·`ColDelete`(14px, 표 띠 + `+`/`×`).
-- **로그**: D64 ⑦. `표 도구 막대 버튼 위에_행=x,y …`는 막대 자리를 바꾼 뒤 레이아웃이 끝나(버튼 자리가 여백과 같아진 뒤) 한 번 남기는
+- **로그**: D64 ⑦, D65 ⑦. `표 도구 막대 버튼 위에_행=x,y …`는 막대 자리를 바꾼 뒤 레이아웃이 끝나(버튼 자리가 여백과 같아진 뒤) 한 번 남기는
   버튼 가운데 좌표로, `root.surface_transform()`을 더한 X 창 좌표다 (Xvfb에서 CSD 테두리 약 5px 차이). 통합 테스트가 이 값으로 누른다.
 
 #### 테스트
 
-- 단위 (`table_edit::tests`, 13개): `empty_table_shape`, `insertion_rules`(빈 줄·글 줄·문서 끝·CRLF), `parse_rows`(접두·이스케이프·여닫는 파이프),
+- 단위 (`table_edit::tests`, 22개): `empty_table_shape`, `insertion_rules`(빈 줄·글 줄·문서 끝·CRLF), `parse_rows`(접두·이스케이프·여닫는 파이프),
   `cells_and_carets`, `tab_moves`, `rows_insert_delete`, `enter_rules`(새 행·머리글 맨 앞·마지막 빈 행 끝내기·인용 접두), `editable_tables`(리스트 항목 안 표 거름),
-  `columns_insert`, `columns_insert_no_pipes`, `columns_delete`, `columns_delete_keeps_table`, `diff_keeps_bytes`. 바꾼 결과는 `apply`로 줄 목록에 적용해 비교한다.
-- 통합 (`tests/integration.sh`): `table_insert_button`(키보드로 창 → 2×1, 앞뒤 빈 줄, CRLF 문서 끝 줄, 버튼으로 닫기·다시 열기),
-  `table_insert_guard`(코드 블록 안·기록 패널 알림, `Ctrl+Z` 한 번), `table_keys`(Tab·Shift+Tab·마지막 칸 Tab·Enter·마지막 빈 행 Enter·머리글 맨 앞
-  Enter, 리스트 항목 안 표는 Tab 들여쓰기), `table_toolbar`(막대 버튼 여섯을 로그 좌표로 누름, 흐린 버튼, 찾기 상자가 열리면 숨김),
-  `table_preedit`(dead key 조합 중 Tab·Enter·막대 클릭이 조합을 확정한 뒤 처리, `LMP_TEST_LATE_COMMIT_MS=80` 늦은 확정).
+  `columns_insert`, `columns_insert_no_pipes`, `columns_delete`, `columns_delete_keeps_table`, `diff_keeps_bytes`, 격자 편집 `grid_spans_and_snap`
+  (칸 안 범위·맞추기·맨 위 첫 칸), `grid_typed_spaces`(친 공백 위 커서), `grid_left_right`, `grid_up_down`, `grid_words_and_extend`, `grid_erase`,
+  `grid_cell_text`, `grid_mouse_selection`, `picker_rules`. 바꾼 결과는 `apply`로 줄 목록에 적용해 비교한다.
+  `ui::blocks::tests::active_cell_shows_raw_text`: 활성 칸은 원문 글자(`**` 포함)로 재고, 그 칸 클릭은 원문 바이트로 간다.
+- 통합 (`tests/integration.sh`): `table_insert_button`(격자 선택기: 화살표 → 2×1과 `Enter`, 앞뒤 빈 줄, CRLF 문서 끝 줄, 버튼·`Esc`로 닫기·다시 열기,
+  마우스로 맨 오른쪽 칸·4×2 칸 위에 올리고 누르기), `table_insert_guard`(코드 블록 안·기록 패널 알림, `Ctrl+Z` 한 번),
+  `table_keys`(Tab·Shift+Tab·마지막 칸 Tab·Enter·마지막 빈 행 Enter·맨 위 표 첫 칸 앞 Enter, 칸 안 선택 + Tab은 칸 이동, 표 밖까지 고른 선택 + Tab은 들여쓰기),
+  `table_toolbar`(막대 버튼 여섯을 로그 좌표로 누름, 흐린 버튼, 찾기 상자가 열리면 숨김),
+  `table_preedit`(dead key 조합 중 Tab·Enter·막대 클릭이 조합을 확정한 뒤 처리, `LMP_TEST_LATE_COMMIT_MS=80` 늦은 확정),
+  `table_grid_edit`(칸 맞추기, `|` → `\|`, ←→↑↓로 칸·행 넘기, 칸 경계 Backspace·Delete, Ctrl+Backspace 뒤 공백, Shift+End, 표 밖으로 나가고 들어오기, 실행 취소),
+  `table_grid_paste`(여러 줄·탭·`|` 붙여넣기, 실행 취소 한 번), `table_grid_mouse`(두 번·세 번 누르기, 표 밖까지 끌기).
+  `table_grid_toggle`은 커서가 들어가도 격자, 표 밖까지 걸친 선택일 때만 원문(칸 맞춤)을, `table_indent_first_line`은 리스트 항목 안 표(원문)로 본다.
   막대 버튼은 `tb_click <이름> <로그 말>`(로그 `표 도구 막대 버튼`의 좌표를 누르고 `표 도구 <이름>` 로그를 기다림)로 누른다.
 
 #### 알려진 한계
 
-- 리스트 항목 안 표는 키·막대가 다루지 않는다 (D64 ⑥).
+- 리스트 항목 안 표는 격자 편집·키·막대가 다루지 않는다 (D64 ⑥, 커서가 들어가면 원문).
+- 격자 편집에서 `Delete`는 커서 뒤에 친 공백이 더 있어도 칸 글자 끝(`cell_span_at`의 끝)에서 멈춘다. 칸 앞에 친 공백은 활성 칸에 보이지 않는다
+  (GFM이 버리는 공백이라 원문에는 남는다).
 - 열을 넣고 빼도 다른 칸의 간격은 맞추지 않는다 (원문 칸 맞춤 TBL-3이 화면에서만 맞춤, 실제 정렬 TBL-4는 아직 없음).
-- 표 넣기 단축키가 없다. 실기기(GNOME Wayland + ibus-hangul)에서 넣기 창의 한글·숫자 입력과 조합 중 막대 클릭은 CHECKLIST로 본다.
+- 표 넣기 단축키가 없다. 실기기(GNOME Wayland + ibus-hangul)에서 격자 칸 한글 조합, 넣기 격자 선택기, 조합 중 막대 클릭은 CHECKLIST로 본다.
 
 ## 설치·배포 (5단계: INS-1~6, D27)
 

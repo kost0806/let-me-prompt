@@ -1,9 +1,10 @@
-//! 표 넣기·편집 (TBL-6·7·8, D64). 규칙은 [`crate::table_edit`]에 있고 여기서는 버퍼에 적용만 한다.
+//! 표 넣기·편집 (TBL-5~8, D64·D65). 규칙은 [`crate::table_edit`]에 있고 여기서는 버퍼에 적용만 한다.
 //!
-//! - 표 넣기 (TBL-6): 상단 바 표 버튼 → 열(머리글 칸)·행 수를 고르는 작은 창(`gtk::Popover`) → 커서 줄에 빈 표.
+//! - 표 넣기 (TBL-6): 상단 바 표 버튼 → 칸 격자에서 크기를 고르는 작은 창(`gtk::Popover`, 격자 선택기) → 커서 줄에 빈 표.
 //! - 표 안 키 (TBL-7): `Tab`·`Shift+Tab` 다음·이전 칸(마지막 칸에서 `Tab`은 새 행), `Enter` 아래에 새 행(마지막 행이 비었으면
 //!   표 끝내기). 편집 영역 키 처리([`EditState::table_keys`])가 들여쓰기보다 먼저 부른다. 조합 중이면 먼저 확정한다 (D43 ⑪).
-//! - 표 도구 막대 (TBL-8): 커서가 표 안(원문)에 있으면 표 머리글 오른쪽(자리가 없으면 표 위·아래)에 뜨는 버튼 여섯
+//! - 격자 편집 키 (TBL-5): 격자 칸 안 화살표·`Home`·`End`·지우기 경계·`|` 이스케이프·붙여넣기 (그리기는 `ui::preview`).
+//! - 표 도구 막대 (TBL-8): 커서가 표 안에 있으면 표 머리글 오른쪽(자리가 없으면 표 위·아래)에 뜨는 버튼 여섯
 //!   (위·아래에 행 넣기, 왼쪽·오른쪽에 열 넣기, 행·열 지우기). 포커스를 받지 않는 버튼이라 키보드 포커스와 조합은 편집 영역에 남는다 (경로 목록 EDIT-10과 같은 방식).
 //!
 //! 어느 줄부터 어느 줄까지가 표인지는 라이브 프리뷰의 문서 분석을 쓴다 (분석이 지금 버퍼보다 늦으면 그 자리에서 다시 분석).
@@ -18,7 +19,7 @@ use gtk::{gdk, glib, graphene};
 
 use crate::markdown::FileMode;
 use crate::preview::UnitKind;
-use crate::table_edit::{self, Change, Nav, Plan};
+use crate::table_edit::{self, Change, Go, Move, Nav, Plan};
 
 use super::behavior::EditState;
 use super::icons::{self, Icon};
@@ -30,6 +31,9 @@ use super::preview::Preview;
 const GAP: i32 = 4;
 /// 표 넣기 창의 처음 값: 열 3, 행 2.
 const DEFAULT_SIZE: (usize, usize) = (3, 2);
+/// 격자 선택기 칸 크기·칸 사이 px (D65 A안).
+const PICK_CELL: f64 = 20.0;
+const PICK_GAP: f64 = 3.0;
 /// 코드 블록 안에서 표 넣기를 눌렀을 때.
 pub const IN_CODE_NOTICE: &str =
     "코드 블록 안에는 표를 넣을 수 없어요. 코드 블록 밖에 커서를 두고 넣으세요.";
@@ -94,6 +98,22 @@ enum TableKey {
     Next,
     Prev,
     Enter,
+    /// 격자 편집(TBL-5) 커서 이동. 참이면 `Shift`(선택 늘이기, 칸을 넘지 않음).
+    Move(Move, bool),
+    /// 격자 편집 지우기 (`Backspace`면 `back`, `Ctrl`이면 `word`): 칸 경계를 넘지 않는다.
+    Erase {
+        back: bool,
+        word: bool,
+    },
+    /// 격자 편집 `|`: 칸이 나뉘지 않게 `\|`로 넣는다.
+    Pipe,
+}
+
+impl TableKey {
+    /// 격자 편집 중에만 받는 키 (원문 표에서는 GTK 그대로).
+    fn grid_only(self) -> bool {
+        !matches!(self, TableKey::Next | TableKey::Prev | TableKey::Enter)
+    }
 }
 
 /// 커서가 든 표.
@@ -116,13 +136,36 @@ type Placed = (i32, i32, i32, i32, i32);
 /// 안내 줄 경고를 띄우는 함수 (편집 창이 건다).
 type WarnFn = Box<dyn Fn(&str)>;
 
-/// 표 넣기 창.
+/// 표 넣기 창 (격자 선택기, TBL-6·D65).
 struct InsertPop {
     pop: gtk::Popover,
     /// 창이 가리키는 상단 바 표 버튼.
     button: gtk::Button,
-    cols: gtk::SpinButton,
-    rows: gtk::SpinButton,
+    /// 칸 격자 (마우스로 훑고 누르기, 화살표·Enter).
+    area: gtk::DrawingArea,
+    /// 고른 크기 글 ("3열 × 머리글 + 2행").
+    label: gtk::Label,
+}
+
+/// 격자 선택기 색 (테마에 따라, [`TableTools::set_palette`]).
+#[derive(Clone)]
+struct PickColors {
+    accent: gdk::RGBA,
+    text: gdk::RGBA,
+    border: gdk::RGBA,
+    body: gdk::RGBA,
+}
+
+impl PickColors {
+    fn new(p: &crate::theme::Palette) -> Self {
+        let c = |s: &str| gdk::RGBA::parse(s).unwrap_or(gdk::RGBA::BLACK);
+        Self {
+            accent: c(p.accent),
+            text: c(p.text),
+            border: c(p.control_border),
+            body: c(p.editor_bg),
+        }
+    }
 }
 
 /// 막대를 보일지 정한 결과.
@@ -167,6 +210,9 @@ pub struct TableTools {
     insert_pop: RefCell<Option<InsertPop>>,
     /// 표 넣기 창에서 마지막으로 고른 (열, 행): 창이 떠 있는 동안 기억한다.
     last_size: Cell<(usize, usize)>,
+    /// 격자 선택기에서 지금 고른 (열, 행).
+    pick: Cell<(usize, usize)>,
+    pick_colors: RefCell<PickColors>,
     me: Weak<Self>,
 }
 
@@ -233,6 +279,10 @@ impl TableTools {
             on_warn: RefCell::new(None),
             insert_pop: RefCell::new(None),
             last_size: Cell::new(DEFAULT_SIZE),
+            pick: Cell::new(DEFAULT_SIZE),
+            pick_colors: RefCell::new(PickColors::new(crate::theme::palette(
+                crate::theme::Scheme::Light,
+            ))),
             me: me.clone(),
         });
         this.connect();
@@ -263,6 +313,16 @@ impl TableTools {
                 }
             });
         }
+        // 격자 편집 중 글자 붙여넣기 (TBL-5): 줄바꿈·`|`가 표를 깨지 않게 바꿔 넣는다. 파일·그림 붙여넣기는 그 전에 붙인
+        // 이미지 입력 처리기가 먼저 가져간다 (그때는 여기까지 오지 않는다).
+        let w = self.me.clone();
+        self.view.connect_paste_clipboard(move |v| {
+            if let Some(s) = w.upgrade()
+                && s.paste_into_grid()
+            {
+                v.stop_signal_emission_by_name("paste-clipboard");
+            }
+        });
         let w = self.me.clone();
         *self.state.table_keys.borrow_mut() = Some(Box::new(move |keyval, mods| {
             w.upgrade()
@@ -427,6 +487,18 @@ impl TableTools {
         self.view.scroll_mark_onscreen(&buffer.get_insert());
     }
 
+    /// 문서 맨 앞에 줄바꿈 하나 (표가 한 줄 아래로, 커서는 그 칸 그대로). 실행 취소 한 번에 지워진다.
+    fn line_above_table(&self) {
+        let buffer = self.view.buffer();
+        crate::logging::log("표: 맨 위 표 첫 칸 앞 Enter → 표 위에 빈 줄");
+        self.state.suppress.set(true);
+        buffer.begin_user_action();
+        buffer.insert(&mut buffer.start_iter(), self.eol);
+        buffer.end_user_action();
+        self.state.suppress.set(false);
+        self.view.scroll_mark_onscreen(&buffer.get_insert());
+    }
+
     fn move_cursor(&self, line: usize, text: &str, byte: usize) {
         if let Some(it) = self.iter_at(line, text, byte) {
             let buffer = self.view.buffer();
@@ -437,24 +509,73 @@ impl TableTools {
 
     // ---- 표 안 키 (TBL-7) ----
 
-    /// 편집 영역 키 (들여쓰기·리스트 이어쓰기보다 먼저). 표 밖, 선택이 있을 때, 다른 키면 그대로 보낸다.
+    /// 편집 영역 키 (들여쓰기·리스트 이어쓰기보다 먼저). 표 밖, 다른 키면 그대로 보낸다. Tab·Enter는 선택이 있으면 그대로
+    /// (격자 칸 안 선택은 빼고).
     fn key(&self, keyval: gdk::Key, mods: gdk::ModifierType) -> glib::Propagation {
+        use gdk::ModifierType as M;
         let m = keys::effective_mods(mods);
+        let shift = m.contains(M::SHIFT_MASK);
+        let ctrl = m.contains(M::CONTROL_MASK);
+        let plain = !m.intersects(M::ALT_MASK | M::SUPER_MASK | M::META_MASK);
+        let mv = |a: Move, word: Move| TableKey::Move(if ctrl { word } else { a }, shift);
         let k = match (keyval, m) {
-            (gdk::Key::Tab, gdk::ModifierType::NO_MODIFIER_MASK) => TableKey::Next,
-            (gdk::Key::ISO_Left_Tab | gdk::Key::Tab, gdk::ModifierType::SHIFT_MASK) => {
-                TableKey::Prev
+            (gdk::Key::Tab, M::NO_MODIFIER_MASK) => TableKey::Next,
+            (gdk::Key::ISO_Left_Tab | gdk::Key::Tab, M::SHIFT_MASK) => TableKey::Prev,
+            (gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter, M::NO_MODIFIER_MASK) => {
+                TableKey::Enter
             }
-            (
-                gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter,
-                gdk::ModifierType::NO_MODIFIER_MASK,
-            ) => TableKey::Enter,
+            (gdk::Key::Left | gdk::Key::KP_Left, _) if plain => mv(Move::Left, Move::WordLeft),
+            (gdk::Key::Right | gdk::Key::KP_Right, _) if plain => mv(Move::Right, Move::WordRight),
+            (gdk::Key::Up | gdk::Key::KP_Up, _) if plain && !ctrl => {
+                TableKey::Move(Move::Up, shift)
+            }
+            (gdk::Key::Down | gdk::Key::KP_Down, _) if plain && !ctrl => {
+                TableKey::Move(Move::Down, shift)
+            }
+            (gdk::Key::Home | gdk::Key::KP_Home, _) if plain && !ctrl => {
+                TableKey::Move(Move::Home, shift)
+            }
+            (gdk::Key::End | gdk::Key::KP_End, _) if plain && !ctrl => {
+                TableKey::Move(Move::End, shift)
+            }
+            (gdk::Key::BackSpace, _) if plain && !shift => TableKey::Erase {
+                back: true,
+                word: ctrl,
+            },
+            (gdk::Key::Delete | gdk::Key::KP_Delete, _) if plain && !shift => TableKey::Erase {
+                back: false,
+                word: ctrl,
+            },
+            (gdk::Key::bar, _) if plain && !ctrl => TableKey::Pipe,
             _ => return glib::Propagation::Proceed,
         };
-        if !self.allowed() || self.view.buffer().has_selection() {
+        if !self.allowed() {
             return glib::Propagation::Proceed;
         }
+        let has_sel = self.view.buffer().has_selection();
+        // 밀린 다시 칠하기를 먼저 한다 (`grid_editing`): 커서를 칸 안으로 맞춘 뒤(실행 취소·Ctrl+Home 뒤) 그 자리에서 본다.
+        let grid = self.preview.as_ref().and_then(|p| p.grid_editing());
         let (line, byte) = self.cursor();
+        // Tab·Enter는 선택이 있으면 그대로 (들여쓰기·줄바꿈). 다만 격자 칸 안 선택(격자 편집은 선택 양 끝이 같은 표 안일 때만)이면
+        // 칸 이동·새 행: 숨긴 원문 줄을 들여쓰지 않는다.
+        if !k.grid_only() && has_sel && !grid.as_ref().is_some_and(|r| r.contains(&line)) {
+            return glib::Propagation::Proceed;
+        }
+        if k.grid_only() && !grid.is_some_and(|r| r.contains(&line)) {
+            // 표 밖에서 ↑·↓로 격자 표에 들어가면 같은 x 아래 칸으로 (GTK는 숨긴 원문 줄의 엉뚱한 자리로 간다).
+            if let TableKey::Move(mv @ (Move::Up | Move::Down), false) = k
+                && !has_sel
+                && !self.state.composing()
+                && self.enter_grid(mv == Move::Down)
+            {
+                return glib::Propagation::Stop;
+            }
+            return glib::Propagation::Proceed;
+        }
+        // 조합 중 Backspace·Delete는 입력기가 조합 글자를 지운다.
+        if matches!(k, TableKey::Erase { .. }) && self.state.composing() {
+            return glib::Propagation::Proceed;
+        }
         let Some(found) = self.locate(line) else {
             return glib::Propagation::Proceed;
         };
@@ -475,12 +596,23 @@ impl TableTools {
         }
     }
 
+    /// 격자 편집 중인 표 안인가 (TBL-5): 칸 이동·지우기 규칙을 쓴다. 원문으로 보이는 표(D32 큰 표, 리스트 항목 안 표)는 아니다.
+    fn grid_at(&self, line: usize) -> bool {
+        self.preview
+            .as_ref()
+            .and_then(|p| p.grid_editing())
+            .is_some_and(|r| r.contains(&line))
+    }
+
     /// 조합을 확정한 뒤의 표 키. 키를 이미 먹었으므로 표 규칙이 없으면 `Enter`는 줄바꿈을 직접 넣는다.
     fn key_after_settle(&self, k: TableKey) {
-        if !self.allowed() || self.view.buffer().has_selection() {
+        if !self.allowed() {
             return;
         }
         let (line, byte) = self.cursor();
+        if !k.grid_only() && self.view.buffer().has_selection() && !self.grid_at(line) {
+            return;
+        }
         let done = self
             .locate(line)
             .is_some_and(|found| self.run_key(k, &found, line, byte));
@@ -498,6 +630,15 @@ impl TableTools {
         let rel = line - found.lines.start;
         let first = found.lines.start;
         match k {
+            TableKey::Move(mv, extend) => {
+                self.grid_move(found, rel, byte, mv, extend);
+                true
+            }
+            TableKey::Erase { back, word } => self.grid_erase(found, rel, byte, back, word),
+            TableKey::Pipe => {
+                self.grid_insert(found, "|");
+                true
+            }
             TableKey::Next | TableKey::Prev => {
                 match table_edit::tab(&lines, rel, byte, k == TableKey::Next) {
                     Nav::To(l, b) => self.move_cursor(first + l, lines[l], b),
@@ -510,6 +651,15 @@ impl TableTools {
                     Nav::Stay => {}
                 }
                 // 표 안에서는 Tab이 들여쓰기를 넣지 않는다 (첫 칸 Shift+Tab도 그대로).
+                true
+            }
+            // 문서 맨 위 표의 첫 머리글 칸 맨 앞: 표 위에 빈 줄 (격자에서는 줄 맨 앞에 커서를 둘 수 없다, D65).
+            TableKey::Enter
+                if first == 0
+                    && table_edit::at_first_cell_start(&lines, rel, byte)
+                    && self.grid_at(line) =>
+            {
+                self.line_above_table();
                 true
             }
             TableKey::Enter => match table_edit::enter(&lines, rel, byte) {
@@ -526,6 +676,167 @@ impl TableTools {
                 None => false,
             },
         }
+    }
+
+    // ---- 격자 편집 (TBL-5, D65) ----
+
+    /// 격자 안 커서 이동. 선택이 있는데 `Shift` 없이 `←`·`→`면 선택 처음·끝으로 접는다 (GTK와 같게).
+    fn grid_move(&self, found: &Found, rel: usize, byte: usize, mv: Move, extend: bool) {
+        let buffer = self.view.buffer();
+        let lines = found.refs();
+        let first = found.lines.start;
+        if extend {
+            if let Some((l, b)) = table_edit::extend(&lines, rel, byte, mv)
+                && let Some(it) = self.iter_at(first + l, lines[l], b)
+            {
+                buffer.move_mark(&buffer.get_insert(), &it);
+                self.view.scroll_mark_onscreen(&buffer.get_insert());
+            }
+            return;
+        }
+        if let Some((a, z)) = buffer.selection_bounds()
+            && matches!(mv, Move::Left | Move::Right)
+        {
+            buffer.place_cursor(if mv == Move::Left { &a } else { &z });
+            return;
+        }
+        match table_edit::step(&lines, rel, byte, mv) {
+            Some(Go::To(l, b)) => self.move_cursor(first + l, lines[l], b),
+            Some(Go::Above) if first > 0 => {
+                if let Some(mut it) = buffer.iter_at_line(first as i32 - 1) {
+                    if !it.ends_line() {
+                        it.forward_to_line_end();
+                    }
+                    crate::logging::log("표: 격자 위로 나감");
+                    buffer.place_cursor(&it);
+                    self.view.scroll_mark_onscreen(&buffer.get_insert());
+                }
+            }
+            Some(Go::Below) if (found.lines.end as i32) < buffer.line_count() => {
+                if let Some(it) = buffer.iter_at_line(found.lines.end as i32) {
+                    crate::logging::log("표: 격자 아래로 나감");
+                    buffer.place_cursor(&it);
+                    self.view.scroll_mark_onscreen(&buffer.get_insert());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 표 밖 커서가 한 화면 줄 아래(`down`)·위로 가면 격자 표에 들어갈 때, 같은 x 아래 칸으로 옮긴다. 옮겼으면 참.
+    fn enter_grid(&self, down: bool) -> bool {
+        let Some(p) = self.preview.as_ref() else {
+            return false;
+        };
+        let buffer = self.view.buffer();
+        let ins = buffer.iter_at_mark(&buffer.get_insert());
+        let mut it = ins;
+        let moved = if down {
+            self.view.forward_display_line(&mut it)
+        } else {
+            self.view.backward_display_line(&mut it)
+        };
+        if !moved || it.line() == ins.line() {
+            return false;
+        }
+        let x = self.view.cursor_locations(Some(&ins)).0.x();
+        let Some((l, b)) = p.grid_entry(it.line().max(0) as usize, x) else {
+            return false;
+        };
+        let text = self.line_text(l);
+        crate::logging::log(&format!(
+            "표: {} 격자로 들어감 → {l}:{b}",
+            if down { "↓" } else { "↑" }
+        ));
+        self.move_cursor(l, &text, b as usize);
+        true
+    }
+
+    /// 격자 지우기. 칸 경계(처음 Backspace·끝 Delete)에서는 아무것도 지우지 않고 키를 먹는다. 글자 하나는 GTK에 맡긴다
+    /// (`false`). 여러 칸에 걸친 선택은 지우지 않는다 (파이프가 지워져 칸이 합쳐지지 않게).
+    fn grid_erase(&self, found: &Found, rel: usize, byte: usize, back: bool, word: bool) -> bool {
+        let buffer = self.view.buffer();
+        let lines = found.refs();
+        if let Some((a, z)) = buffer.selection_bounds() {
+            let g = table_edit::grid_cell(&lines, rel, byte);
+            let inside = |it: &gtk::TextIter| {
+                let (l, b) = (it.line().max(0) as usize, it.line_index().max(0) as usize);
+                g.as_ref().is_some_and(|g| {
+                    l == found.lines.start + g.line && g.span.start <= b && b <= g.span.end
+                })
+            };
+            if inside(&a) && inside(&z) {
+                return false;
+            }
+            crate::logging::log("표: 여러 칸에 걸친 선택은 지우지 않음");
+            return true;
+        }
+        match table_edit::erase(&lines, rel, byte, back, word) {
+            None => true,
+            Some(_) if !word => false,
+            Some(r) => {
+                let l = found.lines.start + rel;
+                if let (Some(mut a), Some(mut z)) = (
+                    self.iter_at(l, lines[rel], r.start),
+                    self.iter_at(l, lines[rel], r.end),
+                ) {
+                    buffer.begin_user_action();
+                    buffer.delete_interactive(&mut a, &mut z, true);
+                    buffer.end_user_action();
+                }
+                true
+            }
+        }
+    }
+
+    /// 격자 칸에 글 넣기 (선택이 있으면 바꾼다): `|`는 `\|`로, 줄바꿈은 공백으로 ([`table_edit::cell_text`]).
+    fn grid_insert(&self, found: &Found, text: &str) {
+        let buffer = self.view.buffer();
+        let _ = found;
+        buffer.begin_user_action();
+        buffer.delete_selection(true, true);
+        let at = buffer.iter_at_mark(&buffer.get_insert());
+        let mut ls = at;
+        ls.set_line_offset(0);
+        let before = buffer.text(&ls, &at, true);
+        let t = table_edit::cell_text(&before, text);
+        buffer.insert_interactive_at_cursor(&t, true);
+        buffer.end_user_action();
+        self.view.scroll_mark_onscreen(&buffer.get_insert());
+    }
+
+    /// 붙여넣기를 격자 칸에 넣으면 참 (GTK 기본 붙여넣기를 막는다). 클립보드에 글자가 없으면 그대로 둔다.
+    fn paste_into_grid(&self) -> bool {
+        if !self.allowed() {
+            return false;
+        }
+        let (line, _) = self.cursor();
+        if !self.grid_at(line) {
+            return false;
+        }
+        let cb = self.view.clipboard();
+        let (_, has_text, _) = super::image_input::clipboard_kinds(&cb);
+        if !has_text {
+            return false;
+        }
+        let w = self.me.clone();
+        self.image_input.settle_then("표 붙여넣기", move |_| {
+            let w = w.clone();
+            glib::MainContext::default().spawn_local(async move {
+                let text = cb.read_text_future().await;
+                let Some(s) = w.upgrade() else { return };
+                let Ok(Some(text)) = text else { return };
+                let (line, _) = s.cursor();
+                if !s.allowed() || !s.grid_at(line) {
+                    return;
+                }
+                if let Some(found) = s.locate(line) {
+                    crate::logging::log(&format!("표: 칸에 붙여넣기 {}바이트", text.len()));
+                    s.grid_insert(&found, &text);
+                }
+            });
+        });
+        true
     }
 
     // ---- 도구 막대 (TBL-8) ----
@@ -739,12 +1050,27 @@ impl TableTools {
         ) else {
             return;
         };
-        let (ya, ha) = self.view.line_yrange(&a);
-        let (yb, hb) = self.view.line_yrange(&b);
-        // 표 오른쪽 끝 = 머리글·구분 줄 끝 가운데 먼 쪽 (원문 칸 맞춤 TBL-3으로 행 너비가 같다).
-        let right = match (self.line_end_x(r.start), self.line_end_x(r.start + 1)) {
-            (Some(x0), Some(x1)) => Some(x0.max(x1)),
-            _ => None,
+        let (mut ya, mut ha) = self.view.line_yrange(&a);
+        let (mut yb, mut hb) = self.view.line_yrange(&b);
+        // 표 오른쪽 끝: 격자(격자 편집 TBL-5)면 격자 테두리, 원문이면 머리글·구분 줄 끝 가운데 먼 쪽 (원문 칸 맞춤 TBL-3으로
+        // 행 너비가 같다).
+        let grid = self.preview.as_ref().and_then(|p| p.table_box(r.start));
+        let right = match grid {
+            Some((gx, gy, gw, gh)) => {
+                // 머리글 행 높이: 첫 본문 행 줄(받침 줄 다음 행)의 자리 위까지. 모르면 줄 높이.
+                let head = buffer
+                    .iter_at_line(r.start as i32 + 2)
+                    .filter(|_| r.len() > 2)
+                    .map(|it| self.view.line_yrange(&it).0 - gy)
+                    .filter(|h| *h > 0)
+                    .unwrap_or(ha);
+                (ya, ha, yb, hb) = (gy, head, gy, gh);
+                Some(gx + gw)
+            }
+            None => match (self.line_end_x(r.start), self.line_end_x(r.start + 1)) {
+                (Some(x0), Some(x1)) => Some(x0.max(x1)),
+                _ => None,
+            },
         };
         let (Some((_, top)), Some((_, bottom))) =
             (self.to_overlay(0, ya), self.to_overlay(0, yb + hb))
@@ -790,13 +1116,20 @@ impl TableTools {
 
     // ---- 표 넣기 (TBL-6) ----
 
-    /// 상단 바 표 버튼에 넣기 창을 붙인다.
+    /// 상단 바 표 버튼에 넣기 창(격자 선택기)을 붙인다.
     pub fn attach_insert(self: &Rc<Self>, button: &gtk::Button) {
         let pop = gtk::Popover::new();
         pop.add_css_class("lmp-tablepop");
         pop.set_position(gtk::PositionType::Bottom);
+        // 왼쪽 끝을 버튼에 맞춰 오른쪽·아래로만 늘어난다: 가장자리 칸에 마우스를 올려 격자가 커져도 칸이 마우스 밑에서 밀리지 않게.
+        pop.set_halign(gtk::Align::Start);
+        // 합성 관리자 없는 X11(투명 창 없음)에서는 그림자·둥근 모서리·화살표 자리가 검게 칠해진다: 평평한 창으로.
+        if !pop.display().is_composited() {
+            pop.set_has_arrow(false);
+            pop.add_css_class("lmp-flat");
+        }
         // 창의 부모는 버튼이 아니라 상단 바: 상단 바 버튼은 포커스를 받지 않게(`can-focus` 거짓) 해 두었고, 그 아래 위젯은
-        // 모두 포커스를 받을 수 없어 창의 칸에 숫자를 칠 수 없다. 화살표는 버튼을 가리키게 한다 ([`Self::toggle_insert`]).
+        // 모두 포커스를 받을 수 없어 창이 키를 받지 못한다. 화살표는 버튼을 가리키게 한다 ([`Self::toggle_insert`]).
         let parent = button
             .parent()
             .unwrap_or_else(|| button.clone().upcast::<gtk::Widget>());
@@ -809,67 +1142,96 @@ impl TableTools {
                 }
             });
         }
-        let grid = gtk::Grid::new();
-        grid.set_row_spacing(8);
-        grid.set_column_spacing(10);
+        let bx = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let head = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         let title = gtk::Label::new(Some("표 삽입"));
         title.add_css_class("lmp-tablepop-title");
         title.set_xalign(0.0);
-        grid.attach(&title, 0, 0, 2, 1);
-        let spin = |range: &Range<usize>, value: usize, label: &str| {
-            let s = gtk::SpinButton::with_range(range.start as f64, (range.end - 1) as f64, 1.0);
-            s.set_numeric(true);
-            s.set_value(value as f64);
-            s.update_property(&[gtk::accessible::Property::Label(label)]);
-            s
-        };
-        let cols_label = gtk::Label::new(Some("열 (머리글 칸)"));
-        cols_label.set_xalign(0.0);
-        let cols = spin(&table_edit::COLS, DEFAULT_SIZE.0, "열 수 (머리글 칸 수)");
-        let rows_label = gtk::Label::new(Some("행 (머리글 아래)"));
-        rows_label.set_xalign(0.0);
-        let rows = spin(
-            &table_edit::ROWS,
-            DEFAULT_SIZE.1,
-            "행 수 (머리글 아래 행 수)",
-        );
-        grid.attach(&cols_label, 0, 1, 1, 1);
-        grid.attach(&cols, 1, 1, 1, 1);
-        grid.attach(&rows_label, 0, 2, 1, 1);
-        grid.attach(&rows, 1, 2, 1, 1);
-        let ok = gtk::Button::with_label("삽입");
-        ok.add_css_class("lmp-tablepop-ok");
-        ok.set_halign(gtk::Align::End);
-        grid.attach(&ok, 0, 3, 2, 1);
-        pop.set_child(Some(&grid));
-
-        let w = self.me.clone();
-        let go = move || {
-            if let Some(s) = w.upgrade() {
-                s.insert_from_pop();
-            }
-        };
-        let go = Rc::new(go);
-        // Enter = 넣기. 칸의 `activate` 신호는 친 숫자를 값으로 확정하는 첫 Enter에는 오지 않으므로(GTK 4.14) 키로 받는다.
+        title.set_hexpand(true);
+        let label = gtk::Label::new(Some(&table_edit::pick_label(DEFAULT_SIZE)));
+        label.add_css_class("lmp-tablepop-size");
+        label.set_xalign(1.0);
+        head.append(&title);
+        head.append(&label);
+        let area = gtk::DrawingArea::new();
+        area.add_css_class("lmp-tablepick");
+        area.set_focusable(true);
+        area.set_can_focus(true);
+        area.set_halign(gtk::Align::Start);
+        area.update_property(&[
+            gtk::accessible::Property::Label("표 크기"),
+            gtk::accessible::Property::Description(
+                "화살표로 열·행 수를 고르고 Enter로 넣습니다. 맨 윗줄은 머리글 행입니다.",
+            ),
+        ]);
+        let hint = gtk::Label::new(Some("맨 윗줄은 머리글 · 화살표로 고르고 Enter"));
+        hint.add_css_class("lmp-tablepop-hint");
+        hint.set_xalign(0.0);
+        bx.append(&head);
+        bx.append(&area);
+        bx.append(&hint);
+        pop.set_child(Some(&bx));
         {
-            let go = go.clone();
+            let w = self.me.clone();
+            area.set_draw_func(move |_, cr, _, _| {
+                if let Some(s) = w.upgrade() {
+                    s.draw_pick(cr);
+                }
+            });
+        }
+        // 마우스: 칸 위에 올리면 그 크기, 누르면 넣기.
+        {
+            let motion = gtk::EventControllerMotion::new();
+            let w = self.me.clone();
+            motion.connect_motion(move |_, x, y| {
+                if let Some(s) = w.upgrade() {
+                    s.pick_hover(x, y);
+                }
+            });
+            area.add_controller(motion);
+            let click = gtk::GestureClick::new();
+            click.set_button(gdk::BUTTON_PRIMARY);
+            let w = self.me.clone();
+            click.connect_released(move |_, _, x, y| {
+                if let Some(s) = w.upgrade() {
+                    s.pick_hover(x, y);
+                    s.insert_from_pop();
+                }
+            });
+            area.add_controller(click);
+        }
+        // 키: 화살표로 크기, Enter·Space로 넣기 (Esc는 창이 닫는다).
+        {
             let key = gtk::EventControllerKey::new();
             key.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let w = self.me.clone();
             key.connect_key_pressed(move |_, keyval, _, mods| {
-                if keys::effective_mods(mods).is_empty()
-                    && matches!(
-                        keyval,
-                        gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
-                    )
-                {
-                    go();
-                    return glib::Propagation::Stop;
+                let Some(s) = w.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
+                if !keys::effective_mods(mods).is_empty() {
+                    return glib::Propagation::Proceed;
                 }
-                glib::Propagation::Proceed
+                let d = match keyval {
+                    gdk::Key::Left | gdk::Key::KP_Left => (-1, 0),
+                    gdk::Key::Right | gdk::Key::KP_Right => (1, 0),
+                    gdk::Key::Up | gdk::Key::KP_Up => (0, -1),
+                    gdk::Key::Down | gdk::Key::KP_Down => (0, 1),
+                    gdk::Key::Return
+                    | gdk::Key::KP_Enter
+                    | gdk::Key::ISO_Enter
+                    | gdk::Key::space
+                    | gdk::Key::KP_Space => {
+                        s.insert_from_pop();
+                        return glib::Propagation::Stop;
+                    }
+                    _ => return glib::Propagation::Proceed,
+                };
+                s.set_pick(table_edit::pick_step(s.pick.get(), d.0, d.1));
+                glib::Propagation::Stop
             });
             pop.add_controller(key);
         }
-        ok.connect_clicked(move |_| go());
         let w = self.me.clone();
         pop.connect_closed(move |_| {
             crate::logging::log("표 넣기 창 닫기");
@@ -880,9 +1242,117 @@ impl TableTools {
         *self.insert_pop.borrow_mut() = Some(InsertPop {
             pop,
             button: button.clone(),
-            cols,
-            rows,
+            area,
+            label,
         });
+        self.set_pick(DEFAULT_SIZE);
+    }
+
+    /// 테마 색 (격자 선택기).
+    pub fn set_palette(&self, p: &crate::theme::Palette) {
+        *self.pick_colors.borrow_mut() = PickColors::new(p);
+        if let Some(ip) = self.insert_pop.borrow().as_ref() {
+            ip.area.queue_draw();
+        }
+    }
+
+    /// 격자 선택기 크기를 고른다: 글·접근성 이름·격자 크기(가장자리에 닿으면 늘어남)를 맞춘다.
+    fn set_pick(&self, size: (usize, usize)) {
+        let changed = self.pick.replace(size) != size;
+        let ip = self.insert_pop.borrow();
+        let Some(ip) = ip.as_ref() else { return };
+        let (vc, vr) = table_edit::pick_view(size);
+        let pitch = PICK_CELL + PICK_GAP;
+        ip.area
+            .set_content_width((vc as f64 * pitch - PICK_GAP).round() as i32);
+        ip.area
+            .set_content_height(((vr + 1) as f64 * pitch - PICK_GAP).round() as i32);
+        let text = table_edit::pick_label(size);
+        ip.label.set_text(&text);
+        ip.area
+            .update_property(&[gtk::accessible::Property::Label(&format!(
+                "표 크기: {text}"
+            ))]);
+        ip.area.queue_draw();
+        if changed && ip.pop.is_visible() {
+            crate::logging::log(&format!("표 넣기 격자: {text}"));
+        }
+    }
+
+    /// 마우스가 격자 선택기 (x, y)에 있다: 그 칸까지의 크기.
+    fn pick_hover(&self, x: f64, y: f64) {
+        if x < 0.0 || y < 0.0 {
+            return;
+        }
+        let pitch = PICK_CELL + PICK_GAP;
+        let (vc, vr) = table_edit::pick_view(self.pick.get());
+        let col = ((x / pitch) as usize).min(vc - 1);
+        let row = ((y / pitch) as usize).min(vr);
+        self.set_pick(table_edit::pick_at(col, row));
+    }
+
+    /// 격자 선택기 그리기: 고른 칸(머리글 줄은 진하게)은 강조색, 나머지는 빈 칸.
+    fn draw_pick(&self, cr: &gtk::cairo::Context) {
+        let c = self.pick_colors.borrow().clone();
+        let (cols, rows) = self.pick.get();
+        let (vc, vr) = table_edit::pick_view((cols, rows));
+        let pitch = PICK_CELL + PICK_GAP;
+        let set = |cr: &gtk::cairo::Context, col: &gdk::RGBA, a: f64| {
+            cr.set_source_rgba(
+                col.red() as f64,
+                col.green() as f64,
+                col.blue() as f64,
+                col.alpha() as f64 * a,
+            );
+        };
+        for r in 0..=vr {
+            for k in 0..vc {
+                let on = k < cols && r <= rows;
+                let (x, y) = (k as f64 * pitch + 0.5, r as f64 * pitch + 0.5);
+                let (w, h, rad) = (PICK_CELL - 1.0, PICK_CELL - 1.0, 3.0);
+                let path = |cr: &gtk::cairo::Context| {
+                    cr.new_sub_path();
+                    cr.arc(x + w - rad, y + rad, rad, -std::f64::consts::FRAC_PI_2, 0.0);
+                    cr.arc(
+                        x + w - rad,
+                        y + h - rad,
+                        rad,
+                        0.0,
+                        std::f64::consts::FRAC_PI_2,
+                    );
+                    cr.arc(
+                        x + rad,
+                        y + h - rad,
+                        rad,
+                        std::f64::consts::FRAC_PI_2,
+                        std::f64::consts::PI,
+                    );
+                    cr.arc(
+                        x + rad,
+                        y + rad,
+                        rad,
+                        std::f64::consts::PI,
+                        1.5 * std::f64::consts::PI,
+                    );
+                    cr.close_path();
+                };
+                path(cr);
+                match (on, r == 0) {
+                    (true, true) => set(cr, &c.accent, 0.34),
+                    (true, false) => set(cr, &c.accent, 0.16),
+                    (false, true) => set(cr, &c.text, 0.07),
+                    (false, false) => set(cr, &c.body, 1.0),
+                }
+                let _ = cr.fill_preserve();
+                if on {
+                    set(cr, &c.accent, 1.0);
+                } else {
+                    set(cr, &c.border, 1.0);
+                }
+                cr.set_line_width(1.0);
+                let _ = cr.stroke();
+            }
+        }
     }
 
     pub fn insert_open(&self) -> bool {
@@ -892,7 +1362,7 @@ impl TableTools {
             .is_some_and(|p| p.pop.is_visible())
     }
 
-    /// 표 버튼: 넣기 창을 열거나 닫는다. 열 때는 편집 영역의 조합을 먼저 확정한다 (D43 ⑪: 늦게 온 확정이 창의 칸으로 새지 않게).
+    /// 표 버튼: 넣기 창을 열거나 닫는다. 열 때는 편집 영역의 조합을 먼저 확정한다 (D43 ⑪: 늦게 온 확정이 창으로 새지 않게).
     pub fn toggle_insert(&self) {
         if self.insert_open() {
             if let Some(p) = self.insert_pop.borrow().as_ref() {
@@ -915,11 +1385,9 @@ impl TableTools {
                 s.warn(IN_CODE_NOTICE);
                 return;
             }
+            s.set_pick(s.last_size.get());
             let pop = s.insert_pop.borrow();
             let Some(p) = pop.as_ref() else { return };
-            let (c, r) = s.last_size.get();
-            p.cols.set_value(c as f64);
-            p.rows.set_value(r as f64);
             if let Some(parent) = p.pop.parent()
                 && let Some(b) = p.button.compute_bounds(&parent)
             {
@@ -931,25 +1399,36 @@ impl TableTools {
                 )));
             }
             p.pop.popup();
-            p.cols.grab_focus();
-            p.cols.select_region(0, -1);
+            p.area.grab_focus();
             crate::logging::log("표 넣기 창 열기");
+            // 시험(마우스로 칸 고르기)이 누를 자리: 배정이 끝난 뒤 창(표면) 기준 격자 왼쪽 위.
+            p.area.add_tick_callback(|area, _| {
+                let Some(native) = area.native() else {
+                    return glib::ControlFlow::Break;
+                };
+                if area.width() == 0 {
+                    return glib::ControlFlow::Continue;
+                }
+                if let Some(pt) = area.compute_point(&native, &gtk::graphene::Point::new(0.0, 0.0))
+                {
+                    let (sx, sy) = native.surface_transform();
+                    crate::logging::log(&format!(
+                        "표 넣기 격자 자리: {:.0},{:.0} 칸 {}",
+                        pt.x() as f64 + sx,
+                        pt.y() as f64 + sy,
+                        PICK_CELL + PICK_GAP
+                    ));
+                }
+                glib::ControlFlow::Break
+            });
         });
     }
 
     fn insert_from_pop(&self) {
-        let size = {
-            let pop = self.insert_pop.borrow();
-            let Some(p) = pop.as_ref() else { return };
-            p.cols.update();
-            p.rows.update();
-            let size = (
-                p.cols.value_as_int().max(1) as usize,
-                p.rows.value_as_int().max(1) as usize,
-            );
+        let size = self.pick.get();
+        if let Some(p) = self.insert_pop.borrow().as_ref() {
             p.pop.popdown();
-            size
-        };
+        }
         self.last_size.set(size);
         self.view.grab_focus();
         self.insert_table(size.0, size.1);
