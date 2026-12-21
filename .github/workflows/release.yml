@@ -1,4 +1,5 @@
-# v* 태그의 x86_64 실행 파일과 sha256을 GitHub Release에 올린다 (D27, D29, D48, D51).
+# v* 태그의 실행 파일(리눅스 x86_64, macOS Apple Silicon, Windows x86_64 묶음)과 sha256을 GitHub Release에 올린다 (D27, D29, D48, D51, D69).
+# 셋 가운데 하나라도 빌드·시험에 실패하면 아무것도 올리지 않는다.
 # - "릴리스 만들기"(bump.yml)가 태그를 만들고 이 워크플로를 그 태그 ref로 실행한다 (workflow_dispatch, 입력 draft).
 #   릴리스 라벨을 붙인 PR을 사람이 합친 것(또는 릴리스 만들기의 [Run workflow])이 공개 확인이다 (D27·D51).
 #   draft가 꺼져 있으면 모든 단계가 성공한 뒤에만 공개한다.
@@ -10,8 +11,8 @@
 # 보안 (D35):
 # - 태그(refs/tags/v*)가 아닌 ref의 실행은 거절한다. 출처 증명 신원이 release.yml@refs/tags/<태그>여야
 #   lmp update가 확인한다 (D44 ①).
-# - 빌드·시험 잡(build)은 읽기 권한만 갖고, checkout이 저장소 토큰을 남기지 않는다 (persist-credentials: false).
-#   저장소 코드(빌드 스크립트·테스트)는 이 잡에서만 돈다. 결과물은 아티팩트로 넘긴다.
+# - 빌드·시험 잡(build, build-macos, build-windows)은 읽기 권한만 갖고, checkout이 저장소 토큰을 남기지 않는다 (persist-credentials: false).
+#   저장소 코드(빌드 스크립트·테스트)는 이 잡들에서만 돈다. 결과물은 아티팩트로 넘긴다.
 # - 올리기 잡(publish)만 쓰기 권한을 갖고, 저장소 코드를 받지도 실행하지도 않는다 (gh와 출처 증명만).
 # - 액션은 커밋 SHA로 고정한다 (옆 주석이 태그). Rust 툴체인은 버전으로 고정한다.
 # - 이미 공개된 릴리스에는 올리지 않는다 (초안일 때만 올리고, 덮어쓰기(--clobber)도 초안일 때만).
@@ -42,11 +43,10 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
-    name: 빌드·시험 (x86_64)
+  check:
+    name: 태그 확인
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
+    permissions: {}
     steps:
       - name: 태그 ref에서 실행했는지
         run: |
@@ -57,6 +57,14 @@ jobs:
               exit 1
               ;;
           esac
+
+  build:
+    name: 빌드·시험 (리눅스, x86_64)
+    needs: check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -113,9 +121,127 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-macos:
+    name: 빌드·시험 (macOS, Apple Silicon)
+    needs: check
+    runs-on: macos-15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: GTK
+        run: brew install --quiet gtk4 pkgconf
+        env:
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+          HOMEBREW_NO_ANALYTICS: 1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-12)
+        with:
+          toolchain: 1.97.0
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+        env:
+          LMP_BUILD_SOURCE: release
+      - name: 릴리스 빌드 표시 확인 (UPD-2, D42)
+        run: |
+          home="$(mktemp -d)"
+          env -i HOME="$home" PATH=/usr/bin:/bin LMP_UPDATE_CHECK=0 target/release/lmp --install --refresh
+          rec="$home/.local/share/lmp/install.toml"
+          cat "$rec"
+          if ! grep -q '^method = "release"' "$rec"; then
+            echo "::error::릴리스 빌드인데 설치 기록의 방식이 release가 아닙니다 (LMP_BUILD_SOURCE 확인)"
+            exit 1
+          fi
+      - name: 창·키·클립보드 (실제 화면)
+        run: python3 -I tests/native.py window --lmp target/release/lmp --shots shots
+      - name: 올릴 파일
+        run: |
+          mkdir dist
+          cp target/release/lmp dist/lmp-aarch64-macos
+          (cd dist && shasum -a 256 lmp-aarch64-macos > lmp-aarch64-macos.sha256)
+          file dist/lmp-aarch64-macos
+          ./dist/lmp-aarch64-macos --version
+          cat dist/lmp-aarch64-macos.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-macos
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  build-windows:
+    name: 빌드·시험 (Windows, x86_64)
+    needs: check
+    runs-on: windows-2025
+    permissions:
+      contents: read
+    env:
+      RUSTUP_TOOLCHAIN: 1.97.0-x86_64-pc-windows-gnu
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: GTK (MSYS2 UCRT64)
+        id: msys2
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
+        with:
+          msystem: UCRT64
+          path-type: inherit
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libwebp
+            mingw-w64-ucrt-x86_64-pkgconf
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-12)
+        with:
+          toolchain: 1.97.0-x86_64-pc-windows-gnu
+      - run: cargo test --locked
+        shell: msys2 {0}
+      - run: cargo build --locked --release
+        shell: msys2 {0}
+        env:
+          LMP_BUILD_SOURCE: release
+      - name: 묶음 만들기
+        run: |
+          mkdir dist | Out-Null
+          python -I tools/package_windows.py --exe target/release/lmp.exe --prefix "$env:MSYS2/ucrt64" --out dist/lmp-x86_64-windows.zip
+          if ($LASTEXITCODE) { exit 1 }
+          Expand-Archive dist/lmp-x86_64-windows.zip -DestinationPath unpacked
+        env:
+          MSYS2: ${{ steps.msys2.outputs.msys2-location }}
+      # MSYS2 밖에서 푼 묶음으로: 빠진 DLL이 있으면 여기서 실패한다.
+      - name: 창·키·클립보드 (실제 화면)
+        run: python -I tests/native.py window --lmp unpacked/bin/lmp.exe --shots shots
+      - name: 릴리스 빌드 표시 확인 (UPD-2, D42)
+        run: |
+          $env:LMP_UPDATE_CHECK = "0"
+          unpacked\bin\lmp.exe --install --refresh
+          if ($LASTEXITCODE) { exit 1 }
+          $rec = "$env:LOCALAPPDATA\lmp\install.toml"
+          Get-Content $rec
+          if (-not (Select-String -Quiet -Path $rec -Pattern '^method = "release"')) {
+            Write-Output "::error::릴리스 빌드인데 설치 기록의 방식이 release가 아닙니다 (LMP_BUILD_SOURCE 확인)"
+            exit 1
+          }
+      - name: 올릴 파일
+        shell: bash
+        run: |
+          cd dist
+          sha256sum --text lmp-x86_64-windows.zip > lmp-x86_64-windows.zip.sha256
+          cat lmp-x86_64-windows.zip.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-windows
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: Release에 올리기
-    needs: build
+    needs: [build, build-macos, build-windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write      # 릴리스 만들기·파일 올리기·공개
@@ -123,20 +249,27 @@ jobs:
       attestations: write  # 출처 증명 저장
     outputs:
       latest: ${{ steps.public.outputs.latest }}
+    env:
+      # 올리는 파일. 이름마다 .sha256이 하나씩 붙는다. src/update.rs의 ASSET, README·릴리스 노트의 주소와 같아야 한다.
+      ASSETS: lmp-x86_64-linux lmp-aarch64-macos lmp-x86_64-windows.zip
     steps:
       # 저장소 코드는 받지 않는다: 빌드 잡의 결과물만.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist
+          pattern: dist*
+          merge-multiple: true
           path: dist
       - name: 받은 파일 확인
         working-directory: dist
         run: |
           ls -l
-          sha256sum -c lmp-x86_64-linux.sha256
+          for f in $ASSETS; do sha256sum -c "$f.sha256"; done
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/lmp-x86_64-linux
+          subject-path: |
+            dist/lmp-x86_64-linux
+            dist/lmp-aarch64-macos
+            dist/lmp-x86_64-windows.zip
       - name: 출처 증명을 lmp update와 똑같이 확인 (D44 ①)
         # src/update_cli.rs verify_attestation과 같은 인자: --repo, --cert-identity …/release.yml@refs/tags/<태그>, 환경 GH_HOST=github.com.
         # 실패하면 아무것도 올리거나 공개하지 않는다 (인증서 신원이 lmp update가 기대하는 값인지 첫 실행에서 드러남).
@@ -146,8 +279,10 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          GH_HOST=github.com gh attestation verify dist/lmp-x86_64-linux --repo "$GH_REPO" \
-            --cert-identity "https://github.com/$GH_REPO/.github/workflows/release.yml@refs/tags/$TAG"
+          for f in $ASSETS; do
+            GH_HOST=github.com gh attestation verify "dist/$f" --repo "$GH_REPO" \
+              --cert-identity "https://github.com/$GH_REPO/.github/workflows/release.yml@refs/tags/$TAG"
+          done
       - name: Release 초안에 올리기 (공개된 릴리스면 멈춤)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -160,7 +295,7 @@ jobs:
             cp dist/release-notes.md notes.md
           else
             gh api -X POST "repos/$GH_REPO/releases/generate-notes" -f tag_name="$TAG" --jq .body >notes.md
-            printf '\n\n%s\n' "x86_64 Linux 실행 파일. 받은 뒤: \`gh attestation verify lmp-x86_64-linux --repo $GH_REPO\`로 출처를 확인하고 \`chmod +x lmp-x86_64-linux && ./lmp-x86_64-linux --install\` (README 참고). sha256은 받는 중 손상만 확인합니다. 시스템 GTK 4.14 이상 필요." >>notes.md
+            printf '\n\n%s\n' "리눅스(x86_64): \`gh attestation verify lmp-x86_64-linux --repo $GH_REPO\`로 출처를 확인하고 \`chmod +x lmp-x86_64-linux && ./lmp-x86_64-linux --install\`. 시스템 GTK 4.14 이상 필요. macOS(Apple Silicon)는 \`brew install gtk4\` 뒤 \`lmp-aarch64-macos\`로 같은 방법, Windows(x86_64)는 \`lmp-x86_64-windows.zip\`을 풀고 \`bin\\lmp.exe --install\` (README 참고). sha256은 받는 중 손상만 확인합니다." >>notes.md
           fi
           # 릴리스 상태: none(없음) | true(초안) | false(공개됨)
           if state="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>view.err)"; then
@@ -172,26 +307,30 @@ jobs:
             exit 1
           fi
           echo "릴리스 $TAG 상태: $state"
+          files=()
+          for f in $ASSETS; do files+=("dist/$f" "dist/$f.sha256"); done
           case "$state" in
             none)
               gh release create "$TAG" --draft --verify-tag --title "Let Me Prompt $TAG" --notes-file notes.md
-              gh release upload "$TAG" dist/lmp-x86_64-linux dist/lmp-x86_64-linux.sha256
+              gh release upload "$TAG" "${files[@]}"
               ;;
             true)
               # 초안일 때만 덮어쓴다 (같은 태그로 다시 돌린 경우). 본문도 새로.
               gh release edit "$TAG" --title "Let Me Prompt $TAG" --notes-file notes.md
-              gh release upload "$TAG" dist/lmp-x86_64-linux dist/lmp-x86_64-linux.sha256 --clobber
+              gh release upload "$TAG" "${files[@]}" --clobber
               ;;
             *)
               echo "::error::릴리스 $TAG 는 이미 공개돼 있어 올리지 않습니다 (덮어쓰기 금지). 새 버전 태그를 쓰세요."
               exit 1
               ;;
           esac
-          # 두 파일이 다 붙었는지 (공개 전 마지막 확인).
-          assets="$(gh release view "$TAG" --json assets --jq '[.assets[].name] | sort | join(" ")')"
-          echo "붙은 파일: $assets"
-          if [ "$assets" != "lmp-x86_64-linux lmp-x86_64-linux.sha256" ]; then
-            echo "::error::릴리스 $TAG 의 파일이 예상과 다릅니다: $assets"
+          # 파일이 다 붙었고 다른 것은 없는지 (공개 전 마지막 확인).
+          want="$(printf '%s\n' "${files[@]#dist/}" | LC_ALL=C sort)"
+          assets="$(gh release view "$TAG" --json assets --jq '.assets[].name' | LC_ALL=C sort)"
+          echo "붙은 파일:"
+          echo "$assets"
+          if [ "$assets" != "$want" ]; then
+            echo "::error::릴리스 $TAG 의 파일이 예상과 다릅니다 (위 목록, 올린 것: $ASSETS + .sha256)"
             exit 1
           fi
       - name: 공개 (bump.yml 또는 직접 실행에서 draft를 끈 경우만)
