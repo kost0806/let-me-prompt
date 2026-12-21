@@ -84,3 +84,55 @@ pub fn watch_incoming(listener: &Listener, mut f: impl FnMut() + 'static) {
 pub fn is_wayland(display: &gdk::Display) -> bool {
     display.type_().name() == "GdkWaylandDisplay"
 }
+
+/// OS마다 창에 더 필요한 것을 붙인다. 창을 만들 때 한 번 부른다.
+pub fn attach(app: &gtk::Application, window: &gtk::ApplicationWindow) {
+    #[cfg(target_os = "macos")]
+    {
+        quit_action(app, window);
+        keep_copied_text(&WidgetExt::display(window));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, window);
+}
+
+/// 맥의 종료 요청(⌘Q, Dock의 "종료", 로그아웃)과 ⌘W를 창 닫기와 같게 한다 (EXIT-1: 저장하고 닫기).
+/// `app.quit`이 없으면 맥이 저장할 틈 없이 프로그램을 끝낸다 (`GtkApplicationQuartzDelegate`).
+#[cfg(target_os = "macos")]
+fn quit_action(app: &gtk::Application, window: &gtk::ApplicationWindow) {
+    let quit = gtk::gio::SimpleAction::new("quit", None);
+    let w = window.downgrade();
+    quit.connect_activate(move |_, _| {
+        crate::logging::log("종료 요청 (⌘Q·Dock·로그아웃)");
+        if let Some(w) = w.upgrade() {
+            w.close();
+        }
+    });
+    app.add_action(&quit);
+    app.set_accels_for_action("window.close", &["<Meta>w"]);
+}
+
+/// 맥의 클립보드는 글을 넣은 프로그램에 그때그때 물어보므로 lmp가 끝나면 복사한 글이 사라진다. 복사할 때마다 글을 맡겨 둔다.
+#[cfg(target_os = "macos")]
+fn keep_copied_text(display: &gdk::Display) {
+    display.clipboard().connect_changed(|c| {
+        if !c.is_local() {
+            return;
+        }
+        // GTK는 이 신호 뒤에 자기 내용을 시스템 클립보드에 올린다: 그다음에 한다.
+        let c = c.clone();
+        glib::idle_add_local_full(glib::Priority::HIGH, move || {
+            let text = c
+                .content()
+                .filter(|_| c.is_local())
+                .and_then(|p| p.value(glib::Type::STRING).ok())
+                .and_then(|v| v.get::<String>().ok());
+            if let Some(t) = text
+                && let Err(e) = crate::platform::clipboard::keep_text(&t)
+            {
+                crate::logging::log(&format!("복사한 글을 남기지 못함: {e}"));
+            }
+            glib::ControlFlow::Break
+        });
+    });
+}

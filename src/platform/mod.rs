@@ -12,7 +12,7 @@
 //! - [`stdio`]: 표준 fd 채우기, 터미널에서 떼기 (INT-8, D32)
 //! - [`ipc`]: 설정 창 하나만 띄우기에 쓰는 로컬 소켓
 //! - [`time`]: 지역 시각, [`random`]: 무작위 바이트, [`dylib`]: 공유 라이브러리 불러오기, [`locale`]: 사용자 로캘 이름,
-//!   [`theme`]: 시스템 라이트/다크 (맥·윈도우)
+//!   [`theme`]: 시스템 라이트/다크 (맥·윈도우), `clipboard`: 끝난 뒤에도 클립보드 남기기 (맥)
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 compile_error!(

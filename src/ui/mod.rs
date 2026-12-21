@@ -320,6 +320,7 @@ impl Editor {
         window.add_css_class("lmp");
         // WIN-8: .desktop 파일(lmp.desktop)이 설치되어 있으면 그 아이콘을 쓴다.
         window.set_icon_name(Some("lmp"));
+        platform::attach(app, &window);
         // WIN-3/9: 기본 크기 = 기억한 마지막 크기(설정에서 켰을 때) 또는 설정의 기본 창 크기.
         let wanted = if cfg.remember_size {
             remembered_size_file()

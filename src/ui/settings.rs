@@ -334,6 +334,7 @@ impl SettingsWindow {
             .build();
         window.add_css_class("lmp-settings");
         window.set_icon_name(Some("lmp"));
+        super::platform::attach(app, &window);
         let size = placement::prepare(window.upcast_ref(), (WIDTH, HEIGHT));
         window.set_default_size(size.0, size.1);
 
