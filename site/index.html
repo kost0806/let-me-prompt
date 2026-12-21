@@ -7,9 +7,9 @@
 <meta name="referrer" content="no-referrer">
 <title data-ko="Let Me Prompt (lmp) · 터미널 에이전트를 위한 팝업 마크다운 에디터" data-en="Let Me Prompt (lmp) · A pop-up Markdown editor for terminal agents">Let Me Prompt (lmp) · 터미널 에이전트를 위한 팝업 마크다운 에디터</title>
 <meta name="description" data-i18n="content"
-  data-ko-content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 GTK4 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 삽입, @ 경로 자동 완성, 찾기·바꾸기, 프롬프트 기록. 리눅스 전용."
-  data-en-content="A lightweight GTK4 Markdown editor that pops up when you press Ctrl+G in Claude Code or Codex CLI. Live preview, syntax highlighting, file insert, @ path completion, find and replace, prompt history. Linux only."
-  content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 GTK4 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 삽입, @ 경로 자동 완성, 찾기·바꾸기, 프롬프트 기록. 리눅스 전용.">
+  data-ko-content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 GTK4 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 삽입, @ 경로 자동 완성, 찾기·바꾸기, 프롬프트 기록. 리눅스·macOS·Windows."
+  data-en-content="A lightweight GTK4 Markdown editor that pops up when you press Ctrl+G in Claude Code or Codex CLI. Live preview, syntax highlighting, file insert, @ path completion, find and replace, prompt history. For Linux, macOS and Windows."
+  content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 GTK4 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 삽입, @ 경로 자동 완성, 찾기·바꾸기, 프롬프트 기록. 리눅스·macOS·Windows.">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1e1e22" media="(prefers-color-scheme: dark)">
@@ -19,7 +19,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Let Me Prompt">
 <meta property="og:title" content="Let Me Prompt (lmp)">
-<meta property="og:description" content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 삽입, @ 경로 자동 완성, 찾기·바꾸기, 프롬프트 기록. 리눅스 전용.">
+<meta property="og:description" content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 삽입, @ 경로 자동 완성, 찾기·바꾸기, 프롬프트 기록. 리눅스·macOS·Windows.">
 <meta property="og:url" content="https://kost0806.github.io/let-me-prompt/">
 <meta property="og:image" content="https://kost0806.github.io/let-me-prompt/img/og.png">
 <meta property="og:image:width" content="1200">
@@ -29,7 +29,7 @@
 <meta property="og:locale:alternate" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Let Me Prompt (lmp)">
-<meta name="twitter:description" content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 마크다운 편집 창. 리눅스 전용.">
+<meta name="twitter:description" content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 마크다운 편집 창. 리눅스·macOS·Windows.">
 <meta name="twitter:image" content="https://kost0806.github.io/let-me-prompt/img/og.png">
 <meta name="twitter:image:alt" content="Let Me Prompt 편집 창: 제목, 체크박스, 코드, 표가 렌더링된 마크다운 문서">
 
@@ -84,7 +84,7 @@
         <span class="pill"><span class="ko">최신 릴리스</span><span class="en">Latest release</span></span>
         <a class="ver" href="https://github.com/kost0806/let-me-prompt/releases/tag/v0.4.1">v0.4.1</a>
         <span aria-hidden="true">·</span>
-        <span class="ko">리눅스 전용</span><span class="en">Linux only</span>
+        <span class="ko">리눅스 · macOS · Windows</span><span class="en">Linux · macOS · Windows</span>
       </p>
       <h1>
         <span class="ko">긴 프롬프트는<br><span class="accent">팝업 창</span>에서 편하게</span>
@@ -488,8 +488,8 @@
     <p class="eyebrow"><span class="ko">설치</span><span class="en">Install</span></p>
     <h2><span class="ko">실행 파일을 다운로드해 <code>--install</code></span><span class="en">Download the binary, then <code>--install</code></span></h2>
     <p class="section-lead">
-      <span class="ko">x86_64 리눅스용 단일 실행 파일을 다운로드해 검증하고 설치합니다. 사용자 폴더에만 설치하므로 root가 필요 없습니다.</span>
-      <span class="en">Download a single x86_64 Linux binary, verify it and install it. Everything goes into your home directory; no root needed.</span>
+      <span class="ko">아래 단계는 x86_64 리눅스 기준입니다. <a href="#install-macos">macOS</a>와 <a href="#install-windows">Windows</a>는 따로 있습니다. 사용자 폴더에만 설치하므로 관리자 권한이 필요 없습니다.</span>
+      <span class="en">The steps below are for x86_64 Linux; see <a href="#install-macos">macOS</a> and <a href="#install-windows">Windows</a> for those. Everything goes into your home directory; no administrator rights needed.</span>
     </p>
     <div class="install-grid">
       <ol class="steps">
@@ -581,6 +581,41 @@ if test -n "$WAYLAND_DISPLAY$DISPLAY"; set -gx VISUAL "$HOME/.local/bin/lmp-note
         </li>
       </ol>
       <div class="side">
+        <div class="card" id="install-macos">
+          <h3>macOS</h3>
+          <p><span class="ko">Apple Silicon용 실행 파일입니다. GTK는 Homebrew의 것을 씁니다. Intel 맥은 소스로 설치하세요.</span>
+            <span class="en">The binary is for Apple Silicon and uses GTK from Homebrew. On an Intel Mac, install from source.</span></p>
+          <div class="code flush">
+            <pre id="cmd-macos">brew install gtk4
+curl -fLO https://github.com/kost0806/let-me-prompt/releases/latest/download/lmp-aarch64-macos
+chmod +x lmp-aarch64-macos
+./lmp-aarch64-macos --install</pre>
+            <button type="button" class="copy-btn" data-copy="cmd-macos" data-i18n="aria-label" data-ko-aria-label="명령 복사" data-en-aria-label="Copy commands" aria-label="명령 복사">
+              <svg class="copy" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 3.2V3A1.5 1.5 0 0 0 9 1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.3" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+              <svg class="check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <span class="copy-status" role="status" aria-live="polite"></span>
+          </div>
+          <p><span class="ko">단축키는 <kbd>Ctrl</kbd> 대신 <kbd>⌘</kbd>입니다 (<kbd>⌘+Enter</kbd>로 저장하고 닫기).</span>
+            <span class="en">Shortcuts use <kbd>⌘</kbd> instead of <kbd>Ctrl</kbd> (<kbd>⌘+Enter</kbd> saves and closes).</span></p>
+        </div>
+        <div class="card" id="install-windows">
+          <h3>Windows</h3>
+          <p><span class="ko">Windows 10 이상, x86_64용입니다. GTK가 함께 들어 있어 따로 설치할 것이 없습니다. PowerShell에서:</span>
+            <span class="en">For x86_64 Windows 10 or newer. GTK is included, so there is nothing else to install. In PowerShell:</span></p>
+          <div class="code flush">
+            <pre id="cmd-windows">curl.exe -fLO https://github.com/kost0806/let-me-prompt/releases/latest/download/lmp-x86_64-windows.zip
+Expand-Archive lmp-x86_64-windows.zip lmp-windows
+.\lmp-windows\bin\lmp.exe --install</pre>
+            <button type="button" class="copy-btn" data-copy="cmd-windows" data-i18n="aria-label" data-ko-aria-label="명령 복사" data-en-aria-label="Copy commands" aria-label="명령 복사">
+              <svg class="copy" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 3.2V3A1.5 1.5 0 0 0 9 1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.3" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+              <svg class="check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <span class="copy-status" role="status" aria-live="polite"></span>
+          </div>
+          <p><span class="ko">설치 중에 사용자 환경 변수 <code>VISUAL</code>과 <code>PATH</code>를 바꿀지 묻습니다. 새 버전도 이렇게 다운로드해 다시 설치합니다.</span>
+            <span class="en">It asks before changing your <code>VISUAL</code> and <code>PATH</code> user variables. New versions are installed the same way.</span></p>
+        </div>
         <div class="card">
           <h3><span class="ko">소스에서 설치</span><span class="en">Install from source</span></h3>
           <p><span class="ko">Rust 1.85 이상과 GTK 4 개발 헤더(<code>libgtk-4-dev</code>, Fedora는 <code>gtk4-devel</code>)가 필요합니다. 이렇게 설치해도 <code>lmp update</code>가 cargo로 새 버전을 빌드합니다.</span>
@@ -618,20 +653,21 @@ alias codex='VISUAL="$HOME/.local/bin/lmp" codex'</pre>
 <section id="requirements">
   <div class="wrap">
     <p class="eyebrow"><span class="ko">요구 사항</span><span class="en">Requirements</span></p>
-    <h2><span class="ko">리눅스 데스크톱용입니다</span><span class="en">Made for the Linux desktop</span></h2>
+    <h2><span class="ko">리눅스에서 만들고, macOS와 Windows에서도</span><span class="en">Built on Linux, also for macOS and Windows</span></h2>
     <div class="req">
       <div class="card">
         <h3><span class="ko">운영 체제</span><span class="en">Operating system</span></h3>
         <ul>
           <li><span class="ko">1순위: GNOME Wayland</span><span class="en">First: GNOME Wayland</span></li>
           <li><span class="ko">2순위: 리눅스 X11</span><span class="en">Second: Linux X11</span></li>
-          <li><span class="ko">Windows·macOS는 지원하지 않습니다</span><span class="en">Windows and macOS are not supported</span></li>
+          <li><span class="ko">3순위: macOS (Apple Silicon), Windows 10 이상 (x86_64)</span><span class="en">Third: macOS (Apple Silicon), Windows 10 or newer (x86_64)</span></li>
         </ul>
       </div>
       <div class="card">
         <h3>GTK 4.14+</h3>
         <ul>
           <li><span class="ko">Ubuntu 24.04, Fedora 40, Debian 13 이상</span><span class="en">Ubuntu 24.04, Fedora 40, Debian 13 or newer</span></li>
+          <li><span class="ko">macOS는 Homebrew의 GTK, Windows는 함께 들어 있음</span><span class="en">From Homebrew on macOS; included on Windows</span></li>
           <li><span class="ko">libadwaita는 쓰지 않습니다</span><span class="en">No libadwaita</span></li>
           <li><span class="ko">메뉴와 안내가 한국어라 한글 글꼴이 필요합니다 (예: Noto Sans CJK)</span><span class="en">A font with Korean glyphs (e.g. Noto Sans CJK): menus and messages are in Korean</span></li>
           <li><span class="ko"><code>lmp update</code>: <code>curl</code> 또는 <code>wget</code> (<code>gh</code>가 있으면 출처 증명도 확인)</span><span class="en"><code>lmp update</code>: <code>curl</code> or <code>wget</code> (plus <code>gh</code> to verify attestations)</span></li>
@@ -642,7 +678,7 @@ alias codex='VISUAL="$HOME/.local/bin/lmp" codex'</pre>
         <ul>
           <li>Rust 1.85+ (<code>cargo</code>)</li>
           <li><code>libgtk-4-dev</code> / <code>gtk4-devel</code></li>
-          <li><span class="ko">root 권한은 필요 없습니다</span><span class="en">No root required</span></li>
+          <li><span class="ko">macOS는 <code>brew install gtk4 pkgconf</code>, Windows는 MSYS2 (UCRT64)</span><span class="en"><code>brew install gtk4 pkgconf</code> on macOS, MSYS2 (UCRT64) on Windows</span></li>
         </ul>
       </div>
     </div>
