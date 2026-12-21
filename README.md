@@ -6,20 +6,23 @@ Claude Code, Codex CLI 같은 터미널 에이전트의 외부 에디터(`$VISUA
 입력창에서 `Ctrl+G`를 누르면 마우스가 있는 모니터 가운데에 창이 뜨고, 마크다운을 렌더링된 모양으로 보면서
 프롬프트를 쓸 수 있습니다. 창을 닫으면 저장되고 터미널 입력창으로 돌아갑니다.
 
-파일에는 언제나 직접 친 마크다운 원문이 그대로 저장됩니다. 한글 입력기(ibus-hangul)를 쓰는 GNOME 환경을
-기준으로 만들었습니다. 실행 파일 하나이고, 시스템 GTK 4 말고는 필요한 것이 없습니다.
+파일에는 언제나 직접 친 마크다운 원문이 그대로 저장됩니다. 한국어·일본어·중국어·베트남어처럼 글자를 조합하는 입력기로도
+글자가 빠지거나 두 번 들어가지 않게 만들었습니다. 리눅스(GNOME)를 기준으로 만들었고 macOS와 Windows에서도 돌아갑니다.
 
 ## 지원 환경
 
-- **1순위: GNOME Wayland** (Mutter + ibus-hangul)
+- **1순위: GNOME Wayland** (Mutter + ibus)
 - 2순위: Linux X11
-- **GTK 4.14 이상**: Ubuntu 24.04, Fedora 40, Debian 13 이상. libadwaita는 쓰지 않습니다.
-- Linux 전용입니다. Windows·macOS는 지원하지 않습니다.
+- 3순위: **macOS**(Apple Silicon, Homebrew의 GTK), **Windows 10 이상**(x86_64, GTK가 함께 들어 있음)
+- 리눅스는 **GTK 4.14 이상**: Ubuntu 24.04, Fedora 40, Debian 13 이상. libadwaita는 쓰지 않습니다.
+- 앱 화면의 글은 한국어입니다.
 - 화면이 없는 곳(SSH 등)에서는 편집 창 대신 다른 에디터로 넘깁니다 (아래 "화면이 없을 때").
 
 ## 설치
 
 어떤 방법이든 마지막에 `lmp --install`을 실행합니다. 사용자 폴더에만 설치하므로 root가 필요 없습니다.
+macOS와 Windows는 아래 [macOS](#macos), [Windows](#windows)를 보세요. 이 문서의 나머지는 리눅스를 기준으로 쓰고, 다른 점은
+그 두 절에 모았습니다.
 
 ### 소스에서
 
@@ -31,7 +34,7 @@ cargo install --git https://github.com/kost0806/let-me-prompt --locked
 lmp --install                               # ~/.cargo/bin/lmp 를 ~/.local/bin/lmp 로 복사해 설치
 ```
 
-### 미리 빌드한 실행 파일
+### 미리 빌드한 실행 파일 (리눅스)
 
 [Releases](https://github.com/kost0806/let-me-prompt/releases)에서 x86_64 실행 파일 `lmp-x86_64-linux`와
 `lmp-x86_64-linux.sha256`을 받습니다.
@@ -49,7 +52,53 @@ GitHub Actions가 빌드한 파일인지. sha256 파일은 같은 곳에서 함�
 
 받은 파일은 설치 뒤 지워도 됩니다. 시작하자마자 `undefined symbol: gtk_...` 오류가 나면 시스템 GTK가 너무 오래된 것입니다.
 
-### `lmp --install`이 하는 일
+### macOS
+
+Homebrew의 GTK가 필요합니다. 미리 빌드한 실행 파일은 Apple Silicon용입니다. Intel 맥에서는 소스로 설치하세요.
+
+```sh
+brew install gtk4
+curl -fLO https://github.com/kost0806/let-me-prompt/releases/latest/download/lmp-aarch64-macos
+curl -fLO https://github.com/kost0806/let-me-prompt/releases/latest/download/lmp-aarch64-macos.sha256
+shasum -a 256 -c lmp-aarch64-macos.sha256
+chmod +x lmp-aarch64-macos && ./lmp-aarch64-macos --install
+```
+
+소스로 설치하려면 `brew install gtk4 pkgconf` 뒤에 위 "소스에서"의 `cargo install …`과 `lmp --install`을 실행합니다.
+
+- 실행 파일에 Apple 개발자 서명이 없습니다. 브라우저로 받아 "확인되지 않은 개발자" 경고로 막히면
+  `xattr -d com.apple.quarantine lmp-aarch64-macos`를 한 번 실행하세요 (`curl`로 받으면 붙지 않습니다).
+- **단축키는 `⌘`로 누릅니다**: 이 문서의 `Ctrl+Enter`는 `⌘+Enter`, `Ctrl+Alt+…`는 `⌘+⌥+…`입니다. `Ctrl`로 눌러도 됩니다.
+  설정 파일에는 다른 OS와 같이 `Ctrl+…`로 적습니다. Claude Code에서 창을 띄우는 `Ctrl+G`는 그대로 `Ctrl+G`입니다.
+- `lmp --install`은 `~/.local/bin/lmp`, `~/.local/bin/lmp-notepad`와 셸 설정의 `VISUAL` 줄만 다룹니다. 앱 목록 항목은 만들지 않으니
+  설정 창은 `lmp --settings`로 엽니다. bash는 `~/.bash_profile`(또는 있는 `~/.bash_login`·`~/.profile`)에 넣습니다.
+- 창은 macOS가 놓는 자리에 뜹니다 (마우스가 있는 모니터 가운데로 옮기지 않음).
+- SSH로 들어온 세션(`SSH_CONNECTION`이 있음)은 화면이 없는 것으로 봅니다.
+
+### Windows
+
+[Releases](https://github.com/kost0806/let-me-prompt/releases)에서 `lmp-x86_64-windows.zip`을 받아 풀고, 푼 폴더에서
+터미널을 열어 실행합니다. GTK가 함께 들어 있어 따로 설치할 것이 없고 관리자 권한도 필요 없습니다.
+
+```powershell
+curl.exe -fLO https://github.com/kost0806/let-me-prompt/releases/latest/download/lmp-x86_64-windows.zip
+Expand-Archive lmp-x86_64-windows.zip lmp-windows
+.\lmp-windows\bin\lmp.exe --install
+```
+
+- `%LOCALAPPDATA%\Programs\lmp`에 복사하고 시작 메뉴에 Let Me Prompt(설정 창)를 만듭니다. 푼 폴더는 지워도 됩니다.
+- 물어본 뒤 사용자 환경 변수 `VISUAL`(`…/lmp-notepad.exe`)과 `PATH`(`…\lmp\cmd`)를 바꿉니다. 새로 여는 터미널부터 적용됩니다.
+  Claude Code에서만 쓰려면 사용자 폴더의 `.claude\settings.json`에 넣으세요: `"env": { "VISUAL": "C:/…/lmp-notepad.exe" }`
+  (`lmp --install`이 넣을 값을 보여 줍니다).
+- 실행 파일에 코드 서명이 없어 SmartScreen이 경고할 수 있습니다.
+- **업데이트**: `lmp update`는 새 버전이 있는지만 확인하고, 있으면 위와 같이 받아 다시 설치하라고 알려 줍니다.
+  편집 창이 떠 있어도 다시 설치할 수 있습니다. `--rollback`은 없습니다.
+- 설정은 `%APPDATA%\lmp\config.toml`, 기록과 이미지는 `%LOCALAPPDATA%\lmp`에 있습니다.
+- SSH로 들어온 세션(`SSH_CONNECTION`이 있음)은 화면이 없는 것으로 보고 `LMP_FALLBACK_EDITOR`(없으면 `edit`)로 넘깁니다.
+  Claude Code를 SSH로 쓰면 그 세션에서는 `VISUAL`을 `lmp.exe` 쪽으로 바꾸세요 (까닭은 아래 "에디터로 등록").
+- 소스 빌드는 MSYS2 UCRT64의 GTK가 필요합니다: [`docs/DEV.md`](docs/DEV.md)
+
+### `lmp --install`이 하는 일 (리눅스)
 
 1. 실행 파일을 `~/.local/bin/lmp`에 복사합니다 (이미 그 자리에서 실행했으면 건너뜀).
    그 자리에 Let Me Prompt가 아닌 다른 프로그램(예: LAMMPS의 `lmp`)이 있으면 덮어쓰지 않고 멈춥니다.
@@ -314,4 +363,4 @@ lmp --uninstall --purge      # 위 + 기록·이미지·설정·상태 폴더 (�
 
 - [`docs/DEV.md`](docs/DEV.md): 빌드, 테스트, 모듈 구조, 설계 결정
 - [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md): 요구사항
-- [`docs/CHECKLIST.md`](docs/CHECKLIST.md): 실기기 확인 목록 (GNOME Wayland + ibus-hangul)
+- [`docs/CHECKLIST.md`](docs/CHECKLIST.md): 실기기 확인 목록 (GNOME Wayland + ibus, macOS, Windows)

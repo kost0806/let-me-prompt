@@ -40,6 +40,7 @@ M1 MVP 중 1a(창·종료·저장·기록)와 1b(라이브 프리뷰, 이미지 
   모두 바꾸기 알림. 18절.
 - 편의 기능 넷 (D57~D60): `@` 파일 경로 자동 완성(EDIT-10, 19절), 이미지를 프로젝트 폴더에 저장(IMG-9, 15절),
   긴 코드 블록 접기(MD-14, 20절), 안내 줄 글자 수(WIN-7, 12절).
+- 여러 언어의 입력기·글꼴·자판 (D68), macOS·Windows (D69: "빌드"의 맥·윈도우, "설치·배포"의 맥·윈도우 설치).
 - 표 넣기·편집 (TBL-5~8, D65·D66): 표는 커서가 들어가도 격자 그대로 칸 안에서 편집(TBL-5, TBL-2 바꿈), 상단 바 표 버튼의 칸 격자 선택기로 빈 표,
   표 안 `Tab`·`Shift+Tab`·`Enter`, 행·열 넣기·지우기 막대. 21절.
 
@@ -64,6 +65,33 @@ sudo apt-get install -y xsettingsd             # 있으면: 창이 뜬 뒤 화�
 ```sh
 cargo build --release        # target/release/lmp (약 1MB, strip)
 ```
+
+### 맥
+
+```sh
+brew install gtk4 pkgconf
+cargo build --release
+python3 -I tests/native.py window --lmp target/release/lmp --shots /tmp/shots   # 키보드·마우스·클립보드를 진짜로 쓴다
+```
+
+실행 파일은 Homebrew의 GTK(`/opt/homebrew/opt/gtk4/lib`)에 붙는다.
+
+### 윈도우
+
+[MSYS2](https://www.msys2.org)의 UCRT64 셸에서 빌드한다. Rust 툴체인은 `x86_64-pc-windows-gnu`여야 한다 (MSVC용 GTK는 쓰지 않는다).
+
+```sh
+pacman -S mingw-w64-ucrt-x86_64-{gcc,gtk4,libwebp,pkgconf}
+export RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu
+cargo build --release
+python -I tools/package_windows.py --exe target/release/lmp.exe --prefix "$(cygpath -m /ucrt64)" --out lmp-x86_64-windows.zip
+```
+
+- 셸 밖에서 돌리려면 GTK DLL이 PATH에 있거나 묶음을 푼 폴더에서 실행해야 한다.
+- 리눅스에서 교차 검사: `rustup target add aarch64-apple-darwin x86_64-pc-windows-gnu`. 맥은 `PKG_CONFIG_ALLOW_CROSS=1 cargo clippy --target
+  aarch64-apple-darwin --all-targets`까지 되고(링크는 안 됨), 윈도우는 mingw-w64와 MSYS2 패키지를 푼 폴더를 `PKG_CONFIG_LIBDIR`로 주면
+  링크와 wine 실행까지 된다. 다만 **wine의 화면은 믿지 않는다**: GTK만 쓴 창에서도 글자가 잘리고 뭉개져 보인다. 모양은 CI의 "Windows" 잡이 남기는 화면으로 본다.
+- `data/lmp.ico`는 `data/lmp.svg`에서 만들었다 (16·20·24·32·48·64·256px PNG를 `rsvg-convert`로 뽑아 ICO로 묶음). SVG를 고치면 다시 만든다.
 
 ## 실행
 
@@ -94,13 +122,13 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (377개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (리눅스 387개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 python3 -I tests/release_version_test.py   # 릴리스 버전 계산(tools/release_version.py, D48·D51). cargo 빌드·시험 뒤에 (오프라인 cargo metadata, 리눅스 crate만: --filter-platform)
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (215개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개·찾기·바꾸기 7개·이미지 프로젝트 폴더 4개·글자 수 10개·경로 자동 완성 14개·긴 코드 블록 접기 9개·설정 창 ✕ 테마 1개·설정 바로 반영 2개·표 넣기·편집 8개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (216개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개·찾기·바꾸기 7개·이미지 프로젝트 폴더 4개·글자 수 10개·경로 자동 완성 14개·긴 코드 블록 접기 9개·설정 창 ✕ 테마 1개·설정 바로 반영 2개·표 넣기·편집 8개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -137,7 +165,7 @@ cargo test --release -- --ignored --nocapture bench   # 분석 모듈만 (순수
   (root가 아님·tmpfs 마운트 실패·xclip 없음 등: `diskfull_untouched`, `signal_diskfull_draft`. `tests/install.sh`의 `interactive`는 `script`가 없을 때).
   `std_fds_closed`는 `0<&- 1>&- 2>&-`로 띄우고 `/proc/<pid>/fd/0~2`가 `/dev/null`(또는 로그)인지 본다.
   `preedit_signal_during_wait`는 쓰기 권한 없는 파일에서 조합 중 `Ctrl+Enter` 직후 SIGTERM → 종료 코드 2.
-- IME(ibus-hangul)는 이 테스트로 검증되지 않는다. 조합 상태는 GTK 기본 입력기의 유니코드 입력(`Ctrl+Shift+U`)으로만 흉내 낸다 (아래 "조합 중 닫기").
+- `tests/integration.sh`에서는 입력기를 쓰지 않는다 (실제 ibus 입력기는 `tests/ime.sh`). 조합 상태는 GTK 기본 입력기의 유니코드 입력(`Ctrl+Shift+U`)으로만 흉내 낸다 (아래 "조합 중 닫기").
 - **통합 테스트 좌표** (라이브 프리뷰 클릭 테스트): 창 기준(`xdotool mousemove --window`)으로 본문 글자는 x=26부터,
   14px 줄의 세로 가운데는 y ≈ 65 + 23.5 × 줄 번호 (Xvfb, 창 관리자 없음, Noto Sans CJK KR). 글꼴·여백·줄 높이를 바꾸면 다시 잴 것.
 - 디버그 스위치: `LMP_LOG_TAGS=1`(로그를 켰을 때 다시 칠할 때마다 버퍼 태그 상태를 남김, `preview_raw_line` 테스트가 씀.
@@ -196,17 +224,18 @@ src/
   update.rs      업데이트 공통: semver, 릴리스 응답, 받는 곳 검사, 설치 기록·확인 상태, curl/wget 실행 (UPD-1~6)
   update_cli.rs  lmp update / --check / --rollback (UPD-1~4)
   sha256.rs      SHA-256 (받은 실행 파일 확인)
-  -- OS 계층 (GTK 없음. 리눅스 밖에서는 컴파일 오류) --
-  platform/mod.rs     원칙과 지키기 시험 (아래)
-  platform/fs.rs      권한 비트·소유자·링크 수·같은 파일, O_NOFOLLOW·O_NONBLOCK 열기, 잠금(flock), 공간 확보(fallocate),
-                      같은 이름이 없을 때만 옮기기(renameat2, 파일은 link 대체·폴더는 확인 뒤 rename), 바이트 → 경로
-  platform/process.rs pid 확인, 시작 시각·좀비·부팅 id(/proc), exec 뒤 지난 시간, exec, 떨어진 자식(이중 fork + setsid),
-                      부모와 함께 끝나는 자식(PR_SET_PDEATHSIG), 자식 출력 기다리기(poll)
-  platform/stdio.rs   닫힌 fd 0·1·2 채우기(D32), fd 1·2를 /dev/null(또는 로그)로 (INT-8)
-  platform/ipc.rs     설정 창 소켓 종류 (지금은 unix 소켓)
-  platform/time.rs    지역 시각 (localtime_r)
-  platform/random.rs  무작위 바이트 (getrandom)
-  platform/dylib.rs   공유 라이브러리 불러오기 (dlopen: libwebp)
+  -- OS 계층 (GTK 없음). platform/unix와 platform/windows가 같은 이름의 함수를 낸다 (D69) --
+  platform/mod.rs     원칙과 지키기 시험 (아래), 이 OS의 쪽을 골라 다시 내보냄
+  platform/*/fs.rs      권한 비트·소유자·링크 수·같은 파일, 링크를 따라가지 않는 열기, 잠금(flock / LockFileEx), 공간 확보,
+                        같은 이름이 없을 때만 옮기기, 바이트 → 경로
+  platform/*/process.rs pid 확인, 시작 시각·부팅 id, exec(윈도우는 자식을 기다림), 떨어진 자식, 부모와 함께 끝나는 자식, 자식 출력 기다리기
+  platform/*/stdio.rs   닫힌 fd 채우기(D32), 표준 출력·오류를 버리는 곳(또는 로그)으로 (INT-8). 윈도우는 Win32 핸들과 C 런타임의
+                        파일 번호를 함께 바꾸고, 시작 메뉴에서 열린 빈 콘솔을 닫는다
+  platform/*/ipc.rs     설정 창 하나만 띄우기의 연결 (unix 소켓 / 루프백 소켓)
+  platform/*/{time,random,dylib,locale,theme}.rs  지역 시각, 무작위 바이트, 공유 라이브러리 불러오기, 사용자 언어, 시스템 어두운 테마
+  platform/unix/mac_prefs.rs      맥 전역 설정 읽기 (언어·어두운 테마)
+  platform/windows/user_env.rs    사용자 환경 변수(HKCU\Environment), 짧은 경로, 올라온 DLL의 위치 (설치용)
+  install.rs            설치·삭제 공통 (선택지·묻기·기록·GTK 버전). install/unix.rs, install/windows.rs가 OS별 내용
   -- GTK 계층 (얇게) --
   ui/mod.rs        Application·창·키 처리·신호·닫기 흐름
   ui/hintbar.rs    안내 줄 (기본/오류/잠깐 알림/기록 패널/경고/정보 상태)
@@ -214,8 +243,8 @@ src/
   ui/checks.rs     시작 뒤 확인: 한글 글꼴, center-new-windows
   ui/launch.rs     설정 창 띄우기(떼어 낸 프로세스), 폴더·파일 열기
   ui/keys.rs       키 이벤트 → Shortcut
-  ui/x11.rs        X11 배치 (포인터 모니터 작업 영역 가운데, 최소 Xlib)
-  ui/platform.rs   메인 루프에 붙는 OS 기능: 종료 신호(SIGTERM·SIGINT·SIGHUP), 소켓 지켜보기, Wayland인지
+  ui/placement.rs  창 크기 맞추기와 가운데 놓기 (WIN-1·2). 자리 옮기기는 ui/x11.rs(X11, 최소 Xlib)와 ui/win32.rs(윈도우), 맥·Wayland는 안 함
+  ui/platform.rs   메인 루프에 붙는 OS 기능: 종료 신호(유닉스 신호 / 콘솔 이벤트), 소켓 지켜보기, Wayland인지
   ui/behavior.rs   TextView 보조 동작 (리스트 이어쓰기, Tab), 조합 문자열 추적
   ui/history_panel.rs 기록 패널 (HIST-3~6): 검색 창·목록(GtkListView)·읽기 전용 미리 보기·버튼
   ui/path_complete.rs `@` 경로 자동 완성 목록 (EDIT-10): 겹친 상자, 키·클릭으로 넣기, 작업 스레드 모으기 (19절)
@@ -233,6 +262,10 @@ examples/fake_portal.rs  테스트용 가짜 xdg-desktop-portal (제품 코드 �
 examples/bench_doc.rs    성능 측정 문서 생성 (제품 코드 아님)
 examples/clip_offer.rs, drag_source.rs  이미지 통합 테스트용 (제품 코드 아님)
 tests/integration.sh     통합 테스트
+tests/ime.sh             ibus의 실제 입력기로 치는 테스트 (D68)
+tests/native.py          맥·윈도우의 실제 화면에서 하는 테스트 (D69)
+tools/package_windows.py 윈도우 묶음(zip) 만들기
+build.rs, data/lmp.ico   윈도우 실행 파일의 아이콘과 버전 정보
 tests/theme_portal.sh    테마 따라가기 테스트
 tests/perf.sh            입력 지연 측정 (NFR-3)
 data/lmp.desktop, data/lmp.svg   WIN-8
@@ -242,11 +275,12 @@ data/lmp.desktop, data/lmp.svg   WIN-8
 예를 들어 "저장에 실패하면 창을 닫을지, 어떤 코드로 끝낼지, 무엇을 기록할지"는 모두 `session::Session::close`가 정하고
 `ui`는 그 결과(`CloseOutcome::Exit(code)` / `Stay { message }`)대로 창을 닫거나 안내 줄을 바꾼다.
 
-원칙 2: **OS 호출은 `platform/`(GTK 없음)과 `ui/platform.rs`(메인 루프·디스플레이)에만 둔다.** `libc`, `std::os::*`,
-`glib_unix`, `/proc`·`/dev/null` 경로, GDK 디스플레이 형식 이름을 다른 제품 코드에서 쓰지 않는다 (`ui/x11.rs`의 `gdk4_x11`만 예외).
+원칙 2: **OS 호출은 `platform/`(GTK 없음)과 `ui/platform.rs`·`ui/x11.rs`·`ui/win32.rs`(메인 루프·디스플레이)에만 둔다.** `libc`, `std::os::*`,
+`glib_unix`, `windows_sys`, `/proc`·`/dev/null` 경로, GDK 디스플레이 형식 이름을 다른 제품 코드에서 쓰지 않는다.
 단위 시험 `platform::tests::os_calls_stay_in_platform`이 `src/` 전체를 훑어 지킨다 (시험 코드 `mod tests`와 주석은 뺌).
 권한은 유닉스 모드 숫자로 주고받고(`create_mode(0o600)`, `platform::fs::mode`), 호출하는 쪽의 규칙(0700·0600, 원래 권한 유지)은 그대로 둔다.
-macOS·Windows를 지원하게 되면 이 두 곳에 그 OS의 구현을 더한다. 지금은 리눅스(GNOME Wayland, X11)만 되고 그 밖에서는 컴파일되지 않는다.
+윈도우에는 유닉스 권한이 없어 이 숫자를 무시한다 (사용자 폴더의 권한을 물려받는다). 글꼴 이름·문구처럼 호출이 아닌 차이는 그 모듈 안에서 `cfg!`로 고르고,
+시험할 수 있게 OS를 인자로 받는 함수로 나눈다 (`theme::Fonts::for_script`, `shortcut::shown_on`).
 
 ## 핵심 설계 결정
 
@@ -2036,17 +2070,21 @@ Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다.
 
 ```
 src/cli.rs       실행 모드 판별(편집/설정/설치/삭제/도움말/버전), --help 문구, 터미널 출력이 허용되는 모드 처리
-src/install.rs   --install / --uninstall (순수 함수: 경로, 표식 블록 추가·삭제, .desktop 내용, 버전 비교 + 실행부)
+src/install.rs   --install / --uninstall 공통 (선택지, 묻기, 안전한 쓰기, 설치 기록, 버전 비교, --purge)
+src/install/unix.rs     리눅스·맥 (경로, 표식 블록 추가·삭제, .desktop 내용, GNOME, 실행부)
+src/install/windows.rs  윈도우 (묶음 복사, 사용자 환경 변수, 시작 메뉴, 쓰고 있는 파일, D69)
 src/fallback.rs  화면 없을 때 대체 에디터 exec (INS-6)
 tests/install.sh        설치·삭제·대체 에디터 통합 테스트 (화면 필요 없음, 임시 HOME, 가짜 gsettings·vi)
 tests/gtk_min_version.py 실행 파일이 부르는 GTK·GLib·Pango 함수의 도입 버전 (INS-5)
-.github/workflows/ci.yml       push·PR: fmt, clippy -D warnings, test, 릴리스 버전 시험, 최소 GTK 확인, install.sh, integration.sh(Xvfb)
+.github/workflows/ci.yml       push·PR: fmt, clippy -D warnings, test, 릴리스 버전 시험, 최소 GTK 확인, install.sh, integration.sh(Xvfb), ime.sh.
+                               macOS·Windows 잡: clippy, test, tests/native.py, 화면과 실행 파일 아티팩트 (D69)
 .github/workflows/labeler.yml  PR(pull_request): 커밋 메시지(Conventional Commits, AGENTS.md)로 릴리스 라벨 하나 붙이기 (D52·D53·D54)
 .github/workflows/bump.yml     "릴리스 만들기"(PR을 합친 커밋의 CI 성공 뒤 자동, 또는 수동): plan 잡(읽기 권한) 합쳐진 PR의 라벨로 자리 정하기 →
                                release 잡 새 버전 계산 → 버전 커밋·주석 태그 → 한 번에 push → release.yml을 태그 ref로 실행 (D48·D51).
                                릴리스하지 않을 때(모두 release:none) site/가 바뀌었으면 site 잡이 pages.yml 실행 (D53)
-.github/workflows/release.yml  v* 태그(push 또는 bump.yml의 실행): build 잡(읽기 권한) 버전 확인 → 시험 → release 빌드 → 아티팩트(+ 릴리스 노트),
-                               publish 잡(쓰기 권한, gh만) 출처 증명 → 초안에 lmp-x86_64-linux + .sha256 → (draft가 아니면) 공개,
+.github/workflows/release.yml  v* 태그(push 또는 bump.yml의 실행): check 잡 태그 ref 확인 → build·build-macos·build-windows 잡(읽기 권한, 나란히) 시험 → release 빌드 →
+                               아티팩트(build는 버전 확인과 릴리스 노트도),
+                               publish 잡(쓰기 권한, gh만) 출처 증명 → 초안에 자산 셋과 저마다의 .sha256 → (draft가 아니면) 공개,
                                site 잡 (Latest로 공개했으면) pages.yml 실행
 .github/workflows/pages.yml    홍보 페이지 배포: release.yml이 부름(태그의 site/), 또는 수동
 .github/pull_request_template.md  PR 본문 양식 (커밋 규칙·릴리스 노트 안내)
@@ -2092,6 +2130,25 @@ tests/release_version_test.py  위 스크립트 시험 (unittest, 진짜 Cargo.t
   (설치 모드는 GTK를 초기화하지 않는다). `gsettings`가 없거나 스키마가 없으면 안내만.
 - 질문은 `isatty(0)`일 때만 읽는다. `--yes`는 모두 예, 터미널이 아니면 모두 아니요(안내만). 답은 `y`/`yes`/`예`/`네`/`ㅛ`.
 - 설치·삭제 모드에서는 모르는 옵션을 오류(코드 2)로 본다 (사람이 직접 치는 명령이라서. 편집 모드의 INT-9와 다름).
+
+### 맥의 설치 (D69)
+
+리눅스와 같은 코드(`install/unix.rs`)에서 `.desktop`·아이콘·GNOME 확인만 뺀다. 셸 줄의 화면 판단은 `[ -z "$SSH_CONNECTION" ]`이고,
+bash는 맥 터미널이 로그인 셸로 띄우므로 `~/.bash_profile`(없으면 있는 `~/.bash_login`·`~/.profile`, 셋 다 없으면 `~/.bash_profile`)에 넣는다.
+
+### 윈도우의 설치 (D69)
+
+- 자리: `%LOCALAPPDATA%\Programs\lmp`의 `bin\lmp.exe`, `bin\lmp-notepad.exe`(복사본), `cmd\lmp.cmd`, 묶음의 DLL·데이터.
+  묶음에서 실행했는지는 실행 파일의 폴더 이름이 `bin`이고 그 위에 `lmp-files.txt`가 있는지로 본다. 목록에 적힌 파일만 복사하고
+  (`..`·절대 경로는 버림), 목록도 설치 자리에 남겨 다음 설치가 빠진 파일을 지우고 삭제가 그 파일만 지운다.
+  묶음이 아니면(`cargo install`) 실행 파일만 복사하고, GTK DLL이 어느 폴더의 것인지와 그 폴더가 `PATH`에 있어야 한다는 것을 알린다.
+- 쓰고 있는 exe·DLL: 윈도우는 덮어쓰기와 지우기를 막지만 이름 바꾸기는 된다. `<설치 자리>\.old-<pid>`로 옮기고 새것을 쓴다.
+  설치·삭제를 시작할 때 `.old-*`를 지운다(아직 쓰고 있으면 남음). 삭제는 자기 자신도 옮기므로, 떨어진 `cmd.exe`가 2초쯤 뒤 그 폴더를 지운다.
+- 환경 변수는 `HKCU\Environment`를 직접 읽고 쓴다 (`setx`는 1024자에서 자른다). `PATH`의 형식(`REG_EXPAND_SZ`)과 `%이름%`은 풀지 않고 그대로 두고,
+  바꾼 뒤 `WM_SETTINGCHANGE`를 보내 새 터미널이 바로 읽게 한다. 삭제는 우리 `VISUAL`일 때만 지우고 `PATH`에서는 우리 폴더만 뺀다.
+- `VISUAL` 값은 `/`를 쓰고, 폴더 경로에 빈칸이 있으면 8.3 짧은 이름으로 바꾼다 (`GetShortPathNameW`. 드라이브가 짧은 이름을 만들지 않으면
+  긴 경로 그대로다: 그때는 빈칸에서 값을 자르는 CLI에서 뜨지 않는다).
+- 시작 메뉴 항목(`.lnk`)은 윈도우에 든 PowerShell의 `WScript.Shell`로 만든다. 못 만들어도 설치는 성공이다.
 
 ### Claude Code의 에디터 판별 (D50)
 
@@ -2161,13 +2218,15 @@ tests/release_version_test.py  위 스크립트 시험 (unittest, 진짜 Cargo.t
 - `--settings`는 화면이 없으면 stderr 한 줄 + 코드 1. `--install`·`--uninstall`·`--help`·`--version`은 그대로 동작 (D29: SSH로 설치).
   화면이 없으면 설치는 GNOME `center-new-windows` 확인(gsettings 질문·실행)만 건너뛰고 한 줄 알린다 (세션 D-Bus가 없을 수 있어서.
   `XDG_CURRENT_DESKTOP`과 상관없이, `--no-gnome`이면 알림도 없음). 통합 테스트 `headless_install`.
+- 맥·윈도우에서는 `SSH_CONNECTION`이 비어 있지 않으면 화면이 없는 것으로 본다 (D69). 윈도우는 `sh`와 exec가 없어 `LMP_FALLBACK_EDITOR`를
+  낱말로 나눠(큰따옴표 안의 빈칸은 그대로) 바로 실행하고 끝나기를 기다려 그 종료 코드로 끝난다. 기본은 `edit`.
 - 편집 모드 출력 금지(INT-8)의 예외: 이 경로의 오류 문구는 화면이 없을 때만 나온다 (창을 띄울 수 없으니 알릴 곳이 터미널뿐).
 
 ### 테스트
 
 ```sh
 cargo build --release
-tests/install.sh                  # 43개 (업데이트 23개 포함, 끝에 "통과 N, 실패 N, 건너뜀 N"). 대화형 질문은 util-linux `script`로 의사 터미널을 만들어 확인
+tests/install.sh                  # 44개 (업데이트 23개 포함, 끝에 "통과 N, 실패 N, 건너뜀 N"). 대화형 질문은 util-linux `script`로 의사 터미널을 만들어 확인
 tests/install.sh fallback_exec    # 일부만, KEEP=1이면 임시 폴더를 남김
 tests/gtk_min_version.py -v       # 버전별 함수 목록
 actionlint .github/workflows/*.yml
@@ -2179,6 +2238,9 @@ actionlint .github/workflows/*.yml
 - exec 확인: 백그라운드로 띄운 lmp의 pid를 잡고, 0.5초 뒤 `/proc/<pid>/exe`가 lmp가 아니며 가짜 에디터가 그 pid이거나
   그 자식인지 본다. 반복 확인은 `LMP_FALLBACK_EDITOR`가 lmp 자신인 경우와 lmp를 포크해서 부르는 스크립트인 경우.
 - CI의 `ubuntu-24.04` 러너는 root가 아니다. `tests/integration.sh`는 그 경우 `setpriv` 없이 돈다.
+- 맥·윈도우: `tests/native.py window`(창·키·클립보드·이미지·표준 출력·설정 창·대체 에디터)와 `tests/native.py install`(설치·삭제, 윈도우는
+  창이 떠 있는 채로 다시 설치). 키보드·마우스·클립보드를 진짜로 쓰므로 보통 CI에서 돌린다. 윈도우 시험은 MSYS2 밖에서 푼 묶음으로 해서
+  빠진 DLL이 있으면 실패한다. CI 실행의 아티팩트 `macos`·`windows`에 화면과 실행 파일이 7일 동안 남는다.
 
 ### 릴리스
 
@@ -2186,7 +2248,11 @@ PR을 합치면 릴리스한다 (D51). PR마다 릴리스 종류 라벨 `release
 **정확히 하나**가 붙는다. 라벨은 라벨러(`labeler.yml`)가 PR의 커밋 메시지로 정한다 (D52, 규칙은 [`AGENTS.md`](../AGENTS.md)).
 라벨 없이 합쳐진 PR(라벨러가 실패했거나 포크 PR)은 합칠 때 `bump.yml`이 그 PR의 커밋 메시지로 정한다 (D54).
 라벨이 붙은 PR을 사람이 합치는 것이 외부 공개 확인이다 (D27). `release:none` PR(문서·CI·시험 등, 내려받는 프로그램이 그대로)만으로는,
-그리고 기본 브랜치에 PR 없이 push한 커밋만으로는 릴리스하지 않는다 (D53). 1.0 전에는 major도 minor만큼 올린다 (D53). aarch64는 아직 없다.
+그리고 기본 브랜치에 PR 없이 push한 커밋만으로는 릴리스하지 않는다 (D53). 1.0 전에는 major도 minor만큼 올린다 (D53).
+
+올리는 자산 (D69): `lmp-x86_64-linux`, `lmp-aarch64-macos`, `lmp-x86_64-windows.zip`과 저마다의 `.sha256`. 이름은 `src/update.rs`의 `ASSET`,
+`release.yml` publish 잡의 `ASSETS`, README·홍보 페이지의 주소가 같아야 한다. 셋 가운데 하나라도 빌드·시험이 실패하면 아무것도 올리지 않는다.
+리눅스 aarch64, 맥 Intel, 윈도우 ARM64는 없다.
 
 - 라벨러: PR을 열거나 push하거나 누가 라벨을 바꿀 때 돈다 (`pull_request`, D54). PR의 커밋(`pulls/<번호>/commits`, 250개까지,
   합치기 커밋은 뺌)마다 제목을 Conventional Commits로 읽어 주요 변경(type 뒤 `!` 또는 꼬리말 `BREAKING CHANGE:`) major,
@@ -2245,12 +2311,13 @@ PR을 합치면 릴리스한다 (D51). PR마다 릴리스 종류 라벨 `release
   `-f tag=vX.Y.Z`로 실행해 그 태그의 `site/`를 올린다 (페이지가 받을 수 있는 최신 릴리스와 같게, 최신 릴리스 표시는 릴리스 커밋이 바꿔 둠).
   `release:none` PR만 합쳤으면 위 "릴리스하지 않을 때"처럼 `bump.yml`의 site 잡이 기본 브랜치 끝의 `site/`를 올린다.
   github-pages 환경의 배포 규칙이 기본 브랜치를 허용해야 한다. 직접 돌릴 때 tag를 비우면 실행한 브랜치 끝의 `site/`.
-- `release.yml`의 올리기: 늘 초안으로 먼저 만들고(이미 초안이면 본문을 새로 쓰고 `--clobber`) 두 파일과 출처 증명을 붙이고 파일 목록을 확인한 뒤,
+- `release.yml`의 올리기: 늘 초안으로 먼저 만들고(이미 초안이면 본문을 새로 쓰고 `--clobber`) 자산 셋·`.sha256` 셋과 출처 증명을 붙이고 파일 목록이 이 여섯과 같은지 확인한 뒤,
   `workflow_dispatch`이고 `draft`가 꺼져 있을 때만 `gh release edit vX.Y.Z --draft=false`로 공개. 공개된 릴리스에 파일이 빠지는 일이 없다.
   Latest는 이 태그가 원격의 정확한 `vX.Y.Z` 태그(`git ls-remote`, 같은 정규식) 가운데 가장 높을 때만 `--latest`, 아니면 `--latest=false`
   (`lmp update`는 releases/latest만 보므로 옛 버전을 나중에 공개해도 Latest를 빼앗지 않게).
 - 올리기 전에 출처 증명을 `lmp update`와 똑같이 확인한다 (`src/update_cli.rs` `verify_attestation`과 같은 인자):
-  `GH_HOST=github.com gh attestation verify dist/lmp-x86_64-linux --repo <저장소> --cert-identity https://github.com/<저장소>/.github/workflows/release.yml@refs/tags/<태그>`.
+  (자산마다)
+  `GH_HOST=github.com gh attestation verify dist/<자산> --repo <저장소> --cert-identity https://github.com/<저장소>/.github/workflows/release.yml@refs/tags/<태그>`.
   실패하면 올리지도 공개하지도 않는다. 인증서 신원이 태그 ref가 아니면(브랜치에서 돌린 경우 등) 여기서 막힌다.
   이미 공개된 릴리스면 실패한다.
 - push는 됐는데 Release 실행 요청이 끝내 실패하면 잡이 오류로 끝나며 복구 방법을 알린다: 릴리스 만들기를 다시 돌리지 말고
@@ -2288,7 +2355,7 @@ PR을 합치면 릴리스한다 (D51). PR마다 릴리스 종류 라벨 `release
 - 액션은 커밋 SHA로 고정하고 옆에 태그를 주석으로 둔다. SHA는 `git ls-remote https://github.com/<owner>/<action> refs/tags/<tag> 'refs/tags/<tag>^{}'`로
   확인한다 (annotated 태그면 `^{}` 쪽 커밋). `dtolnay/rust-toolchain`은 태그가 없어 master 커밋을 고정하고 `toolchain: 1.97.0`으로
   버전을 고정한다 (로컬 `rustc --version`과 같게). 올릴 때는 같은 방법으로 새 SHA를 확인하고 `actionlint`로 검사한다.
-  지금 고정: checkout v7.0.1, upload-artifact v7.0.2, download-artifact v8.0.2, attest-build-provenance v4.2.2, rust-cache v2.9.3,
+  지금 고정: checkout v7.0.1, upload-artifact v7.0.2, download-artifact v8.0.2, attest-build-provenance v4.2.2, rust-cache v2.9.3, setup-msys2 v2.35.0,
   configure-pages v6.0.0, upload-pages-artifact v5.0.1, deploy-pages v5.0.1 (세 Pages 액션은 가벼운 태그라 태그가 곧 커밋).
 - 받는 사람 확인: `gh attestation verify lmp-x86_64-linux --repo <owner>/<repo>`. sha256 파일은 같은 곳에서 받으므로 전송 중 손상 확인용이다 (README).
 
@@ -2357,7 +2424,9 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
 - 기록이 없으면(이 기능 전 설치) 짐작하고 근거를 출력한다: 실행 파일이 cargo 설치 폴더(아래)에 있음, 또는
   `$CARGO_INSTALL_ROOT/bin`·`$CARGO_HOME/bin`·`~/.cargo/bin`에 있음 → cargo / `~/.local/bin/lmp`가 `~/.cargo/bin/lmp`와 같은 내용
   → cargo / 그 밖에는 이 실행 파일의 빌드 방식.
-- `release`: 최신 공개 릴리스의 `lmp-x86_64-linux`(+ `.sha256`)를 받아 `~/.local/bin/lmp`를 바꾼다. x86_64가 아니면 안내.
+- `release`: 최신 공개 릴리스의 `update::ASSET`(리눅스 `lmp-x86_64-linux`, 맥 `lmp-aarch64-macos`, + `.sha256`)를 받아 `~/.local/bin/lmp`를
+  바꾼다. CPU가 `update::ASSET_ARCH`와 다르면 안내. 윈도우는 새 버전을 확인한 뒤 새 묶음(또는 cargo)으로 다시 설치하는 방법만 알리고 1로 끝난다
+  (`update_cli::say_windows_steps`, D69).
 - `cargo`: `cargo install --git https://github.com/kost0806/let-me-prompt --tag <최신 태그> --locked --force --quiet --root <설치 폴더>`
   (기준과 다른 점: `--tag`를 붙여 기본 브랜치 끝이 아니라 비교한 그 릴리스를 빌드한다. `--quiet`는 진행 출력(Compiling …)과 경고를 숨기고
   오류만 남긴다, D62. 실패하면 이 명령과 `--root`를 고른 근거를 안내에 붙인다). `cargo`는 PATH 또는 cargo bin 폴더에서

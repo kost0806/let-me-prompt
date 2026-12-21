@@ -1387,7 +1387,7 @@ impl Editor {
     }
 
     /// 첫 프레임을 그린 뒤 확인할 것들 (첫 프레임을 늦추지 않게, NFR-2):
-    /// 설정 파일 값 오류(경고), 한글 글꼴(CFG-4 경고), GNOME 가운데 배치(WIN-11 정보).
+    /// 설정 파일 값 오류(경고), 글꼴 없음(CFG-4 경고), GNOME 가운데 배치(WIN-11 정보).
     fn attach_after_first_frame_checks(self: &Rc<Self>) {
         let w = Rc::downgrade(self);
         self.window.connect_map(move |win| {
