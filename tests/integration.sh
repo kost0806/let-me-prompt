@@ -3408,6 +3408,59 @@ t_table_preedit() {   # TBL-7·8 + D43 ③: 조합 중 표 안 Tab·Enter·막�
   expect_bytes "$T/p.md" '| a´ | bx |\n|---|---|\n'
 }
 
+# ink_span <창 id> <파일>: 창 왼쪽 띠(x < 80)에서 머리 막대(45px)와 아래 상태 줄(40px)을 뺀 곳의 가장 위 글자와 가장 아래 글자
+# (배경보다 어두운 점) 사이 px. 화면 위 여백으로 글 전체가 내려가도 그대로이고, 그 사이 줄이 높아지면 는다.
+ink_span() {
+  import -window "$1" "$2" 2>/dev/null
+  python3 -c 'import sys; from PIL import Image
+im = Image.open(sys.argv[1]).convert("L"); w, h = im.size
+ys = [y for y in range(45, h - 40) if any(im.getpixel((x, y)) < 128 for x in range(min(80, w)))]
+print(ys[-1] - ys[0] if ys else -1)' "$2"
+}
+
+t_table_grid_preedit() {   # D67: 격자 편집 중 조합 → 조합 글자까지 넣어 칸을 다시 재고(줄바꿈 없이 늘어남), 숨긴 원문 줄은 높아지지 않는다
+  # ibus가 없어 GTK 기본 입력기의 유니코드 입력(Ctrl+Shift+U)으로 조합 상태를 만든다. 음절을 확정하며 다음 조합을 같은 때 보내는
+  # 입력기(GNOME Wayland + ibus-hangul: 격자가 사라졌다)는 실기기에서 (docs/CHECKLIST.md C12).
+  # 숨긴 줄 높이는 표 위 글(위)과 아래 글(끝) 사이로 잰다: 커서가 표에 들어가면 화면 위 여백이 붙어 글 전체가 내려갈 수 있다.
+  new_case table_grid_preedit
+  printf '위\n\n| a | b |\n|---|---|\n| c | d |\n\n끝\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home Down
+  sleep 0.3
+  local yi y0 y1; yi=$(ink_span "$WID" "$T/init.png")
+  key Down
+  wait_log '격자 편집: 줄 2 칸 (0, 0) "a"$' || return 1
+  key Home
+  sleep 0.3
+  # 격자 편집 줄의 조합 글자 크기 태그(lmp-grid-ime)는 숨긴 줄 높이를 바꾸지 않는다.
+  y0=$(ink_span "$WID" "$T/before.png")
+  [[ "$yi" -gt 0 && "$yi" = "$y0" ]] || { echo "  격자 편집을 시작하자 표 위아래 글 사이가 바뀜: $yi → $y0"; return 1; }
+  key ctrl+shift+u; typ 'ac00'
+  # 조합 중에도 다시 칠한다: 조합 글자로 첫 열이 늘고, 행 높이(표 높이)는 그대로다.
+  wait_log '격자 편집: 줄 2 칸 (0, 0) "a" 조합 "uac00" @0' || return 1
+  sleep 0.3
+  local g0 g1
+  g0=$(grep -a '표 격자: 줄 2 ' "$T/log" | head -1 | sed 's/.*열 너비 \[\([0-9.]*\),.*높이 \([0-9]*\).*/\1 \2/')
+  g1=$(grep -a '표 격자: 줄 2 ' "$T/log" | tail -1 | sed 's/.*열 너비 \[\([0-9.]*\),.*높이 \([0-9]*\).*/\1 \2/')
+  awk -v a="$g0" -v b="$g1" 'BEGIN { split(a, x, " "); split(b, y, " "); exit !(y[1] > x[1] + 20 && y[2] == x[2]) }' \
+    || { echo "  조합 중 격자 (열 너비 높이): 처음 $g0, 지금 $g1"; return 1; }
+  # GTK 조합 글자(숨긴 줄 위)가 제 크기로 놓이지 않는다: 숨긴 줄이 높아지지 않아 아래 글(끝)이 내려가지 않는다.
+  y1=$(ink_span "$WID" "$T/during.png")
+  [[ "$y0" = "$y1" ]] || { echo "  조합 중 표 위아래 글 사이가 바뀜: $y0 → $y1"; return 1; }
+  key space   # 확정 → '가'
+  wait_log '격자 편집: 줄 2 칸 (0, 0) "가a"$' || return 1
+  # 본문 칸도 같다.
+  key Down End
+  wait_log '격자 편집: 줄 4 칸 (1, 0) "c"$' || return 1
+  key ctrl+shift+u; typ 'b098'
+  wait_log '격자 편집: 줄 4 칸 (1, 0) "c" 조합 "ub098" @1' || return 1
+  key space   # 확정 → '나'
+  wait_log '격자 편집: 줄 4 칸 (1, 0) "c나"$' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  expect_bytes "$T/p.md" '위\n\n| 가a | b |\n|---|---|\n| c나 | d |\n\n끝\n'
+}
+
 t_table_grid_edit() {   # TBL-5, INT-5: 격자 칸 편집 — 칸 글자 안 커서, 화살표 칸·행 넘기, 칸 경계 지우기 멈춤, `|` 이스케이프, Ctrl 단어, ↑·↓로 들고 남
   new_case table_grid_edit
   printf -- "$TABLE_DOC" >"$T/p.md"
@@ -5616,7 +5669,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   image_paste image_name_local_time image_paste_text_first image_paste_uri_list image_undo image_thumbnail image_missing
   image_cleanup image_button_dialog image_drop
   table_indent_first_line table_twin_prefix table_quoted lone_cr_paste
-  table_insert_button table_insert_guard table_keys table_toolbar table_preedit
+  table_insert_button table_insert_guard table_keys table_toolbar table_preedit table_grid_preedit
   table_grid_edit table_grid_paste table_grid_mouse
   hist_search_preedit_enter hist_paste_in_panel
   image_close_wait image_panel_defer image_doc_replaced image_cleanup_drafts

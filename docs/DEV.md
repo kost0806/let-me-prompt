@@ -676,6 +676,7 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
 - 조합 중(`preedit-changed`로 추적한 문자열이 비어 있지 않음)에는 다시 칠하기를 건너뛰고, 조합이 끝나면(빈 문자열) 다시 예약한다.
   조합이 시작될 때 다시 칠하기가 밀려 있으면(클릭 직후 바로 한글 입력) 한 번 칠해 커서 줄을 원문으로 만든 뒤 고정한다.
   예약이 idle이라, ibus가 "확정 + 새 조합"을 한 이벤트 안에서 보내도 그 사이에 칠하지 않는다.
+  격자 편집 중(커서가 숨긴 표 원문 줄 위)이면 예외로 조합 중에도 칠한다 (D67, 21절 "격자 편집"의 조합).
 - 조합 글자 모양: 밑줄은 입력기가 준 속성 그대로다 (GTK 4.14에는 TextView 조합 글자 스타일을 바꾸는 API·CSS 노드가 없다).
   **옅은 강조색 배경은 장식으로 그린다**: 커서 자리 글자 위치(조합 글자 시작) ~ `cursor_locations`의 강한 커서(조합 커서) x.
   조합 커서가 조합 글자 끝에 있다는 가정이다 (ibus-hangul은 그렇다). 조합 글자가 줄바꿈되면 배경을 그리지 않는다.
@@ -1908,7 +1909,7 @@ Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다.
 - 숨은 줄의 찾기 결과 위치는 막대의 개수로만 알 수 있다.
 - 접은 상태를 블록마다 기억하거나 손으로 접고 펴는 기능은 없다 (D59).
 
-### 21. 표 넣기·편집 (TBL-5~8, D65·D66)
+### 21. 표 넣기·편집 (TBL-5~8, D65·D66·D67)
 
 원문 표를 손으로 치지 않고 넣고 고치게 한다. 규칙은 `src/table_edit.rs`(순수), 버퍼에 적용·위젯은 `src/ui/table_tools.rs`(`TableTools`),
 격자 편집 그리기는 `src/ui/preview.rs`·`src/ui/blocks.rs`. 버퍼는 늘 원문이고(1절) 바뀌는 바이트만 바꾼다 (INT-5).
@@ -1942,7 +1943,21 @@ Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다.
     글자 대신 원문 글자 `raw`를 런 하나(`exact`, 원문 시작 `start`)로 가져 `source_at`·`display_range`가 원문 바이트로 바로 간다. 칸 너비도 원문
     글자로 잰다. `paint`가 `cell_edit`으로 `CellEdit { caret, sel, marks, preedit, text }`를 만들어 `draw_edit`에 넘긴다: 캐럿은 1px 막대
     (`index_to_pos`), 칸 안 선택은 강조색 배경, 여러 칸에 걸친 선택은 찾기 결과처럼 줄마다 원문 범위(`marks`), 조합 중 글자는 레이아웃 사본에
-    끼워 밑줄 + 옅은 배경(MD-R5). 조합 중에는 다시 칠하지 않으므로(그사이 확정된 한글이 격자에 늦게 보임) `text`에 버퍼의 지금 칸 글자를 실어 그린다.
+    끼워 밑줄 + 옅은 배경(MD-R5). 표시물이 칠하기보다 늦을 때를 위해 `text`에 버퍼의 지금 칸 글자를 실어 그린다.
+  - 조합 (D67): `render`는 격자 편집 중이면 조합 중에도 돈다 (`self.grid`가 있을 때만. 격자 밖 조합은 MD-R5대로 미룸). `preedit-changed`도
+    격자 편집 중이면 다시 칠하기를 예약한다. 조합 중이면 `Active::preedit`에 (원문 안 커서 바이트, 조합 문자열)을 넣어 표시물 열쇠가 바뀌고,
+    `TableBlock::build`는 그 칸 레이아웃의 사본(`CellView::sized`)에 조합 글자를 끼워 너비(`natural`·`widest_word`)와 행 높이를 잰다. 칸
+    레이아웃 글자는 `raw` 그대로라 `hit`·`source_at`은 원문 바이트와 1:1이다. 조합 중에는 원문 범위를 비워 두고(표를 원문으로 바꾸지 않음)
+    커서 맞추기(`snap`)도 하지 않는다. 이것이 없을 때 GNOME Wayland(text-input-v3: 확정과 다음 조합이 한 `done`에 옴)에서는 낱말이 끝날 때까지
+    조합이 끝나지 않아 칠하지 않았고, 머리글 칸 확정의 `after_edit`가 받침 줄(`Deco::Block`) 상태를 비운 채 남아 `paint`가 표시물을 못 찾았다
+    (격자가 사라지고 `table_box`가 없어 막대가 줄 끝 x로 감). 본문 칸은 받침 줄이 남아 격자는 보였지만 옛 열 너비의 레이아웃에 조합 글자를
+    끼워 칸 안에서 줄바꿈되었다.
+  - GTK 조합 글자: GTK 4.14 `add_preedit_attrs`는 조합 글자에 줄 글꼴(`style->font`)만 쓰고 `font_scale`을 넣지 않아, 숨긴 줄(`Style::Hidden`,
+    ×`HIDDEN_SCALE`)에서도 제 크기로 놓였다 (줄이 높아져 아래 글이 20px쯤 내려감, ibus X11은 검은 바탕 조합 글자가 표 위에 보임).
+    `place_ime_tag`가 격자 편집 줄 하나에 태그 `lmp-grid-ime`(배율 `1/HIDDEN_SCALE`, 글자 크기 = 본문 글꼴 크기 × `HIDDEN_SCALE`을 정수로
+    버림, 절대 크기면 절대 크기)를 둔다. GTK는 태그 배율을 곱하고(0.02 × 50 = 정확히 1.0) Pango도 배율 곱을 정수로 버리므로 숨긴 줄 글자
+    크기는 같고, 조합 글자만 줄인 크기다. 매 칠하기 끝에 둔다 (줄을 다시 칠하면 `clear_tags`가 뗌. 다른 줄에 남은 범위는 지움). 본문 글꼴이
+    바뀌면(SET-7) 크기를 다시 넣는다(`ime_font`). 글자 크기를 넣기 전에는 태그를 두지 않는다 (배율만 있으면 숨긴 줄이 제 크기가 됨).
   - 키 (`TableKey::Move`·`Erase`·`Pipe`, `grid_only`): 같은 갈고리(`EditState::table_keys`)에서 받는다. 처리 전에 `Preview::grid_editing()`이
     밀린 다시 칠하기를 먼저 해(조합 중이 아니면) 맞춘 커서 자리에서 본다. 규칙은 `table_edit::step`(←→↑↓ Home End Ctrl+←→, `Go::To/Above/Below`),
     `extend`(Shift: 칸 안에서만), `erase`(칸 경계면 `None` = 키를 먹음, 글자 하나는 GTK에 맡김, Ctrl 낱말은 직접 지움), `cell_text`(`|` → `\|`,
@@ -1976,7 +1991,7 @@ Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다.
   여백(`margin_start`·`margin_top`)으로 자리를 잡으므로 `measure` 값에서 여백을 뺀다. 찾기 상자가 열리면 `set_suppressed(true)`로 숨긴다.
 - **CSS** (`theme.rs` `table_css`): 막대는 찾기 상자와 같은 배경·테두리·그림자, 버튼 26×26, 흐린 버튼은 `hint_sep` 색. 아이콘은 `icons.rs`의
   `Icon::Table`(상단 바)과 `RowAbove`·`RowBelow`·`ColLeft`·`ColRight`·`RowDelete`·`ColDelete`(14px, 표 띠 + `+`/`×`).
-- **로그**: D65 ⑦, D66 ⑦. `표 도구 막대 버튼 위에_행=x,y …`는 막대 자리를 바꾼 뒤 레이아웃이 끝나(버튼 자리가 여백과 같아진 뒤) 한 번 남기는
+- **로그**: D65 ⑦, D66 ⑦, D67 ④. `표 도구 막대 버튼 위에_행=x,y …`는 막대 자리를 바꾼 뒤 레이아웃이 끝나(버튼 자리가 여백과 같아진 뒤) 한 번 남기는
   버튼 가운데 좌표로, `root.surface_transform()`을 더한 X 창 좌표다 (Xvfb에서 CSD 테두리 약 5px 차이). 통합 테스트가 이 값으로 누른다.
 
 #### 테스트
@@ -1987,13 +2002,18 @@ Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다.
   (칸 안 범위·맞추기·맨 위 첫 칸), `grid_typed_spaces`(친 공백 위 커서), `grid_left_right`, `grid_up_down`, `grid_words_and_extend`, `grid_erase`,
   `grid_cell_text`, `grid_mouse_selection`, `picker_rules`. 바꾼 결과는 `apply`로 줄 목록에 적용해 비교한다.
   `ui::blocks::tests::active_cell_shows_raw_text`: 활성 칸은 원문 글자(`**` 포함)로 재고, 그 칸 클릭은 원문 바이트로 간다.
+  `active_cell_sized_with_preedit`(D67): 조합 글자를 넣어 재면 열이 늘고 행 높이는 그대로, 글자 가운데 바이트·빈 조합 글자, 칸 끝 클릭은 원문 끝,
+  좁은 너비에서는 감기는 만큼 행이 높아진다.
 - 통합 (`tests/integration.sh`): `table_insert_button`(격자 선택기: 화살표 → 2×1과 `Enter`, 앞뒤 빈 줄, CRLF 문서 끝 줄, 버튼·`Esc`로 닫기·다시 열기,
   마우스로 맨 오른쪽 칸·4×2 칸 위에 올리고 누르기), `table_insert_guard`(코드 블록 안·기록 패널 알림, `Ctrl+Z` 한 번),
   `table_keys`(Tab·Shift+Tab·마지막 칸 Tab·Enter·마지막 빈 행 Enter·맨 위 표 첫 칸 앞 Enter, 칸 안 선택 + Tab은 칸 이동, 표 밖까지 고른 선택 + Tab은 들여쓰기),
   `table_toolbar`(막대 버튼 여섯을 로그 좌표로 누름, 흐린 버튼, 찾기 상자가 열리면 숨김),
   `table_preedit`(dead key 조합 중 Tab·Enter·막대 클릭이 조합을 확정한 뒤 처리, `LMP_TEST_LATE_COMMIT_MS=80` 늦은 확정),
   `table_grid_edit`(칸 맞추기, `|` → `\|`, ←→↑↓로 칸·행 넘기, 칸 경계 Backspace·Delete, Ctrl+Backspace 뒤 공백, Shift+End, 표 밖으로 나가고 들어오기, 실행 취소),
-  `table_grid_paste`(여러 줄·탭·`|` 붙여넣기, 실행 취소 한 번), `table_grid_mouse`(두 번·세 번 누르기, 표 밖까지 끌기).
+  `table_grid_paste`(여러 줄·탭·`|` 붙여넣기, 실행 취소 한 번), `table_grid_mouse`(두 번·세 번 누르기, 표 밖까지 끌기),
+  `table_grid_preedit`(D67: `Ctrl+Shift+U` 유니코드 입력으로 머리글·본문 칸 조합 → 조합 중 로그 `조합 "uac00" @0`, 열 너비가 늘고 표 높이는 그대로,
+  격자 편집 시작·조합 중에 창 왼쪽 띠에서 표 위 글(`위`)과 아래 글(`끝`) 사이 px가 그대로 = 숨긴 줄이 높아지지 않음(`ink_span`, 화면 위 여백은 빼고 봄).
+  태그를 빼면 148 → 168로 잡힌다).
   `table_grid_toggle`은 커서가 들어가도 격자, 표 밖까지 걸친 선택일 때만 원문(칸 맞춤)을, `table_indent_first_line`은 리스트 항목 안 표(원문)로 본다.
   막대 버튼은 `tb_click <이름> <로그 말>`(로그 `표 도구 막대 버튼`의 좌표를 누르고 `표 도구 <이름>` 로그를 기다림)로 누른다.
 
@@ -2004,6 +2024,8 @@ Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다.
   (GFM이 버리는 공백이라 원문에는 남는다).
 - 열을 넣고 빼도 다른 칸의 간격은 맞추지 않는다 (원문 칸 맞춤 TBL-3이 화면에서만 맞춤, 실제 정렬 TBL-4는 아직 없음).
 - 표 넣기 단축키가 없다. 실기기(GNOME Wayland + ibus-hangul)에서 격자 칸 한글 조합, 넣기 격자 선택기, 조합 중 막대 클릭은 CHECKLIST로 본다.
+- 확정과 다음 조합이 한 번에 오는 입력기(D67 ①)는 자동 시험(GTK 기본 입력기)으로 흉내 내지 못한다. 고칠 때 headless gnome-shell(Wayland) +
+  ibus-hangul(키는 mutter RemoteDesktop D-Bus), Xvfb + ibus-hangul, headless sway + fcitx5-hangul에서 화면을 찍어 확인했다.
 
 ## 설치·배포 (5단계: INS-1~6, D27)
 

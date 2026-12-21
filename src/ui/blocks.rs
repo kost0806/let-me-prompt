@@ -47,6 +47,23 @@ pub struct Active {
     pub col: usize,
     pub raw: String,
     pub start: u32,
+    /// 조합 중인 글자와 그 자리(`raw` 안 바이트, D67): 칸 너비·행 높이를 잴 때 끼운다. 칸 레이아웃 글자는 `raw` 그대로라
+    /// 클릭·찾기 위치는 원문과 1:1이고, 그릴 때 조합 글자를 끼우는 것은 [`CellEdit::preedit`]이다.
+    pub preedit: Option<(usize, String)>,
+}
+
+impl Active {
+    /// 칸 크기를 잴 글자: 원문 글자에 조합 중인 글자를 끼운 것.
+    fn sized_text(&self) -> Option<String> {
+        let (k, p) = self.preedit.as_ref().filter(|(_, p)| !p.is_empty())?;
+        let mut t = self.raw.clone();
+        let mut k = (*k).min(t.len());
+        while !t.is_char_boundary(k) {
+            k -= 1;
+        }
+        t.insert_str(k, p);
+        Some(t)
+    }
 }
 
 /// 격자 편집 상태를 그릴 것 ([`BlockView::draw_edit`]). 위치는 활성 칸 원문 글자 기준 바이트.
@@ -169,6 +186,8 @@ fn px(v: i32) -> f64 {
 
 struct CellView {
     layout: pango::Layout,
+    /// 크기를 재는 레이아웃이 따로 있으면 (조합 중인 활성 칸, D67): 원문 글자에 조합 글자를 끼운 것.
+    sized: Option<pango::Layout>,
     cell: Cell,
     /// 취소선 범위 (셀 글자 바이트). Pango 1.52.1 버그 우회로 직접 그린다 (docs/DEV.md 9절).
     strikes: Vec<std::ops::Range<usize>>,
@@ -231,7 +250,9 @@ impl TableBlock {
                     runs: Vec::new(),
                     src: row.len..row.len,
                 });
+                let mut sized_text = None;
                 if let Some(a) = active.filter(|a| (a.row, a.col) == (ri, ci)) {
+                    sized_text = a.sized_text();
                     // 원문 글자 하나의 1:1 조각: 클릭(`source_at`)·찾기 결과(`display_range`)가 그대로 원문 위치로 맞는다.
                     cell.runs = if a.raw.is_empty() {
                         Vec::new()
@@ -249,12 +270,23 @@ impl TableBlock {
                 layout.set_font_description(Some(if ri == 0 { &bold } else { &desc }));
                 layout.set_text(&cell.text);
                 layout.set_attributes(Some(&cell_attrs(&cell, &base.mono_family, accent)));
-                let (_, logical) = layout.extents();
+                // 조합 중인 활성 칸은 조합 글자까지 넣어 잰다 (D67): 확정 전에도 칸이 늘어나 칸 안에서 줄바꿈되지 않는다.
+                let sized = sized_text.map(|t| {
+                    let l = layout.copy();
+                    l.set_text(&t);
+                    l.set_attributes(None);
+                    (l, t)
+                });
+                let (m, mt) = match &sized {
+                    Some((l, t)) => (l, t.as_str()),
+                    None => (&layout, cell.text.as_str()),
+                };
+                let (_, logical) = m.extents();
                 natural[ci] = natural[ci].max(px(logical.width()));
-                if !cell.text.is_empty() {
+                if !mt.is_empty() {
                     // 줄일 수 있는 한계: 공백으로 나눈 가장 넓은 단어 (상한 MIN_COL_EM).
                     // Pango 줄바꿈 탐침은 한글 음절 사이마다 끊을 수 있어 "이름"이 "이/름"이 되므로 쓰지 않는다.
-                    minimum[ci] = minimum[ci].max(widest_word(&layout, &cell.text).min(min_cap));
+                    minimum[ci] = minimum[ci].max(widest_word(m, mt).min(min_cap));
                 }
                 let strikes = cell
                     .runs
@@ -264,6 +296,7 @@ impl TableBlock {
                     .collect();
                 views.push(CellView {
                     layout,
+                    sized: sized.map(|(l, _)| l),
                     cell,
                     strikes,
                 });
@@ -288,15 +321,17 @@ impl TableBlock {
         for (ri, views) in rows.iter().enumerate() {
             let mut h = line_h;
             for (ci, v) in views.iter().enumerate() {
-                v.layout
-                    .set_width(((col_w[ci] + 1.0) * pango::SCALE as f64) as i32);
-                v.layout.set_wrap(pango::WrapMode::WordChar);
-                v.layout.set_alignment(match table.aligns.get(ci) {
-                    Some(Align::Center) => pango::Alignment::Center,
-                    Some(Align::Right) => pango::Alignment::Right,
-                    _ => pango::Alignment::Left,
-                });
-                h = h.max(px(v.layout.extents().1.height()));
+                for l in std::iter::once(&v.layout).chain(v.sized.iter()) {
+                    l.set_width(((col_w[ci] + 1.0) * pango::SCALE as f64) as i32);
+                    l.set_wrap(pango::WrapMode::WordChar);
+                    l.set_alignment(match table.aligns.get(ci) {
+                        Some(Align::Center) => pango::Alignment::Center,
+                        Some(Align::Right) => pango::Alignment::Right,
+                        _ => pango::Alignment::Left,
+                    });
+                }
+                let m = v.sized.as_ref().unwrap_or(&v.layout);
+                h = h.max(px(m.extents().1.height()));
             }
             let _ = ri;
             row_h.push(h.ceil());
@@ -1015,6 +1050,7 @@ mod tests {
             col: 1,
             raw: "**결과**".into(),
             start: start as u32,
+            preedit: None,
         };
         let build = |act: Option<&Active>| {
             TableBlock::build(
@@ -1045,6 +1081,56 @@ mod tests {
         let (line, byte) = b.hit(x + 1.0, b.margin_top + y + 3.0);
         assert_eq!(line, 2);
         assert_eq!(&t.lines().nth(2).unwrap()[byte as usize..][..1], "C");
+    }
+
+    #[test]
+    fn active_cell_sized_with_preedit() {
+        // 조합 중인 활성 칸(D67)은 조합 글자까지 넣어 잰다: 칸이 늘고, 칸 레이아웃은 원문 글자 그대로라 클릭 위치는 원문 바이트.
+        let t = "| 안녕 | b |\n|---|---|\n| c | d |\n";
+        let a = analyze(t, FileMode::Markdown);
+        let u = a.units.iter().find(|u| u.kind == UnitKind::Table).unwrap();
+        let start = t.find("안녕").unwrap() as u32;
+        let build = |preedit: Option<(usize, String)>, avail: Option<f64>| {
+            let active = Active {
+                row: 0,
+                col: 0,
+                raw: "안녕".into(),
+                start,
+                preedit,
+            };
+            TableBlock::build(
+                a.table(u).unwrap(),
+                u.lines.start,
+                &ctx(),
+                &base(),
+                &gdk::RGBA::BLUE,
+                avail,
+                Some(&active),
+            )
+        };
+        let plain = build(None, None);
+        let composing = build(Some(("안녕".len(), " 세계".into())), None);
+        let w = |b: &TableBlock| b.column_widths()[0];
+        assert!(
+            w(&composing) > w(&plain) + 20.0,
+            "{} vs {}",
+            w(&composing),
+            w(&plain)
+        );
+        // 행 높이는 그대로 (줄바꿈되지 않음).
+        assert_eq!(composing.row_heights(), plain.row_heights());
+        // 글자 가운데 자리(바이트 1)여도 앞 글자 경계에 끼운다 (패닉 없음).
+        let mid = build(Some((1, "가".into())), None);
+        assert!(w(&mid) > w(&plain));
+        // 빈 조합 글자는 끼우지 않는다.
+        assert_eq!(w(&build(Some((0, String::new())), None)), w(&plain));
+        // 칸 오른쪽 끝 클릭 → 원문 글자 끝 (조합 글자는 레이아웃에 없다).
+        let (x, y, cw, _) = composing.grid.content(0, 0);
+        let (line, byte) = composing.hit(x + cw - 0.5, composing.margin_top + y + 3.0);
+        assert_eq!((line, byte), (0, start + "안녕".len() as u32));
+        // 쓸 너비가 좁으면 조합 글자까지 넣은 글자가 감기는 만큼 행이 높아진다 (격자 아래 줄 자리도 그만큼).
+        let narrow = |p: Option<(usize, String)>| build(p, Some(60.0)).row_heights()[0];
+        assert!(narrow(Some((6, " 세계 만세".into()))) > narrow(None));
     }
 
     #[test]
