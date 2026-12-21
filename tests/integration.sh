@@ -11,7 +11,7 @@ set -u
 # 바깥 XDG 설정(GitHub 러너는 XDG_CONFIG_HOME 등을 미리 정해 둠)이 테스트의 HOME 대신 쓰이지 않게 비운다.
 # 테스트마다 HOME·XDG_DATA_HOME·XDG_RUNTIME_DIR를 따로 준다.
 unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CONFIG_DIRS 2>/dev/null || true
-# 시험은 GitHub에 접속하지 않는다: 편집 창의 하루 한 번 업데이트 확인(UPD-5)을 모든 실행에서 끈다.
+# 시험은 GitHub에 접속하지 않는다: 편집 창의 3시간에 한 번 업데이트 확인(UPD-5)을 모든 실행에서 끈다.
 # 그 확인을 보는 테스트(update_notice 등)만 LMP_UPDATE_CHECK=1 + 가짜 서버(LMP_UPDATE_URL)로 켠다.
 export LMP_UPDATE_CHECK=0
 unset LMP_UPDATE_URL 2>/dev/null || true
@@ -869,7 +869,7 @@ t_hint_center_x11_skip() {   # WIN-11: GNOME이어도 X11이면 center-new-windo
   expect_rc 0 && expect_bytes "$T/p.md" 'xy'
 }
 
-t_update_notice() {   # UPD-5: 첫 화면 뒤 백그라운드 확인 → 정보 상태 + [명령 복사] "lmp update", 하루 한 번(상태 파일 0600)
+t_update_notice() {   # UPD-5: 첫 화면 뒤 백그라운드 확인 → 정보 상태 + [명령 복사] "lmp update", 3시간에 한 번(상태 파일 0600)
   new_case update_notice
   fr_start "$T/srv" || return 1
   fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
@@ -896,14 +896,14 @@ t_update_notice() {   # UPD-5: 첫 화면 뒤 백그라운드 확인 → 정보 
   xdotool windowfocus --sync "$WID"; typ 'y'; key ctrl+Return; wait_exit
   expect_rc 0 && expect_bytes "$T/p.md" 'xy' || return 1
   expect_quiet || return 1
-  # 같은 날 두 번째 창: 다시 묻지 않고(요청 없음) 같은 버전은 알리지 않는다.
+  # 3시간 안의 두 번째 창: 다시 묻지 않고(요청 없음) 같은 버전은 알리지 않는다.
   EXTRA_ENV="LMP_UPDATE_CHECK=1 LMP_UPDATE_URL=$FR_URL/latest" start "$T/p.md" || return 1
-  for i in $(seq 20); do [[ "$(grep -c '업데이트 확인: 오늘 이미' "$T/log")" -ge 1 ]] && break; sleep 0.1; done
-  grep -q '업데이트 확인: 오늘 이미 확인함$' "$T/log" || { echo "  하루 한 번이 아님"; grep 업데이트 "$T/log"; return 1; }
+  for i in $(seq 20); do [[ "$(grep -c '업데이트 확인: 3시간 안에 이미' "$T/log")" -ge 1 ]] && break; sleep 0.1; done
+  grep -q '업데이트 확인: 3시간 안에 이미 확인함$' "$T/log" || { echo "  3시간에 한 번이 아님"; grep 업데이트 "$T/log"; return 1; }
   [[ "$(fr_requests /latest)" == 1 ]] || { echo "  두 번째 창이 또 요청"; return 1; }
   [[ "$(grep -c '업데이트 알림' "$T/log")" == 1 ]] || { echo "  같은 버전을 또 알림"; return 1; }
   key ctrl+Return; wait_exit; expect_rc 0 || return 1
-  # 하루가 지났다(기록을 옛 시각으로): 다시 확인한다. 서버가 응답하지 않으면 3초에 끊고 로그만 (화면은 그대로).
+  # 3시간이 지났다(기록을 옛 시각으로): 다시 확인한다. 서버가 응답하지 않으면 3초에 끊고 로그만 (화면은 그대로).
   sed -i 's/^last_check = .*/last_check = 1/; s/^notified_at = .*/notified_at = 1/' "$st"
   fr_route /latest '{"file": "latest.json", "delay": 30}'
   EXTRA_ENV="LMP_UPDATE_CHECK=1 LMP_UPDATE_URL=$FR_URL/latest" start "$T/p.md" || return 1

@@ -45,7 +45,7 @@
 //! max_bytes = 262144      # 넣을 파일 크기 한도 (FILE-4)
 //! max_lines = 5000
 //! [update]
-//! check = true          # 편집 창이 하루 한 번 새 버전 확인 (UPD-5)
+//! check = true          # 편집 창이 3시간에 한 번 새 버전 확인 (UPD-5)
 //! ```
 
 use std::fs::{self, OpenOptions};
@@ -171,7 +171,7 @@ pub struct Config {
     /// 파일 넣기 크기 한도 (FILE-4).
     pub file_max_bytes: u64,
     pub file_max_lines: usize,
-    /// 편집 창의 하루 한 번 업데이트 확인 (UPD-5, D38). 기본 켬.
+    /// 편집 창의 3시간에 한 번 업데이트 확인 (UPD-5, D38·D63). 기본 켬.
     pub update_check: bool,
 }
 

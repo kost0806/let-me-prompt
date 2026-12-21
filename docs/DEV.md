@@ -33,7 +33,7 @@ M1 MVP 중 1a(창·종료·저장·기록)와 1b(라이브 프리뷰, 이미지 
   정리가 복구 초안 이미지 보호, 안내 줄 우선순위(잠깐 알림 > 오류), 조합 확정 판정을 입력기 확정 횟수로, 클립보드 파일 FIFO·비ASCII 이름. 5·12·15절.
 - M4-A 코드 블록 문법 강조 (MD-11, SYN-1~5): 직접 만든 토크나이저, 16개 언어, 6색, `[appearance] syntax_highlight`. 16절.
 - M4-B 파일 내용 불러오기: FILE-1~5 (파일 넣기 버튼·`Ctrl+O`·끌어다 놓기·붙여넣기, 경로 줄 + 코드 블록, `@/경로`, 크기 한도, 되돌리기). 17절.
-- 업데이트 (M4-C): `lmp update`·`--check`·`--rollback`, 편집 창 하루 한 번 새 버전 알림 (UPD-1~6, D37·D38). 리뷰 보강 D42. "업데이트" 절.
+- 업데이트 (M4-C): `lmp update`·`--check`·`--rollback`, 편집 창 3시간에 한 번 새 버전 알림 (UPD-1~6, D37·D38·D63). 리뷰 보강 D42. "업데이트" 절.
 - M4 리뷰 수정, 문법 강조 쪽 (D43 ①②): 커밋 메시지 모드 코드 블록 패닉(16절), 한 번에 동기로 칠하는 줄 수 상한과 줄 태그 떼기의 제곱 비용(9절),
   첫 칠하기 맨 위 강조, 훑기 끝 캐시 정리, 설정 창 파일 넣기 한도 상한 512KB·20,000줄(17절).
 - 찾기·바꾸기 (EDIT-9, D55): 편집 영역 오른쪽 위 상자, `Ctrl+F`·`Ctrl+H`·상단 바 찾기 버튼, 원문에서 찾기, 결과 칠하기(표 격자 칸 포함),
@@ -1002,7 +1002,7 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   2. 설정 파일 경고 (위 10번).
   3. 복구 초안 옮기기 (6a절, D30). 하나라도 옮겼으면 경고.
   4. GNOME Wayland(`XDG_CURRENT_DESKTOP`에 GNOME)에서만 `center-new-windows`를 보고 꺼져 있으면 정보 상태.
-  5. (`run_checks` 다음) 하루 한 번 업데이트 확인을 백그라운드로 시작 (UPD-5, "업데이트" 절).
+  5. (`run_checks` 다음) 3시간에 한 번 업데이트 확인을 백그라운드로 시작 (UPD-5, "업데이트" 절).
 - 디버그 스위치 `LMP_CHECK_CENTER=1`: GNOME Wayland가 아니어도 4를 한다 (테스트용).
 
 ### 13. X11 배치 (WIN-1 X11, WIN-2, §6.3)
@@ -2317,7 +2317,7 @@ Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시�
 - **남은 임시 파일 (D42 ③, D44 ⑤, 리뷰 M2·L3)**: 신호로 끝난 lmp는 `$TMPDIR/lmp-update.<pid>.<ms>.<n>`(gh 확인용 0700 폴더),
   `~/.local/bin/.lmp.lmp-tmp.<pid>.<n>`(교체 중. cargo 설치를 가리키는 링크면 그 대상 폴더), `$XDG_DATA_HOME/lmp/.lmp.prev.lmp-tmp.<pid>.<n>`
   (cargo 전에 써 둔 lmp.prev 포함)·`.install.toml.lmp-tmp.<pid>.<n>`, `$XDG_STATE_HOME/lmp/.update-check.toml.lmp-tmp.<pid>.<n>`을 남길 수 있다.
-  `lmp update`·`--rollback`이 시작할 때와 편집 창 확인(하루 한 번, 작업 스레드)이 `update::clean_stale_all`로 지운다. 모두 맞을 때만:
+  `lmp update`·`--rollback`이 시작할 때와 편집 창 확인(3시간에 한 번, 작업 스레드)이 `update::clean_stale_all`로 지운다. 모두 맞을 때만:
   이름이 정확히 그 모양(접두어 + 숫자 칸 2개 또는 3개, `update::Stale`), pid의 프로세스가 없음(`kill(pid, 0)`이 ESRCH. 다른 사용자 것이라
   EPERM이면 있음으로 봄), 지금 사용자 소유, 링크가 아님(따라가지도 않음), 종류가 맞음(폴더는 0700, 나머지는 일반 파일),
   마지막으로 바뀐 지 1시간 이상(`STALE_AGE`: HOME·TMPDIR을 여러 컴퓨터가 공유하면 다른 컴퓨터의 pid는 여기서 알 수 없어서).
@@ -2360,10 +2360,10 @@ Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시�
   cargo 설치를 가리키는 링크·일반 파일·HOME 없음은 그대로 `lmp update`.
   로그 "업데이트 알림: <문구> (명령 lmp update|없음)". 정보 상태가 배치된 뒤(다음다음 프레임) "안내 줄 정보: 명령 복사 버튼 보임|숨김, 첫 줄 x,y,w,h"
   (버튼이 실제로 그려졌는지(`is_mapped`)와 첫 줄의 창 기준 자리. 버튼은 첫 줄 오른쪽 끝, 세로 가운데).
-- 하루 한 번: `$XDG_STATE_HOME/lmp/update-check.toml`(0600, 폴더 0700, 임시 파일 + rename)에 `last_check`(유닉스 초, **받기 전에**
-  먼저 적는다: 실패·시간 초과·창을 닫아 중간에 끝난 확인도 하루 한 번에 센다, D42 ②),
-  `latest`, `notified_version`, `notified_at`. 24시간 안이면 묻지 않고 받아 둔 `latest`로만 판단. 같은 버전 알림은 24시간에 한 번
-  (`should_notify`). 시계가 뒤로 가면(기록이 미래) 다시 확인. 시간 한도 3초(curl `--max-time`, 남은 시간을 소수 초로).
+- 3시간에 한 번 (D63): `$XDG_STATE_HOME/lmp/update-check.toml`(0600, 폴더 0700, 임시 파일 + rename)에 `last_check`(유닉스 초, **받기 전에**
+  먼저 적는다: 실패·시간 초과·창을 닫아 중간에 끝난 확인도 한 번으로 센다, D42 ②),
+  `latest`, `notified_version`, `notified_at`. 3시간 안이면(`update::CHECK_INTERVAL_S`, `check_due`) 묻지 않고 받아 둔 `latest`로만 판단
+  (로그 "업데이트 확인: 3시간 안에 이미 확인함"). 같은 버전 알림은 24시간에 한 번(`DAY_S`, `should_notify`). 새 버전은 찾은 확인에서 바로 알린다. 시계가 뒤로 가면(기록이 미래) 다시 확인. 시간 한도 3초(curl `--max-time`, 남은 시간을 소수 초로).
   실패(오프라인·시간 초과·404·도구 없음)는 로그 "업데이트 확인 실패: …"만.
 - [명령 복사]는 지금 정보 상태의 명령을 복사한다 (`HintBar::info_command`: center-new-windows 안내면 gsettings 명령, 업데이트면 `lmp update`,
   외부 링크 설치의 업데이트 알림은 명령이 없어 버튼도 없음. 명령이 없으면 복사하지 않는다: 예전처럼 gsettings 명령으로 돌아가지 않음).
@@ -2403,7 +2403,7 @@ Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시�
   모양이 다른 이름은 둠). `update_redirect`의
   `http://127.0.0.2:1`은 연결 거절이 아니라 주소 검사 문구로 확인.
 - `tests/integration.sh` (+5개): `update_notice`(첫 프레임 로그 뒤에 "업데이트 확인 시작" → 정보 상태 + [명령 복사] "lmp update", 상태 파일 0600,
-  같은 날 두 번째 창은 요청·알림 없음, 하루 지난 뒤 응답 없는 서버 → 3초 시간 초과 로그만, 확인 중에 닫아도 1.5초 안에 끝나고 그때 시도 시각이
+  3시간 안의 두 번째 창은 요청·알림 없음, 3시간 지난 뒤 응답 없는 서버 → 3초 시간 초과 로그만, 확인 중에 닫아도 1.5초 안에 끝나고 그때 시도 시각이
   남았고 받던 curl이 남지 않고 TMPDIR이 비어 있음), `update_check_off`(설정·환경 변수), `update_no_notice`(최신 = 지금, 최신 < 지금: 알림·정보
   상태 없음, `latest`는 적음), `update_state_corrupt`(깨진 상태 파일 → 처음처럼 확인·알림 후 0600으로 다시 씀, 상태 파일 자리가 폴더 → 알림은 되고
   쓰기 실패 로그만, 둘 다 편집·종료 그대로), `update_notice_foreign_link`(D47: `~/.local/bin/lmp`가 cargo 설치 폴더 밖 파일을 가리키는 링크 →
