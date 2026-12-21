@@ -17,7 +17,7 @@ use gtk::{gio, glib, pango};
 use super::appearance::{self, Appearance};
 use super::checks::{self, CenterState};
 use super::icons::{self, Icon};
-use super::{keys, launch, x11};
+use super::{keys, launch, placement};
 use crate::args::Args;
 use crate::config::{self, Config, Field, Indent, Loaded};
 use crate::paths;
@@ -334,7 +334,7 @@ impl SettingsWindow {
             .build();
         window.add_css_class("lmp-settings");
         window.set_icon_name(Some("lmp"));
-        let size = x11::prepare(window.upcast_ref(), (WIDTH, HEIGHT));
+        let size = placement::prepare(window.upcast_ref(), (WIDTH, HEIGHT));
         window.set_default_size(size.0, size.1);
 
         let env = paths::real_env;
@@ -751,7 +751,13 @@ impl SettingsWindow {
             Some(center_sub.upcast_ref()),
             &self.center_status(),
         );
-        page.append(&section("창", &[size_win_row, remember_row, center_row]));
+        // 가운데 배치는 맥·윈도우에서는 창을 띄우는 쪽(`placement`)이 알아서 한다: 리눅스에서만 보인다.
+        let rows = if cfg!(target_os = "linux") {
+            vec![size_win_row, remember_row, center_row]
+        } else {
+            vec![size_win_row, remember_row]
+        };
+        page.append(&section("창", &rows));
 
         // UPD-5: 편집 창의 3시간에 한 번 업데이트 확인.
         let upd = switch(cfg.update_check);
@@ -989,7 +995,7 @@ impl SettingsWindow {
         let mut boxes = Vec::new();
         for a in Action::ALL {
             let controls = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-            let kbd = gtk::Label::new(Some(&cfg.shortcuts.get(a).to_string()));
+            let kbd = gtk::Label::new(Some(&cfg.shortcuts.get(a).label()));
             kbd.add_css_class("lmp-kbd-big");
             kbd.set_valign(gtk::Align::Center);
             let prompt = label("새 단축키를 누르세요…", "lmp-capture-text");
@@ -1158,7 +1164,7 @@ impl SettingsWindow {
         for r in self.shortcut_rows.borrow().iter() {
             if r.action == a {
                 r.row.remove_css_class("lmp-capture");
-                r.kbd.set_text(&cfg.shortcuts.get(a).to_string());
+                r.kbd.set_text(&cfg.shortcuts.get(a).label());
                 r.kbd.set_visible(true);
                 r.prompt.set_visible(false);
                 r.button.set_label("변경");

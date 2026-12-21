@@ -258,7 +258,7 @@ impl HistoryStore {
             let _ = fs::remove_file(&tmp);
         }
         r?;
-        sync_dir(&self.dir);
+        platform::fs::sync_dir(&self.dir);
         Ok(())
     }
 
@@ -381,7 +381,7 @@ impl HistoryStore {
             let _ = fs::remove_file(&tmp);
         }
         r?;
-        sync_dir(&self.dir);
+        platform::fs::sync_dir(&self.dir);
         Ok(())
     }
 
@@ -444,13 +444,6 @@ impl HistoryStore {
     }
 }
 
-/// 폴더 fsync (rename을 디스크에 내림). 실패해도 기록 자체는 남아 있으므로 무시한다.
-pub(crate) fn sync_dir(dir: &Path) {
-    if let Ok(d) = File::open(dir) {
-        let _ = d.sync_all();
-    }
-}
-
 fn write_entry(f: &mut File, meta: &EntryMeta, content: &[u8]) -> io::Result<()> {
     let header = serde_json::to_vec(meta).map_err(io::Error::other)?;
     let mut buf = Vec::with_capacity(header.len() + 1 + content.len());
@@ -508,7 +501,8 @@ fn random16(salt: u32) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
 
     fn store(name: &str, limit: usize) -> HistoryStore {
         let d = std::env::temp_dir().join(format!("lmp-hist-test-{}-{name}", std::process::id()));
@@ -555,9 +549,15 @@ mod tests {
         let RecordOutcome::Written(id) = out else {
             panic!("{out:?}")
         };
-        assert_eq!(fs::metadata(s.dir()).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(
+            crate::platform::fs::mode(&fs::metadata(s.dir()).unwrap()) & 0o777,
+            0o700
+        );
         let p = s.dir().join(format!("{id}.entry"));
-        assert_eq!(fs::metadata(&p).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(
+            crate::platform::fs::mode(&fs::metadata(&p).unwrap()) & 0o777,
+            0o600
+        );
         let (meta, content) = s.read(&id).unwrap();
         assert_eq!(
             content,
@@ -565,6 +565,7 @@ mod tests {
         );
         assert_eq!(meta.closed_by, ClosedBy::Discarded);
         assert_eq!(meta.file_name.as_deref(), Some("claude-prompt-1.md"));
+        #[cfg(unix)] // 윈도우에서는 드라이브 없는 경로가 절대 경로가 아니다
         assert_eq!(meta.images, vec!["/x/a.png", "/p/.lmp/images/c.png"]);
         assert!(!meta.pinned);
         assert!(id.starts_with("19700101T000001000Z-"));
@@ -719,9 +720,7 @@ mod tests {
         assert_eq!(m.closed_by, ClosedBy::Saved);
         assert_eq!(body, "글\r\n".as_bytes());
         assert_eq!(
-            fs::metadata(s.dir().join(format!("{id}.entry")))
-                .unwrap()
-                .mode()
+            crate::platform::fs::mode(&fs::metadata(s.dir().join(format!("{id}.entry"))).unwrap())
                 & 0o777,
             0o600
         );
@@ -794,6 +793,7 @@ mod tests {
         assert_eq!(body, b"same");
     }
 
+    #[cfg(unix)]
     #[test]
     fn rewrite_meta_does_not_follow_planted_tmp_link() {
         // L10: 임시 파일 자리에 링크가 있어도 따라가 쓰지 않는다.
@@ -810,15 +810,22 @@ mod tests {
         assert_eq!(s.read_meta(&id).unwrap().closed_by, ClosedBy::Saved);
         let p = s.dir().join(format!("{id}.entry"));
         assert!(!fs::symlink_metadata(&p).unwrap().is_symlink());
-        assert_eq!(fs::metadata(&p).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(
+            crate::platform::fs::mode(&fs::metadata(&p).unwrap()) & 0o777,
+            0o600
+        );
     }
 
+    #[cfg(unix)]
     #[test]
     fn fixes_loose_dir_permissions() {
         let s = store("loose", 200);
         fs::create_dir_all(s.dir()).unwrap();
         fs::set_permissions(s.dir(), fs::Permissions::from_mode(0o755)).unwrap();
         s.record(&entry("x", 1, ClosedBy::Saved)).unwrap();
-        assert_eq!(fs::metadata(s.dir()).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(
+            crate::platform::fs::mode(&fs::metadata(s.dir()).unwrap()) & 0o777,
+            0o700
+        );
     }
 }

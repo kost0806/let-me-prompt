@@ -33,7 +33,7 @@ pub fn image_paths(text: &str) -> Vec<String> {
 pub fn image_refs(text: &str, image_dir: &Path) -> Vec<String> {
     crate::images::image_dir_refs(text, image_dir)
         .into_iter()
-        .map(|p| p.to_string_lossy().into_owned())
+        .map(|p| crate::paths::text(&p))
         .collect()
 }
 
@@ -136,6 +136,7 @@ mod tests {
         assert!(image_paths("```\n![x](y.png)\n```").is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn image_refs_only_in_image_dir() {
         let dir = Path::new("/home/u/.cache/lmp/images");

@@ -279,7 +279,7 @@ pub struct ContentBlock {
 impl ContentBlock {
     pub fn new(path: &Path, content: &str, eol: &'static str) -> Self {
         Self {
-            head: code_span(&path.to_string_lossy()),
+            head: code_span(&crate::paths::text(path)),
             lang: crate::lang::from_path(path)
                 .map(|l| l.fence_name())
                 .unwrap_or(""),
@@ -647,15 +647,19 @@ mod tests {
         assert!(read_text(&d.join("edge"), small).is_ok());
         // 폴더·FIFO·없는 파일은 일반 파일이 아님 (FIFO를 열다 막히지 않음).
         assert_eq!(read_text(&d, small), Err(ReadError::NotRegular));
-        let fifo = d.join("fifo");
-        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
-        // SAFETY: 경로 문자열은 NUL로 끝나는 유효한 C 문자열.
-        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-        assert_eq!(read_text(&fifo, small), Err(ReadError::NotRegular));
+        #[cfg(unix)]
+        {
+            let fifo = d.join("fifo");
+            let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+            // SAFETY: 경로 문자열은 NUL로 끝나는 유효한 C 문자열.
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+            assert_eq!(read_text(&fifo, small), Err(ReadError::NotRegular));
+        }
         assert_eq!(
             read_text(&d.join("none"), small),
             Err(ReadError::NotRegular)
         );
+        #[cfg(unix)]
         assert_eq!(
             read_text(Path::new("/dev/null"), small),
             Err(ReadError::NotRegular)

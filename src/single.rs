@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::platform;
 use crate::platform::fs::{DirBuilderExt as _, OpenOptionsExt as _};
-use crate::platform::ipc::{Listener, Stream};
+use crate::platform::ipc::Listener;
 
 /// 잠금·소켓을 둘 폴더: `$XDG_RUNTIME_DIR/lmp`, 없으면 `/tmp/lmp-<uid>` (0700, 내 것일 때만).
 pub fn runtime_dir(env: crate::paths::EnvFn) -> Option<PathBuf> {
@@ -121,7 +121,7 @@ pub fn claim(dir: &Path, token: Option<&str>) -> io::Result<Claim> {
 fn forward(sock: &Path, token: Option<&str>) -> io::Result<()> {
     let start = Instant::now();
     let mut s = loop {
-        match Stream::connect(sock) {
+        match platform::ipc::connect(sock) {
             Ok(s) => break s,
             Err(e) if start.elapsed() < CONNECT_WAIT => {
                 let _ = e;
@@ -208,8 +208,8 @@ impl Drop for Server {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-    use std::os::unix::net::{UnixListener, UnixStream};
+    #[cfg(unix)]
+    use std::os::unix::fs::DirBuilderExt;
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!(
@@ -227,7 +227,10 @@ mod tests {
         let Claim::Owner(server) = claim(&d, None).unwrap() else {
             panic!("주인이어야 함")
         };
-        assert_eq!(fs::metadata(&d).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(
+            crate::platform::fs::mode(&fs::metadata(&d).unwrap()) & 0o777,
+            0o700
+        );
         // 두 번째는 알리고 끝난다 (주인은 다른 스레드에서 받는다).
         let t = std::thread::spawn({
             let d = d.clone();
@@ -253,6 +256,7 @@ mod tests {
         let _ = fs::remove_dir_all(d.parent().unwrap());
     }
 
+    #[cfg(unix)]
     #[test]
     fn stale_socket_is_replaced() {
         // 죽은 프로세스가 남긴 소켓 파일 (잠금은 풀려 있음): 지우고 새로 연다.
@@ -263,10 +267,10 @@ mod tests {
             .create(&d)
             .unwrap();
         {
-            let _dead = UnixListener::bind(d.join(SOCK)).unwrap();
+            let _dead = std::os::unix::net::UnixListener::bind(d.join(SOCK)).unwrap();
         } // 리스너는 닫혔지만 파일은 남는다.
         assert!(d.join(SOCK).exists());
-        assert!(UnixStream::connect(d.join(SOCK)).is_err());
+        assert!(platform::ipc::connect(d.join(SOCK)).is_err());
         let Claim::Owner(server) = claim(&d, None).unwrap() else {
             panic!("주인이어야 함")
         };
@@ -285,6 +289,7 @@ mod tests {
         let _ = fs::remove_dir_all(d.parent().unwrap());
     }
 
+    #[cfg(unix)]
     #[test]
     fn refuses_loose_or_foreign_dir() {
         // 0700이 아니면 소켓 기능을 쓰지 않는다 (고치지도 않음).
@@ -301,7 +306,10 @@ mod tests {
         let e = claim(&d, None).err().expect("거절해야 함");
         assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
         assert!(!d.join(LOCK).exists());
-        assert_eq!(fs::metadata(&d).unwrap().mode() & 0o777, 0o755);
+        assert_eq!(
+            crate::platform::fs::mode(&fs::metadata(&d).unwrap()) & 0o777,
+            0o755
+        );
         // 심볼릭 링크도 거절.
         let real = tmp("real");
         fs::DirBuilder::new()
@@ -324,7 +332,7 @@ mod tests {
         let Claim::Owner(server) = claim(&d, None).unwrap() else {
             panic!("주인이어야 함")
         };
-        let _silent = UnixStream::connect(d.join(SOCK)).unwrap();
+        let _silent = platform::ipc::connect(d.join(SOCK)).unwrap();
         let t = Instant::now();
         assert!(server.accept().is_empty());
         assert!(
@@ -335,6 +343,7 @@ mod tests {
         let _ = fs::remove_dir_all(d.parent().unwrap());
     }
 
+    #[cfg(unix)]
     #[test]
     fn runtime_dir_fallback() {
         let env = |k: &str| (k == "XDG_RUNTIME_DIR").then(|| "/run/user/1000".into());

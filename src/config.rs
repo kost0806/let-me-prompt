@@ -666,7 +666,7 @@ pub fn ensure_exists(path: &Path) -> io::Result<()> {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let target: PathBuf = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let target: PathBuf = platform::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let dir = target
         .parent()
         .map(Path::to_path_buf)
@@ -704,6 +704,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -1046,6 +1047,7 @@ open_history = "Ctrl+Banana"
         assert_eq!(l.config, c);
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_field_file_and_symlink() {
         let dir = std::env::temp_dir().join(format!("lmp-cfg-test-{}", std::process::id()));
@@ -1057,7 +1059,7 @@ open_history = "Ctrl+Banana"
         assert_eq!(load(Some(&p)).config.font_size, 18);
         // 새 파일은 0644 (umask와 상관없이).
         assert_eq!(
-            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            crate::platform::fs::mode(&fs::metadata(&p).unwrap()) & 0o777,
             0o644
         );
         // 심볼릭 링크는 링크를 유지하고 대상을 바꾼다. 권한도 유지.
@@ -1078,7 +1080,7 @@ open_history = "Ctrl+Banana"
             "# 주석\n[appearance]\nfont_size = 15\n"
         );
         assert_eq!(
-            fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+            crate::platform::fs::mode(&fs::metadata(&real).unwrap()) & 0o777,
             0o640
         );
         // 문법 오류인 파일은 덮어쓰지 않는다.

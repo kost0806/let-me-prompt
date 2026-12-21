@@ -1,8 +1,9 @@
 //! 창 시스템·메인 루프에 붙는 OS 기능: 종료 신호, 소켓 지켜보기, 디스플레이 종류.
 //!
 //! GTK와 상관없는 OS 호출은 [`crate::platform`]에 있다. 여기는 GLib 메인 루프나 GDK 디스플레이가 필요한 것만 둔다.
-//! X11 전용 창 조작(가운데 놓기 등)은 [`super::x11`].
+//! 창 위치는 [`super::placement`].
 
+#[cfg(unix)]
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -12,6 +13,7 @@ use crate::platform::ipc::Listener;
 
 /// 끝내라는 신호(SIGTERM·SIGINT·SIGHUP)를 받으면 메인 루프에서 `f(신호 번호)`를 부른다. 유닉스 공통.
 /// 신호마다 몇 번이고 부른다 (처리기는 떼지 않는다).
+#[cfg(unix)]
 pub fn on_exit_signals(f: impl Fn(i32) + 'static) {
     let f = Rc::new(f);
     for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
@@ -23,7 +25,53 @@ pub fn on_exit_signals(f: impl Fn(i32) + 'static) {
     }
 }
 
+#[cfg(windows)]
+type ExitHandlers = std::cell::RefCell<Vec<Box<dyn Fn(i32)>>>;
+
+#[cfg(windows)]
+thread_local! {
+    static ON_EXIT: ExitHandlers = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// 콘솔의 Ctrl+C·창 닫기·로그오프·종료를 받으면 메인 루프에서 `f(콘솔 신호 번호)`를 부른다 (윈도우).
+/// 창 닫기부터는 처리기가 돌아오면 윈도우가 프로세스를 바로 끝내므로, 메인 루프가 저장하고 스스로 끝날 시간을 준다
+/// (윈도우가 주는 한도는 5초).
+#[cfg(windows)]
+pub fn on_exit_signals(f: impl Fn(i32) + 'static) {
+    use windows_sys::Win32::System::Console::{
+        CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler,
+    };
+    unsafe extern "system" fn handler(event: u32) -> i32 {
+        glib::MainContext::default().invoke(move || {
+            ON_EXIT.with_borrow(|fs| fs.iter().for_each(|f| f(event as i32)));
+        });
+        if !matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT) {
+            std::thread::sleep(std::time::Duration::from_secs(10));
+        }
+        1
+    }
+    let first = ON_EXIT.with_borrow_mut(|fs| {
+        fs.push(Box::new(f));
+        fs.len() == 1
+    });
+    if first {
+        // SAFETY: 프로그램이 끝날 때까지 남는 함수 하나를 등록한다. 처리기는 다른 스레드에서 불린다.
+        unsafe { SetConsoleCtrlHandler(Some(handler), 1) };
+    }
+}
+
+/// 연결이 와 있는지 가끔(0.25초마다) `f`를 부른다 (받는 것은 `f`가 한다, 윈도우).
+/// GLib이 윈도우 소켓을 지켜보게 하려면 소켓마다 이벤트 객체가 필요해, 설정 창 하나뿐인 여기서는 때마다 본다.
+#[cfg(windows)]
+pub fn watch_incoming(_listener: &Listener, mut f: impl FnMut() + 'static) {
+    glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
+        f();
+        glib::ControlFlow::Continue
+    });
+}
+
 /// 소켓에 연결이 오면 메인 루프에서 `f`를 부른다 (받는 것은 `f`가 한다). 유닉스 공통.
+#[cfg(unix)]
 pub fn watch_incoming(listener: &Listener, mut f: impl FnMut() + 'static) {
     use std::os::fd::AsRawFd;
     glib_unix::unix_fd_add_local(listener.as_raw_fd(), glib::IOCondition::IN, move |_, _| {

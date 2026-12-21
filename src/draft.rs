@@ -316,7 +316,8 @@ fn cleanup_leftover(dir: &Path, name: &str, path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("lmp-draft-test-{}-{name}", std::process::id()));
@@ -337,12 +338,14 @@ mod tests {
         // 같은 pid라도 시작 시각이 다르면 (pid 재사용) 주인이 아니다.
         o.start_ticks = o.start_ticks.map(|t| t + 1);
         assert!(!o.alive());
-        // 다른 부팅.
-        let mut o = Owner::current();
-        o.boot_id = Some("other-boot".into());
-        assert!(!o.alive());
+        // 다른 부팅 (윈도우의 시작 시각은 부팅이 달라도 겹치지 않아 부팅 id를 쓰지 않는다).
+        if process::boot_id().is_some() {
+            let mut o = Owner::current();
+            o.boot_id = Some("other-boot".into());
+            assert!(!o.alive());
+        }
         // 끝나서 거둔 프로세스.
-        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let mut child = platform::testing::exits().spawn().unwrap();
         let pid = child.id();
         let start = process::start_info(pid).map(|s| s.start_ticks);
         child.wait().unwrap();
@@ -360,8 +363,14 @@ mod tests {
         let mut w = DraftWriter::new(&h);
         assert!(w.update(b"hello", Some(Path::new("/tmp/p.md")), 5).unwrap());
         assert!(!w.update(b"hello", None, 6).unwrap());
-        assert_eq!(fs::metadata(h.join(DIR)).unwrap().mode() & 0o777, 0o700);
-        assert_eq!(fs::metadata(w.path()).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(
+            crate::platform::fs::mode(&fs::metadata(h.join(DIR)).unwrap()) & 0o777,
+            0o700
+        );
+        assert_eq!(
+            crate::platform::fs::mode(&fs::metadata(w.path()).unwrap()) & 0o777,
+            0o600
+        );
         let all = fs::read(w.path()).unwrap();
         let (m, body) = parse(&all).unwrap();
         assert_eq!(body, b"hello");
@@ -408,10 +417,7 @@ mod tests {
         dead.pid = 999_999_999; // 없는 pid
         let dead_path = plant(&h, dead, "살아남은 글\r\n".as_bytes(), 1_000);
         // 살아 있는 주인(이 프로세스의 부모가 아니라 이 프로세스 자신은 건너뜀 → 다른 살아 있는 프로세스로).
-        let mut child = std::process::Command::new("sleep")
-            .arg("5")
-            .spawn()
-            .unwrap();
+        let mut child = platform::testing::sleeps(5).spawn().unwrap();
         let live = Owner {
             pid: child.id(),
             start_ticks: process::start_info(child.id()).map(|s| s.start_ticks),
@@ -484,12 +490,16 @@ mod tests {
     }
 
     /// 초안 폴더가 0700보다 넓으면 0700으로 좁힌다.
+    #[cfg(unix)]
     #[test]
     fn loose_dir_is_tightened() {
         let d = tmp("loose").join(DIR);
         fs::create_dir_all(&d).unwrap();
         fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
         private_dir(&d).unwrap();
-        assert_eq!(fs::metadata(&d).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(
+            crate::platform::fs::mode(&fs::metadata(&d).unwrap()) & 0o777,
+            0o700
+        );
     }
 }

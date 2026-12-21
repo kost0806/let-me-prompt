@@ -21,11 +21,15 @@ mod image_thumbs;
 mod keys;
 mod launch;
 mod path_complete;
+mod placement;
 mod platform;
 mod preview;
 pub mod settings;
 mod table_tools;
 mod textview;
+#[cfg(windows)]
+mod win32;
+#[cfg(target_os = "linux")]
 mod x11;
 
 use std::cell::{Cell, RefCell};
@@ -326,8 +330,8 @@ impl Editor {
             (cfg.width, cfg.height)
         };
         // WIN-1/2: X11이면 포인터가 있는 모니터 작업 영역 가운데, 크기는 작업 영역에 맞춘다.
-        // §6.2, D7: Wayland에서는 위치·부모 창을 지정하지 않는다 (x11::prepare가 크기만 맞춤).
-        let size = x11::prepare(window.upcast_ref(), wanted);
+        // §6.2, D7: Wayland에서는 위치·부모 창을 지정하지 않는다 (placement::prepare가 크기만 맞춤).
+        let size = placement::prepare(window.upcast_ref(), wanted);
         window.set_default_size(size.0, size.1);
         crate::logging::log(&format!(
             "창 크기 {}x{} (요청 {}x{})",
@@ -337,7 +341,7 @@ impl Editor {
         let sc = &cfg.shortcuts;
         let (topbar, buttons) = build_topbar(
             &session.borrow().display_name(),
-            &history_tip(false, &sc.open_history.to_string()),
+            &history_tip(false, &sc.open_history.label()),
             &file_tip(&cfg),
         );
         window.set_titlebar(Some(&topbar));
@@ -366,7 +370,7 @@ impl Editor {
         edit_area.set_child(Some(&scroll));
 
         let hint = HintBar::new();
-        hint.set_shortcuts(&sc.save_close.to_string(), &sc.discard_close.to_string());
+        hint.set_shortcuts(&sc.save_close.label(), &sc.discard_close.label());
         // HIST-3: 기록 패널은 편집 영역 자리에 뜬다. 패널은 처음 열 때 만들어 이 자리에 넣는다 (HIST-8).
         let stack = gtk::Stack::new();
         stack.set_transition_type(gtk::StackTransitionType::None);
@@ -1144,7 +1148,7 @@ impl Editor {
     fn show_history_state(&self) {
         let (sc, limit) = {
             let c = self.config.borrow();
-            (c.shortcuts.open_history.to_string(), c.history_limit)
+            (c.shortcuts.open_history.label(), c.history_limit)
         };
         let open = self.panel_open.get();
         let tip = history_tip(open, &sc);
@@ -1163,7 +1167,7 @@ impl Editor {
             return;
         };
         let mut targets = vec![path.clone()];
-        if let Ok(real) = std::fs::canonicalize(&path)
+        if let Ok(real) = crate::platform::fs::canonicalize(&path)
             && real != path
         {
             targets.push(real);
@@ -1318,8 +1322,8 @@ impl Editor {
         // 단축키 (SET-5): 키 처리는 `config`를 바로 본다. 안내 줄·툴팁의 표기를 바꾼다.
         if new.shortcuts != old.shortcuts || new.file_insert != old.file_insert {
             self.hint.set_shortcuts(
-                &new.shortcuts.save_close.to_string(),
-                &new.shortcuts.discard_close.to_string(),
+                &new.shortcuts.save_close.label(),
+                &new.shortcuts.discard_close.label(),
             );
             let tip = file_tip(new);
             self.file_btn.set_tooltip_text(Some(&tip));
@@ -1435,7 +1439,7 @@ impl Editor {
                 crate::logging::log(&format!("비정상 종료된 글 {n}개를 기록에 복구"));
                 let msg = format!(
                     "비정상 종료된 글을 기록에 복구했어요 ({})",
-                    self.config.borrow().shortcuts.open_history
+                    self.config.borrow().shortcuts.open_history.label()
                 );
                 self.hint.add_warning(&msg);
                 *self.recovered_notice.borrow_mut() = Some(msg);
@@ -1540,9 +1544,9 @@ impl Editor {
             } else {
                 ed.find_btn.remove_css_class("lmp-active");
             }
-            ed.find_btn.set_tooltip_text(Some(tip));
+            ed.find_btn.set_tooltip_text(Some(&tip));
             ed.find_btn
-                .update_property(&[gtk::accessible::Property::Label(tip)]);
+                .update_property(&[gtk::accessible::Property::Label(&tip)]);
         }));
         let w = Rc::downgrade(self);
         self.find.set_can_edit(Box::new(move || {
@@ -1769,9 +1773,7 @@ impl Editor {
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
             .filter(|d| !d.as_os_str().is_empty())
             .or_else(|| std::env::current_dir().ok());
-        let home = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .filter(|p| p.is_absolute());
+        let home = crate::paths::home(&crate::paths::real_env);
         let extra: Vec<crate::images::ProtectedText> = drafts
             .into_iter()
             .map(|(file, text)| crate::images::ProtectedText {
@@ -2072,12 +2074,12 @@ struct TopbarButtons {
 }
 
 /// 찾기 버튼 툴팁 (EDIT-9): 열려 있으면 "찾기 닫기".
-fn find_tip(open: bool) -> &'static str {
-    if open {
+fn find_tip(open: bool) -> String {
+    crate::shortcut::shown(if open {
         "찾기 닫기 (Ctrl+F)"
     } else {
         "찾기 (Ctrl+F)"
-    }
+    })
 }
 
 /// `Ctrl+F`(찾기)·`Ctrl+H`(찾아 바꾸기)이면 그 모드 (EDIT-9). 설정의 동작 단축키가 먼저다 (D55).
@@ -2096,7 +2098,7 @@ fn find_mode(pressed: &crate::shortcut::Shortcut) -> Option<find::Mode> {
 fn file_tip(cfg: &Config) -> String {
     format!(
         "파일 삽입 ({}, Shift: {}) · 끌어다 놓기·붙여넣기도 됩니다",
-        cfg.shortcuts.insert_file,
+        cfg.shortcuts.insert_file.label(),
         cfg.file_insert.flipped(true).label()
     )
 }
@@ -2181,7 +2183,7 @@ fn build_topbar(
     file.set_tooltip_text(Some(file_name));
     bar.append(&file);
 
-    let find = bar_button(Icon::Find, find_tip(false));
+    let find = bar_button(Icon::Find, &find_tip(false));
     bar.append(&find);
     let table = bar_button(Icon::Table, "표 삽입 (열·행 수를 골라 빈 표)");
     bar.append(&table);

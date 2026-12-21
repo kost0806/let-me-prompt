@@ -45,8 +45,8 @@ pub enum Mode {
 impl Mode {
     fn shortcut(self) -> &'static str {
         match self {
-            Mode::Find => "Ctrl+F",
-            Mode::Replace => "Ctrl+H",
+            Mode::Find => crate::shortcut::FIND,
+            Mode::Replace => crate::shortcut::REPLACE,
         }
     }
 }
@@ -120,6 +120,7 @@ pub struct FindBar {
 }
 
 fn icon_button(icon: Icon, tip: &str, class: &str) -> gtk::Button {
+    let tip = &crate::shortcut::shown(tip);
     let b = gtk::Button::new();
     b.set_child(Some(&icons::widget(icon)));
     b.add_css_class(class);
@@ -532,12 +533,13 @@ impl FindBar {
         } else {
             "바꾸기 (Ctrl+H)"
         };
-        self.chevron.set_tooltip_text(Some(tip));
+        self.chevron
+            .set_tooltip_text(Some(&crate::shortcut::shown(tip)));
         self.chevron
             .update_property(&[gtk::accessible::Property::Label("바꾸기")]);
         self.chevron
             .update_state(&[gtk::accessible::State::Expanded(Some(replace))]);
-        let close = format!("찾기 닫기 ({})", mode.shortcut());
+        let close = format!("찾기 닫기 ({})", crate::shortcut::shown(mode.shortcut()));
         self.close_btn.set_tooltip_text(Some(&close));
         // 칸에 포커스가 있으면 안내 줄의 닫기 단축키도 바꾼다.
         if self.find.is_focus() {

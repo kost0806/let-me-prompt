@@ -2,7 +2,16 @@
 
 use std::ffi::{CStr, c_void};
 
-/// libwebp 이름 후보 (gdk-pixbuf WebP 로더가 없을 때 직접 디코딩, IMG-5). 리눅스 이름.
+/// libwebp 이름 후보 (gdk-pixbuf WebP 로더가 없을 때 직접 디코딩, IMG-5).
+/// 맥은 Homebrew 폴더(애플 실리콘, 인텔)를 찾는 길에 넣어 두지 않으므로 전체 경로도 본다.
+#[cfg(target_os = "macos")]
+pub const LIBWEBP: &[&CStr] = &[
+    c"/opt/homebrew/lib/libwebp.7.dylib",
+    c"/usr/local/lib/libwebp.7.dylib",
+    c"libwebp.7.dylib",
+];
+/// libwebp 이름 후보 (gdk-pixbuf WebP 로더가 없을 때 직접 디코딩, IMG-5).
+#[cfg(target_os = "linux")]
 pub const LIBWEBP: &[&CStr] = &[c"libwebp.so.7", c"libwebp.so"];
 
 /// 불러온 라이브러리. 내려놓지 않는다 (찾은 함수를 프로그램이 끝날 때까지 쓴다).

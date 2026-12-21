@@ -52,10 +52,8 @@ pub const FALLBACK_NOTICE: &str = "프로젝트 폴더에 쓸 수 없어 캐시 
 /// 설정 위치(IMG-9)와 지금 작업 폴더·홈으로 저장할 곳을 정한다. 파일 시스템은 읽기만 (홈 정규화).
 pub fn save_target(location: images::Location) -> images::SaveTarget {
     let cwd = std::env::current_dir().ok();
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .map(|h| std::fs::canonicalize(&h).unwrap_or(h));
+    let home = crate::paths::home(&crate::paths::real_env)
+        .map(|h| crate::platform::fs::canonicalize(&h).unwrap_or(h));
     images::SaveTarget::new(
         location,
         crate::paths::image_dir(&crate::paths::real_env),
@@ -1034,7 +1032,7 @@ impl ImageInput {
                 Item::Image { path, size, bytes } => {
                     pieces.push(Piece::Line(images::link(
                         &format!("이미지 {next_image}"),
-                        &path.to_string_lossy(),
+                        &crate::paths::text(path),
                     )));
                     next_image += 1;
                     summary.images += 1;
@@ -1052,7 +1050,7 @@ impl ImageInput {
                     summary.texts.push((name.clone(), *lines, *bytes));
                 }
                 Item::PathRef(p) => {
-                    pieces.push(Piece::Path(files::at_ref(&p.to_string_lossy())));
+                    pieces.push(Piece::Path(files::at_ref(&crate::paths::text(p))));
                     summary.paths.push(files::display_name(p));
                 }
             }
@@ -1366,6 +1364,7 @@ mod tests {
         assert_eq!(remote, vec!["http://example.com/a.txt".to_string()]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn path_mode_does_not_need_read_access() {
         // 경로만 넣기 (D43 ⑤): 읽을 수 없는 파일도 메타데이터만으로 경로를 넣는다. FIFO·폴더는 여전히 거절.

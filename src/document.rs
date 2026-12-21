@@ -427,6 +427,7 @@ pub fn save_error_reason(e: &io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     fn roundtrip(bytes: &[u8]) {
@@ -511,7 +512,7 @@ mod tests {
         // 편집 중 지워진 파일만 0600 (recreated_file_is_private_and_not_through_symlink).
         let reference = d.join("ref");
         std::fs::File::create(&reference).unwrap();
-        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let mode = |p: &Path| crate::platform::fs::mode(&std::fs::metadata(p).unwrap()) & 0o777;
         assert_eq!(mode(&p), mode(&reference));
     }
 
@@ -521,6 +522,7 @@ mod tests {
         assert_eq!(Document::load(&d).unwrap_err(), LoadError::IsDirectory);
     }
 
+    #[cfg(unix)]
     #[test]
     fn in_place_keeps_inode_and_mode() {
         let d = tmpdir("inplace");
@@ -638,6 +640,7 @@ mod tests {
         assert_ne!(*f.data.borrow(), b"original bytes here");
     }
 
+    #[cfg(unix)]
     #[test]
     fn recreated_file_is_private_and_not_through_symlink() {
         // D32: 편집 중 지워진 원본을 다시 만들 때 0600, 심볼릭 링크는 따라가지 않는다.
@@ -647,7 +650,10 @@ mod tests {
         let doc = Document::load(&p).unwrap();
         std::fs::remove_file(&p).unwrap();
         assert!(doc.save(b"y").unwrap());
-        assert_eq!(std::fs::metadata(&p).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(
+            crate::platform::fs::mode(&std::fs::metadata(&p).unwrap()) & 0o777,
+            0o600
+        );
         assert_eq!(std::fs::read(&p).unwrap(), b"y");
         // 지운 자리에 (누군가) 다른 곳을 가리키는 끊긴 링크를 두면 따라가 만들지 않는다.
         std::fs::remove_file(&p).unwrap();
@@ -684,6 +690,7 @@ mod tests {
         assert_eq!(std::fs::read(&p).unwrap(), b"orig\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn symlink_target_is_written() {
         let d = tmpdir("symlink");

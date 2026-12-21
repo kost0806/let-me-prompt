@@ -99,7 +99,7 @@ struct Flash {
 }
 
 fn kbd(text: &str) -> gtk::Label {
-    let l = gtk::Label::new(Some(text));
+    let l = gtk::Label::new(Some(&crate::shortcut::shown(text)));
     l.add_css_class("lmp-kbd");
     l.set_valign(gtk::Align::Center);
     l

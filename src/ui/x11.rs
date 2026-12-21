@@ -1,4 +1,4 @@
-//! X11 창 배치 (WIN-1 §6.3, WIN-2, SET-8).
+//! X11 창 배치 (WIN-1 §6.3, SET-8). 리눅스에서만 쓴다. 부르는 곳은 [`super::placement`].
 //!
 //! GTK4에는 창 위치를 정하는 API가 없다. X11에서만 최소한의 Xlib 호출 두 개(NFR-9)를 쓴다:
 //! `XQueryPointer`(실행 순간의 전역 포인터 좌표)와 `XMoveWindow`(창 이동). 모니터 목록과 작업 영역은
@@ -14,6 +14,8 @@ use std::ffi::{c_int, c_uint, c_ulong, c_void};
 use gdk4_x11::{X11Display, X11Monitor, X11Surface};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
+
+use super::placement::centered;
 
 #[link(name = "X11")]
 unsafe extern "C" {
@@ -109,14 +111,6 @@ pub fn pointer_workarea(display: &gdk::Display) -> Option<(gdk::Rectangle, i32)>
     Some((wa, scale))
 }
 
-/// 가운데 위치 (논리 좌표). 작업 영역보다 크면 작업 영역 왼쪽 위에 붙인다.
-pub fn centered(area: &gdk::Rectangle, w: i32, h: i32) -> (i32, i32) {
-    (
-        area.x() + ((area.width() - w) / 2).max(0),
-        area.y() + ((area.height() - h) / 2).max(0),
-    )
-}
-
 fn move_now(window: &gtk::Window, area: &gdk::Rectangle, scale: i32, when: &str) {
     let Some(surface) = window.surface() else {
         return;
@@ -160,49 +154,4 @@ pub fn place_centered(window: &gtk::Window, area: gdk::Rectangle, scale: i32) {
             }
         });
     });
-}
-
-/// WIN-2: 기본 크기가 작업 영역보다 크면 맞게 줄인다.
-pub fn fit(size: (i32, i32), area: &gdk::Rectangle) -> (i32, i32) {
-    (size.0.min(area.width()), size.1.min(area.height()))
-}
-
-/// 위치는 모르지만 크기를 맞출 영역 (Wayland 등 X11이 아닐 때): 가장 작은 모니터 전체.
-/// Wayland에서는 작업 영역(상단 바·독 제외)을 알 수 없어 모니터 크기로 맞춘다.
-pub fn smallest_monitor(display: &gdk::Display) -> Option<gdk::Rectangle> {
-    let monitors = display.monitors();
-    (0..monitors.n_items())
-        .filter_map(|i| monitors.item(i).and_downcast::<gdk::Monitor>())
-        .map(|m| m.geometry())
-        .filter(|g| g.width() > 0 && g.height() > 0)
-        .min_by_key(|g| g.width() as i64 * g.height() as i64)
-}
-
-/// 창을 만들기 전에 정하는 배치: 크기를 맞추고(WIN-2), X11이면 가운데에 둔다(WIN-1).
-/// 돌려주는 값: 실제로 쓸 기본 크기.
-pub fn prepare(window: &gtk::Window, size: (i32, i32)) -> (i32, i32) {
-    let display = gtk::prelude::WidgetExt::display(window);
-    if let Some((area, scale)) = pointer_workarea(&display) {
-        let s = fit(size, &area);
-        place_centered(window, area, scale);
-        s
-    } else if let Some(area) = smallest_monitor(&display) {
-        fit(size, &area)
-    } else {
-        size
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn center_math() {
-        let a = gdk::Rectangle::new(1920, 30, 1920, 1050);
-        assert_eq!(centered(&a, 600, 320), (1920 + 660, 30 + 365));
-        assert_eq!(centered(&a, 4000, 2000), (1920, 30));
-        assert_eq!(fit((4000, 300), &a), (1920, 300));
-        assert_eq!(fit((600, 320), &a), (600, 320));
-    }
 }

@@ -237,8 +237,8 @@ impl Shortcut {
         if !mods_part.is_empty() {
             for m in mods_part.split('+') {
                 match m.trim().to_ascii_lowercase().as_str() {
-                    "ctrl" | "control" | "ctl" => sc.ctrl = true,
-                    "alt" => sc.alt = true,
+                    "ctrl" | "control" | "ctl" | "cmd" | "command" => sc.ctrl = true,
+                    "alt" | "option" | "opt" => sc.alt = true,
                     "shift" => sc.shift = true,
                     "super" | "meta" | "win" | "logo" => sc.super_ = true,
                     other => return Err(ParseError::UnknownModifier(other.to_string())),
@@ -252,13 +252,18 @@ impl Shortcut {
         if is_modifier_key(key)
             || matches!(
                 key.to_ascii_lowercase().as_str(),
-                "ctrl" | "control" | "alt" | "shift" | "super"
+                "ctrl" | "control" | "cmd" | "command" | "alt" | "option" | "shift" | "super"
             )
         {
             return Err(ParseError::NoKey);
         }
         sc.key = canonical_key(key).ok_or_else(|| ParseError::UnknownKey(key.to_string()))?;
         Ok(sc)
+    }
+
+    /// 화면에 보일 이름 ([`shown`]).
+    pub fn label(&self) -> String {
+        shown(&self.to_string())
     }
 
     fn any_command_mod(&self) -> bool {
@@ -268,7 +273,7 @@ impl Shortcut {
     /// 동작과 상관없이 쓸 수 없는 조합이면 그 이유. 편집 키·글자 입력·입력기와 겹치는 것들.
     pub fn reserved_reason(&self) -> Option<String> {
         let k = self.key.as_str();
-        let name = self.to_string();
+        let name = self.label();
         if k == "Esc" && !self.any_command_mod() && !self.shift {
             return Some("Esc 단독은 입력기(조합 취소)와 겹쳐서 지정할 수 없어요".into());
         }
@@ -345,6 +350,20 @@ impl fmt::Display for Shortcut {
     }
 }
 
+/// 화면에 보일 단축키 글. 맥에서는 그 자판의 이름으로: `Ctrl` → `⌘`, `Alt` → `⌥` (D69. 맥에서 ⌘은 Ctrl과 같게 듣는다).
+/// 설정 파일에는 어느 OS에서나 `Ctrl+Enter` 형식([`fmt::Display`])으로 적는다.
+pub fn shown(text: &str) -> String {
+    shown_on(cfg!(target_os = "macos"), text)
+}
+
+fn shown_on(mac: bool, text: &str) -> String {
+    if mac {
+        text.replace("Ctrl+", "⌘+").replace("Alt+", "⌥+")
+    } else {
+        text.to_string()
+    }
+}
+
 /// 찾기 (EDIT-9). 바꿀 수 없다 (편집기 공통 키, [`Shortcut::reserved_reason`]).
 pub const FIND: &str = "Ctrl+F";
 /// 찾아 바꾸기 (EDIT-9, D55). 바꿀 수 없다. 설정 창에서는 다른 동작에 새로 지정하지 못하게 막지만, 예전 설정 파일이
@@ -401,12 +420,16 @@ impl Shortcuts {
             return Err(r);
         }
         if Shortcut::parse(REPLACE).is_ok_and(|r| &r == candidate) {
-            return Err(format!("{candidate}은(는) 찾아 바꾸기와(과) 겹쳐요"));
+            return Err(format!(
+                "{}은(는) 찾아 바꾸기와(과) 겹쳐요",
+                candidate.label()
+            ));
         }
         for other in Action::ALL {
             if other != action && self.get(other) == candidate {
                 return Err(format!(
-                    "{candidate}은(는) 이미 '{}'에 쓰고 있어요",
+                    "{}은(는) 이미 '{}'에 쓰고 있어요",
+                    candidate.label(),
                     other.label()
                 ));
             }
@@ -441,6 +464,17 @@ mod tests {
 
     fn sc(s: &str) -> Shortcut {
         Shortcut::parse(s).unwrap()
+    }
+
+    /// D69: 맥의 자판 이름. 설정 파일은 어느 이름이든 읽고 한 가지로 쓴다.
+    #[test]
+    fn mac_names() {
+        assert_eq!(sc("Cmd+Enter"), sc("Ctrl+Enter"));
+        assert_eq!(sc("Command+Option+K").to_string(), "Ctrl+Alt+K");
+        assert_eq!(Shortcut::parse("Ctrl+Cmd"), Err(ParseError::NoKey));
+        assert_eq!(shown_on(true, "찾기 (Ctrl+F)"), "찾기 (⌘+F)");
+        assert_eq!(shown_on(true, "Ctrl+Alt+Up"), "⌘+⌥+Up");
+        assert_eq!(shown_on(false, "Ctrl+Enter"), "Ctrl+Enter");
     }
 
     #[test]

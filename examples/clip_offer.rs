@@ -46,7 +46,9 @@ fn main() {
         .expect("클립보드");
     println!("ready");
     let ml = glib::MainLoop::new(None, false);
+    #[cfg(unix)]
     let m = ml.clone();
+    #[cfg(unix)]
     glib_unix::unix_signal_add_local(libc::SIGTERM, move || {
         m.quit();
         glib::ControlFlow::Break

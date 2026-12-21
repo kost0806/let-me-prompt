@@ -352,7 +352,10 @@ pub fn local_path(url: &str, base: Option<&Path>, home: Option<&Path>) -> Option
     // 스킴이 있는 URL (`http:`, `data:` …): 글자·숫자·+-. 뒤에 `:`.
     if let Some(i) = url.find(':') {
         let scheme = &url[..i];
+        // 윈도우의 `C:/…`·`C:\\…`는 스킴이 아니라 드라이브다.
+        let drive = cfg!(windows) && scheme.len() == 1;
         if !scheme.is_empty()
+            && !drive
             && scheme
                 .chars()
                 .next()
@@ -365,7 +368,10 @@ pub fn local_path(url: &str, base: Option<&Path>, home: Option<&Path>) -> Option
             return None;
         }
     }
-    if let Some(rest) = url.strip_prefix("~/") {
+    if let Some(rest) = url.strip_prefix("~/").or_else(|| {
+        url.strip_prefix('~')?
+            .strip_prefix(std::path::MAIN_SEPARATOR)
+    }) {
         return home.map(|h| h.join(rest));
     }
     let p = Path::new(url);
@@ -590,7 +596,7 @@ pub fn project_problem(cwd: &Path, home: Option<&Path>) -> Option<&'static str> 
     if cwd.to_str().is_none() {
         return Some("작업 폴더 이름이 UTF-8이 아님");
     }
-    if clean(cwd) == Path::new("/") {
+    if clean(cwd).parent().is_none() {
         return Some("작업 폴더가 /");
     }
     if home.is_some_and(|h| clean(h) == clean(cwd)) {
@@ -1061,6 +1067,7 @@ pub fn cleanup_all(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn stamp() -> Stamp {
@@ -1199,6 +1206,7 @@ mod tests {
         assert_eq!(Format::sniff(b""), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_paths() {
         let base = Path::new("/w/proj");
@@ -1225,6 +1233,34 @@ mod tests {
             ),
             vec![PathBuf::from("/i/a.png"), PathBuf::from("/i/b c.png")]
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths() {
+        let base = Path::new(r"C:\w\proj");
+        let home = Path::new(r"C:\Users\u");
+        let lp = |u: &str| local_path(u, Some(base), Some(home));
+        let p = |s: &str| Some(PathBuf::from(s));
+        assert_eq!(lp("C:/a/b.png"), p(r"C:\a\b.png"));
+        assert_eq!(lp(r"C:\a\b.png"), p(r"C:\a\b.png"));
+        assert_eq!(lp("img/b.png"), p(r"C:\w\proj\img\b.png"));
+        assert_eq!(lp("~/x.png"), p(r"C:\Users\u\x.png"));
+        assert_eq!(lp(r"~\x.png"), p(r"C:\Users\u\x.png"));
+        assert_eq!(lp("file:///C:/a%20b/c.png"), p(r"C:\a b\c.png"));
+        assert_eq!(lp("https://example.com/a.png"), None);
+        // 넣는 링크는 `/`로 나누고, 다시 읽어도 같은 파일이다.
+        let dir = Path::new(r"C:\Users\u\AppData\Local\lmp\images");
+        let file = dir.join("20261216-101010-ab12.png");
+        let l = link("이미지 1", &crate::paths::text(&file));
+        assert_eq!(
+            l,
+            "![이미지 1](C:/Users/u/AppData/Local/lmp/images/20261216-101010-ab12.png)"
+        );
+        assert_eq!(image_dir_refs(&l, dir), vec![file]);
+        assert!(project_problem(Path::new(r"C:\"), Some(home)).is_some());
+        assert!(project_problem(home, Some(home)).is_some());
+        assert_eq!(project_problem(base, Some(home)), None);
     }
 
     #[test]
@@ -1263,6 +1299,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn protected_names() {
         let dir = Path::new("/c/lmp/images");
@@ -1315,22 +1352,22 @@ mod tests {
         assert_eq!(fs::read(&p).unwrap(), png);
         assert!(is_our_file_name(p.file_name().unwrap().to_str().unwrap()));
         assert_eq!(
-            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            crate::platform::fs::mode(&fs::metadata(&dir).unwrap()) & 0o777,
             0o700
         );
         assert_eq!(
-            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            crate::platform::fs::mode(&fs::metadata(&p).unwrap()) & 0o777,
             0o600
         );
         // 복사: 원본 권한(0644)과 상관없이 0600, 확장자는 내용 형식대로.
         let src = root.join("사진 원본.png");
         fs::write(&src, b"GIF89a-data").unwrap();
-        fs::set_permissions(&src, fs::Permissions::from_mode(0o644)).unwrap();
+        platform::fs::set_mode(&src, 0o644).unwrap();
         let (c, fmt, n) = copy_in(&dir, &src).unwrap();
         assert_eq!((fmt, n), (Format::Gif, 11));
         assert!(c.to_str().unwrap().ends_with(".gif"));
         assert_eq!(
-            fs::metadata(&c).unwrap().permissions().mode() & 0o777,
+            crate::platform::fs::mode(&fs::metadata(&c).unwrap()) & 0o777,
             0o600
         );
         fs::remove_file(&src).unwrap();
@@ -1345,10 +1382,10 @@ mod tests {
         );
         assert_eq!(fs::read_dir(&dir).unwrap().count(), before);
         // 폴더 권한이 넓으면 고친다.
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        platform::fs::set_mode(&dir, 0o755).unwrap();
         save_png(&dir, &png).unwrap();
         assert_eq!(
-            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            crate::platform::fs::mode(&fs::metadata(&dir).unwrap()) & 0o777,
             0o700
         );
         fs::remove_dir_all(&root).unwrap();
@@ -1452,6 +1489,7 @@ mod tests {
         assert!(is_our_file_name("20261216-120000-abcd.png"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn fifo_and_symlink_inputs() {
         use std::os::unix::fs::symlink;
@@ -1542,6 +1580,7 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn location_parse_and_problem() {
         assert_eq!(Location::parse(" Project "), Some(Location::Project));
@@ -1602,7 +1641,7 @@ mod tests {
         let s = t.save(|d| save_png_to(d, &png)).unwrap();
         assert!(s.fallback.is_none());
         assert_eq!(s.value.parent().unwrap(), cwd.join(".lmp/images"));
-        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let mode = |p: &Path| crate::platform::fs::mode(&fs::metadata(p).unwrap()) & 0o777;
         assert_eq!(mode(&cwd.join(".lmp")), 0o700);
         assert_eq!(mode(&cwd.join(".lmp/images")), 0o700);
         assert_eq!(mode(&s.value), 0o600);
@@ -1617,11 +1656,12 @@ mod tests {
         // 이미 있던 .lmp: .gitignore를 다시 만들지 않고, 사용자가 바꾼 것도 건드리지 않는다.
         let other = root.join("other");
         fs::create_dir_all(other.join(".lmp")).unwrap();
-        fs::set_permissions(other.join(".lmp"), fs::Permissions::from_mode(0o755)).unwrap();
+        platform::fs::set_mode(&other.join(".lmp"), 0o755).unwrap();
         let (d, created) = prepare_project_dir(&other).unwrap();
         assert!(!created);
         assert_eq!(d, other.join(".lmp/images"));
         assert!(!other.join(".lmp/.gitignore").exists());
+        #[cfg(unix)]
         assert_eq!(mode(&other.join(".lmp")), 0o755);
         fs::write(cwd.join(".lmp/.gitignore"), "mine\n").unwrap();
         prepare_project_dir(&cwd).unwrap();
@@ -1690,6 +1730,7 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn cleanup_project_dir_too() {
         let root = tmpdir("projclean");
@@ -1801,6 +1842,7 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn project_dir_refuses_symlinks() {
         let root = tmpdir("plink");
@@ -1809,7 +1851,7 @@ mod tests {
         fs::create_dir_all(&cwd).unwrap();
         fs::create_dir_all(&target).unwrap();
         fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
-        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let mode = |p: &Path| crate::platform::fs::mode(&fs::metadata(p).unwrap()) & 0o777;
         // .lmp가 링크: 쓰지 않고 대상 권한도 바꾸지 않는다.
         std::os::unix::fs::symlink(&target, cwd.join(".lmp")).unwrap();
         assert!(prepare_project_dir(&cwd).is_err());
@@ -1831,6 +1873,7 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn project_dir_refuses_foreign_owner() {
         use std::os::unix::fs::MetadataExt;
@@ -1849,6 +1892,7 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn non_utf8_cwd_and_no_cache_reason() {
         use std::os::unix::ffi::OsStrExt;
@@ -1882,6 +1926,7 @@ mod tests {
         assert_eq!(dir_trust(false, true, 0, 0o700, 0), Ok(true));
     }
 
+    #[cfg(unix)]
     #[test]
     fn cleanup_skips_foreign_dir_as_root() {
         // root일 때만: nobody 소유 .lmp/images는 정리 대상이 아니다 (저장과 같은 판정).
@@ -1901,6 +1946,7 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn stale_tmp_dirs_removed() {
         assert_eq!(tmp_pid(".lmp.tmp-123-0a1f"), Some(123));
@@ -1943,6 +1989,7 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn ready_dir_is_not_touched() {
         // 준비된 프로젝트 폴더는 저장할 때 권한을 다시 맞추지 않는다 (남의 폴더에 chmod하지 않게).
@@ -1950,8 +1997,8 @@ mod tests {
         let root = tmpdir("ready");
         let dir = root.join("images");
         fs::create_dir_all(&dir).unwrap();
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        platform::fs::set_mode(&dir, 0o755).unwrap();
+        let mode = |p: &Path| crate::platform::fs::mode(&fs::metadata(p).unwrap()) & 0o777;
         let p = save_png_to(&ImageDir::ready(dir.clone()), b"\x89PNG\r\n\x1a\n").unwrap();
         assert_eq!((mode(&dir), mode(&p)), (0o755, 0o600));
         save_png_to(&ImageDir::ensure(dir.clone()), b"\x89PNG\r\n\x1a\n").unwrap();
@@ -1966,6 +2013,7 @@ mod tests {
     }
 
     /// 파일 이름의 시각(IMG-2)은 C 라이브러리의 지역 시각이다: `date`가 보이는 값과 같다.
+    #[cfg(unix)]
     #[test]
     fn stamp_is_local_time() {
         let date = || {
@@ -2007,20 +2055,22 @@ mod tests {
     fn pid_alive_rules() {
         assert!(pid_alive(std::process::id()));
         assert!(pid_alive(0));
+        #[cfg(unix)]
         assert!(pid_alive(1));
         assert!(!pid_alive(u32::MAX));
         assert!(!pid_alive(i32::MAX as u32 + 1));
-        let mut c = std::process::Command::new("true").spawn().unwrap();
+        let mut c = platform::testing::exits().spawn().unwrap();
         let dead = c.id();
         c.wait().unwrap();
         assert!(!pid_alive(dead));
     }
 
     /// 이미지 폴더: 위 폴더까지 만들고 0700. 넓으면 좁히고, 자리에 파일이 있으면 오류.
+    #[cfg(unix)]
     #[test]
     fn ensure_dir_tightens_and_rejects_file() {
         let root = tmpdir("ensure");
-        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let mode = |p: &Path| crate::platform::fs::mode(&fs::metadata(p).unwrap()) & 0o777;
         let d = root.join("a").join("images");
         ensure_dir(&d).unwrap();
         assert_eq!(mode(&d), 0o700);

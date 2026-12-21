@@ -365,10 +365,8 @@ impl PathComplete {
             return b.clone();
         }
         let cwd = std::env::current_dir().ok();
-        let home = std::env::var_os("HOME").map(|h| {
-            let p = PathBuf::from(h);
-            p.canonicalize().unwrap_or(p)
-        });
+        let home = crate::paths::home(&crate::paths::real_env)
+            .map(|h| crate::platform::fs::canonicalize(&h).unwrap_or(h));
         let b = cwd.filter(|d| mention::base_ok(d, home.as_deref()) && d.read_dir().is_ok());
         if b.is_none() {
             crate::logging::log("경로 완성: 작업 폴더가 없거나 너무 넓어(/, 홈) 끔");
