@@ -3461,6 +3461,37 @@ t_table_grid_preedit() {   # D67: 격자 편집 중 조합 → 조합 글자까�
   expect_bytes "$T/p.md" '위\n\n| 가a | b |\n|---|---|\n| c나 | d |\n\n끝\n'
 }
 
+# area_color <그림> <x0> <y0> <x1> <y1>: 그 네모에서 가장 많은 색 (글자 뒤 바탕색).
+area_color() {
+  python3 -c 'import sys; from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB").crop(tuple(map(int, sys.argv[2:])))
+print("%02x%02x%02x" % max(im.getcolors(im.width * im.height))[1])' "$@"
+}
+
+t_table_code_bg() {   # MD-3·MD-8: 표 격자 안 인라인 코드도 본문과 같은 바탕색, 머리글 행에서도 머리글 배경과 구분된다 (밝은·어두운 테마)
+  new_case table_code_bg
+  printf '`mmmm` 본문\n\n| `head` | 설명 |\n|---|---|\n| `cccc` | 보통 |\n| 보통글자 | 글 |\n\n끝\n' >"$T/p.md"
+  local theme y0 y2 y4 y5 body cell plain head headbg
+  for theme in light dark; do
+    EXTRA_ENV="LMP_LOG_LINE_Y=0,2,4,5" start --theme "$theme" "$T/p.md" || return 1
+    key ctrl+End
+    sleep 0.3
+    y0=$(line_y 0); y2=$(line_y 2); y4=$(line_y 4); y5=$(line_y 5)
+    import -window "$WID" "$T/$theme.png" 2>/dev/null
+    [[ -n "${SHOT_DIR:-}" ]] && cp "$T/$theme.png" "$SHOT_DIR/table_code_bg_$theme.png"
+    # 창 y = 39 + 줄 위치, 본문 글자 x = 25, 첫 칸 글자 x = 38 (네 글자 약 30px).
+    body=$(area_color "$T/$theme.png" 26 $((39 + y0 + 5)) 50 $((39 + y0 + 16)))
+    head=$(area_color "$T/$theme.png" 39 $((39 + y2 + 9)) 63 $((39 + y2 + 18)))
+    headbg=$(area_color "$T/$theme.png" 27 $((39 + y2 + 9)) 36 $((39 + y2 + 18)))
+    cell=$(area_color "$T/$theme.png" 39 $((39 + y4 + 9)) 63 $((39 + y4 + 18)))
+    plain=$(area_color "$T/$theme.png" 39 $((39 + y5 + 9)) 63 $((39 + y5 + 18)))
+    [[ "$body" != "$plain" && "$cell" = "$body" ]] || { echo "  $theme: 본문 코드 바탕 $body, 표 안 코드 바탕 $cell, 보통 칸 $plain"; return 1; }
+    [[ "$head" != "$headbg" && "$head" != "$plain" ]] || { echo "  $theme: 머리글 코드 바탕 $head, 머리글 배경 $headbg, 보통 칸 $plain"; return 1; }
+    key ctrl+Return; wait_exit
+    expect_rc 0 && expect_quiet || return 1
+  done
+}
+
 t_table_grid_edit() {   # TBL-5, INT-5: 격자 칸 편집 — 칸 글자 안 커서, 화살표 칸·행 넘기, 칸 경계 지우기 멈춤, `|` 이스케이프, Ctrl 단어, ↑·↓로 들고 남
   new_case table_grid_edit
   printf -- "$TABLE_DOC" >"$T/p.md"
@@ -5669,7 +5700,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   image_paste image_name_local_time image_paste_text_first image_paste_uri_list image_undo image_thumbnail image_missing
   image_cleanup image_button_dialog image_drop
   table_indent_first_line table_twin_prefix table_quoted lone_cr_paste
-  table_insert_button table_insert_guard table_keys table_toolbar table_preedit table_grid_preedit
+  table_insert_button table_insert_guard table_keys table_toolbar table_preedit table_grid_preedit table_code_bg
   table_grid_edit table_grid_paste table_grid_mouse
   hist_search_preedit_enter hist_paste_in_panel
   image_close_wait image_panel_defer image_doc_replaced image_cleanup_drafts

@@ -123,6 +123,7 @@ impl Colors {
                 border: rgba(p.table_border),
                 head_bg: rgba(p.table_head_bg),
                 muted: rgba(p.muted),
+                code_bg: rgba(&crate::theme::code_tag_bg(p)),
                 find: rgba(p.find_match),
                 // 편집 영역 선택과 같은 색 (theme.rs `textview.lmp-editor > text > selection`). 캐럿은 GTK가 그리는 편집 영역
                 // 캐럿처럼 글자 색 (GTK 4.14는 TextView 노드의 `caret-color`를 쓴다: 기본값 = 글자 색).

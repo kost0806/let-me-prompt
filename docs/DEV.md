@@ -94,13 +94,13 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (377개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (381개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 python3 -I tests/release_version_test.py   # 릴리스 버전 계산(tools/release_version.py, D48·D51). cargo 빌드·시험 뒤에 (오프라인 cargo metadata, 리눅스 crate만: --filter-platform)
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (215개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개·찾기·바꾸기 7개·이미지 프로젝트 폴더 4개·글자 수 10개·경로 자동 완성 14개·긴 코드 블록 접기 9개·설정 창 ✕ 테마 1개·설정 바로 반영 2개·표 넣기·편집 8개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (217개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개·찾기·바꾸기 7개·이미지 프로젝트 폴더 4개·글자 수 10개·경로 자동 완성 14개·긴 코드 블록 접기 9개·설정 창 ✕ 테마 1개·설정 바로 반영 2개·표 넣기·편집 8개·표 안 인라인 코드 1개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -731,6 +731,12 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
   쓸 너비 = 편집 영역 너비 − 왼쪽·오른쪽 여백. **창보다 넓은 표는 가로 스크롤 없이 셀 글자를 줄바꿈한다** (EDIT-5의 줄바꿈 원칙과 같게).
 - 모양 (§4.7, 시안 Main/TableEdit/Dark): 셀 안쪽 여백 12×3px, 1px 테두리(`table_border` 색), 머리글 행 배경(`table_head_bg` 색), 정렬은 Pango 정렬로.
   위·아래 바깥 여백 6/4px. 다크 테마는 색 토큰만 바뀐다.
+- **셀 인라인 코드 바탕** (MD-3): 격자는 글자 태그를 쓰지 않으므로 바탕을 직접 칠한다 (`paint_code`). 상자(`CellView::code_boxes`)는 열 너비를
+  정한 뒤 한 번 재고, 화면 줄마다 하나다. 색은 본문 태그와 같은 반투명 `theme::code_tag_bg`라 머리글 행 배경 위에서도 그만큼 진해져 구분된다.
+  반투명이라 겹치거나 벌어진 자리가 줄로 보이므로, 맞닿은 코드 조각(`\|`에서 나뉜 것)은 하나로 잇고(`code_ranges`) 상자 끝은 정수 px로 맞춘다.
+  찾기 결과보다 먼저 칠한다. 격자 편집 중인 칸(원문 글자)에는 없다.
+- **첫 줄 기준선**: 행의 칸마다 글자를 `CellView::dy`만큼 내려 첫 줄 기준선을 맞춘다. 코드만 있는 칸은 고정폭 글꼴이라 줄이 낮아, 칸 맨 위에 맞추면
+  글자가 옆 칸보다 3px쯤 떠 보였다. 그리기·찾기 결과·캐럿·클릭 판정(`hit`)이 모두 `dy`를 더한 자리를 쓴다.
 - **자리 나누기 (격자 아래 빈칸 없음)**: 격자는 받침 줄 맨 위부터 그리고, 자리(`pixels-above-lines`)는 표 줄마다 나눠 잡는다
   (`blocks::fold_pixels`, `BlockView::fold_px`). 줄 `rel`의 위가 격자 안 그 행의 y(`line_y`; 받침 줄은 격자 맨 위, 구분 줄은 머리글 아래
   경계라 다음 행은 2px 밀림)에 오고, 마지막 줄 끝이 격자 아래 끝(아래 바깥 여백 포함)에 오게 한다. 접은 줄은 `Hidden`(0.02배) 글자만으로도
@@ -1689,7 +1695,7 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
   (`halign End`, `valign Start`, 오른쪽 14px = 스크롤 막대 자리), 단축키·상단 바 버튼·안내 줄·잠깐 알림·기록 패널과 잇는다 (`Editor::attach_find`).
 - `src/ui/preview.rs`: `set_find_marks(Some(FindMarks { hits, current }))`로 결과를 받아 BelowText 층에 칠한다.
   원문 줄과 렌더링된 줄은 결과 글자마다 `iter_location`으로 띠를 만들어 칠하고(지금 결과는 선택 색이라 건너뜀),
-  격자로 접은 블록(표)은 `BlockView::draw_marked`에 (블록 안 줄 번호, 줄 안 바이트 범위)를 넘겨 셀 글자 아래에 칠한다
+  격자로 접은 블록(표)은 `BlockView::draw_marked`에 (블록 안 줄 번호, 줄 안 바이트 범위)를 넘겨 셀 글자 아래(인라인 코드 바탕 위)에 칠한다
   (`table::Cell::display_range`가 원문 바이트 → 셀 표시 글자 바이트). 코드 블록 등 접히지 않은 블록은 보통 줄과 같다.
   인라인 코드 배경은 글자 태그(`Style::Code`)라 GTK가 BelowText 층 **위에** 그린다. 불투명하면 인라인 코드 안의 결과가 가려지므로
   `theme::code_tag_bg`가 편집 영역 배경 위에서 `code_bg`가 되는 반투명 색을 만든다 (원문 줄 배경 위에서는 그 색이 살짝 비침).
@@ -2014,7 +2020,8 @@ Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다.
   `table_grid_paste`(여러 줄·탭·`|` 붙여넣기, 실행 취소 한 번), `table_grid_mouse`(두 번·세 번 누르기, 표 밖까지 끌기),
   `table_grid_preedit`(D67: `Ctrl+Shift+U` 유니코드 입력으로 머리글·본문 칸 조합 → 조합 중 로그 `조합 "uac00" @0`, 열 너비가 늘고 표 높이는 그대로,
   격자 편집 시작·조합 중에 창 왼쪽 띠에서 표 위 글(`위`)과 아래 글(`끝`) 사이 px가 그대로 = 숨긴 줄이 높아지지 않음(`ink_span`, 화면 위 여백은 빼고 봄).
-  태그를 빼면 148 → 168로 잡힌다).
+  태그를 빼면 148 → 168로 잡힌다),
+  `table_code_bg`(MD-3: 표 칸 인라인 코드의 바탕색이 본문 인라인 코드와 같고, 머리글 행에서도 머리글 배경과 다름. 두 테마, 화면 픽셀).
   `table_grid_toggle`은 커서가 들어가도 격자, 표 밖까지 걸친 선택일 때만 원문(칸 맞춤)을, `table_indent_first_line`은 리스트 항목 안 표(원문)로 본다.
   막대 버튼은 `tb_click <이름> <로그 말>`(로그 `표 도구 막대 버튼`의 좌표를 누르고 `표 도구 <이름>` 로그를 기다림)로 누른다.
 
