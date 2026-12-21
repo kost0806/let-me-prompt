@@ -93,7 +93,39 @@ pub fn attach(app: &gtk::Application, window: &gtk::ApplicationWindow) {
         keep_copied_text(&WidgetExt::display(window));
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = (app, window);
+    let _ = app;
+    if !cfg!(target_os = "linux") {
+        window.connect_realize(align_text_for_cairo);
+    }
+}
+
+/// 맥·윈도우에서 cairo로 그리면 글자 기준선을 정수 자리에 놓는다 (D69).
+///
+/// GTK 4.16부터 기준선이 소수 픽셀 자리에 놓이는데, cairo의 맥(Quartz)·윈도우(DirectWrite) 글꼴은 그 소수 부분만큼
+/// 글자를 어긋나게 그리면서 그릴 영역은 그대로 잡아 글자 맨 윗줄이나 아랫줄이 잘린다. GPU 렌더러와 리눅스(FreeType)는 괜찮다.
+fn align_text_for_cairo(window: &gtk::ApplicationWindow) {
+    let cairo = window
+        .renderer()
+        .is_some_and(|r| r.type_().name() == "GskCairoRenderer");
+    let settings = WidgetExt::settings(window);
+    if cairo {
+        // GTK 4.16에서 생긴 속성이라 이름으로 찾는다. 그 전에는 `gtk-hint-font-metrics`만 본다.
+        if let Some(manual) = settings
+            .find_property("gtk-font-rendering")
+            .and_then(|p| glib::EnumClass::with_type(p.value_type())?.to_value_by_nick("manual"))
+        {
+            settings.set_property_from_value("gtk-font-rendering", &manual);
+        }
+        settings.set_property("gtk-hint-font-metrics", true);
+    }
+    crate::logging::log(&format!(
+        "글자 자리: {}",
+        if cairo {
+            "정수 픽셀 (cairo)"
+        } else {
+            "GTK 기본"
+        }
+    ));
 }
 
 /// 맥의 종료 요청(⌘Q, Dock의 "종료", 로그아웃)과 ⌘W를 창 닫기와 같게 한다 (EXIT-1: 저장하고 닫기).
