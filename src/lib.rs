@@ -98,5 +98,5 @@ pub fn run() -> i32 {
         return ui::settings::run(args, loaded, config_path);
     }
 
-    ui::run(args, loaded, saved_stdout, started)
+    ui::run(args, loaded, config_path, saved_stdout, started)
 }

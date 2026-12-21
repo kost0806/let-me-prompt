@@ -286,8 +286,8 @@ pub struct Preview {
     h_scale: [f64; 6],
     /// 기록 미리 보기: 빈 줄을 낮게 접는 태그.
     blank_tag: Option<gtk::TextTag>,
-    /// 코드 블록 문법 강조 (SYN-1~4): 켜짐(설정), 블록 토큰 캐시.
-    syntax_on: bool,
+    /// 코드 블록 문법 강조 (SYN-1~4): 켜짐(설정, 열린 창에서도 바뀜 SET-7), 블록 토큰 캐시.
+    syntax_on: Cell<bool>,
     syntax: RefCell<crate::syntax::Cache>,
     /// 창이 뜨기 전 첫 칠하기에서 강조할 줄 (나머지는 창이 뜬 뒤, SYN-4): 처음 보일 문서 맨 위와 커서 근처.
     /// `None` = 모든 줄.
@@ -296,8 +296,8 @@ pub struct Preview {
     syntax_deferred: Cell<bool>,
     /// 찾기 결과 (EDIT-9). 찾기 상자가 닫혀 있으면 `None`.
     find: RefCell<Option<Rc<FindMarks>>>,
-    /// 코드 블록 접기 기준 줄 수 (MD-14, 0 = 끔).
-    fold_code: usize,
+    /// 코드 블록 접기 기준 줄 수 (MD-14, 0 = 끔). 열린 창에서도 바뀐다 (SET-7).
+    fold_code: Cell<usize>,
     me: Weak<Self>,
 }
 
@@ -437,12 +437,12 @@ impl Preview {
             font_scale: opts.font_scale,
             h_scale,
             blank_tag,
-            syntax_on: crate::syntax::enabled(),
+            syntax_on: Cell::new(crate::syntax::enabled()),
             syntax: RefCell::new(crate::syntax::Cache::default()),
             syntax_only: Cell::new(None),
             syntax_deferred: Cell::new(false),
             find: RefCell::new(None),
-            fold_code: if opts.read_only { 0 } else { opts.fold_code },
+            fold_code: Cell::new(if opts.read_only { 0 } else { opts.fold_code }),
             me: me.clone(),
         });
         this.set_palette(palette);
@@ -1123,7 +1123,7 @@ impl Preview {
             let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
             inner.analysis = analyze_with_lines(&text, self.mode, buffer_lines(&buffer, &text));
             // 긴 코드 블록 접기 (MD-14): 어디를 접을지만 정한다 (커서 안이면 `raw`라 펼쳐 보임).
-            inner.analysis.fold_code(&text, self.fold_code);
+            inner.analysis.fold_code(&text, self.fold_code.get());
             inner.text = text.into();
             inner.text_dirty = false;
         }
@@ -1200,7 +1200,7 @@ impl Preview {
             };
             // 창이 뜨기 전 전체 칠하기 (SYN-4): 문법 강조는 처음 보일 곳(문서 맨 위)과 커서 근처만 지금, 나머지는
             // 창이 뜬 뒤 유휴 시간에 (`connect_map` → resweep). 긴 코드 블록 문서에서 첫 프레임을 늦추지 않게.
-            if !mapped && self.syntax_on {
+            if !mapped && self.syntax_on.get() {
                 let c = l0.min(l1);
                 self.syntax_only.set(Some([
                     0..2 * NEAR_LINES,
@@ -1279,7 +1279,7 @@ impl Preview {
             let mut later = false;
             // 긴 접은 코드 블록(MD-14)을 펼칠 때: 보이는 근처·커서 근처 밖 줄의 문법 강조(색만, 높이와 상관없음)는 유휴 시간에.
             // 줄 높이(숨김 → 원문)는 화면 위치 때문에 지금 칠한다.
-            let fold_open = self.syntax_on
+            let fold_open = self.syntax_on.get()
                 && self.view.is_mapped()
                 && raw.len() > 2 * NEAR_LINES
                 && Self::raw_folds(&inner.analysis, &raw);
@@ -1775,7 +1775,7 @@ impl Preview {
         if let Some((cb, idx, _)) = inner
             .analysis
             .code_line(line)
-            .filter(|_| self.syntax_on && !collapsed)
+            .filter(|_| self.syntax_on.get() && !collapsed)
             && (now || {
                 self.syntax_deferred.set(true);
                 false
@@ -2418,6 +2418,45 @@ impl Preview {
         self.view.buffer().tag_table().add(&t);
         pool.borrow_mut().insert(v, t.clone());
         t
+    }
+
+    /// 설정이 바뀌었다 (열린 편집 창에 바로 반영, SET-7): 고정폭 글꼴·글자 크기([`crate::theme::fonts`]), 문법 강조,
+    /// 코드 블록 접기 기준. 고정폭 태그의 글꼴을 바꾸고 글꼴에 매인 캐시(격자·접은 줄 높이·원문 표 여백·이미지 자리·토큰)를
+    /// 버린 뒤 문서 전체를 다시 칠한다 (글을 고친 것처럼: 결과가 달라진 줄만 태그를 다시 붙인다). 본문 글꼴·크기는 CSS가
+    /// 바꾸고, Pango 컨텍스트가 바뀐 프레임에 [`Self::remeasure`]가 따라간다.
+    pub fn reconfigure(self: &Rc<Self>, syntax: bool, fold_code: usize) {
+        let mono = crate::theme::fonts().mono_pango();
+        for s in [
+            Style::Table,
+            Style::CodeBlock,
+            Style::CodeFence,
+            Style::Code,
+            Style::TaskBox,
+            Style::RawMarker,
+        ] {
+            if let Some(t) = self.tags.get(&s) {
+                t.set_family(Some(&mono));
+            }
+        }
+        self.syntax_on.set(syntax);
+        if !self.read_only {
+            self.fold_code.set(fold_code);
+        }
+        *self.syntax.borrow_mut() = crate::syntax::Cache::default();
+        self.blocks.borrow_mut().clear();
+        self.folded.borrow_mut().clear();
+        self.raw_pads.borrow_mut().clear();
+        self.images.clear_blocks();
+        *self.font_base.borrow_mut() = None;
+        if let Ok(mut inner) = self.inner.try_borrow_mut() {
+            inner.text_dirty = true;
+        }
+        crate::logging::log(&format!(
+            "프리뷰 설정 바뀜: 문법 강조 {syntax}, 접기 {}, 고정폭 {mono}",
+            self.fold_code.get()
+        ));
+        self.view.queue_draw();
+        self.schedule();
     }
 
     /// 테마가 바뀌면 태그 색과 장식 색을 바꾼다.

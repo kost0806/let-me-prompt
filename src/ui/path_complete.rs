@@ -95,6 +95,8 @@ pub struct PathComplete {
     limit: Cell<usize>,
     /// 폴더 부분 글자 색 (테마 `muted`).
     muted: RefCell<&'static str>,
+    /// 설정에서 켜져 있다 (열린 창에서 끄고 켤 수 있다, SET-7). 꺼져 있으면 목록을 열지 않는다.
+    enabled: Cell<bool>,
     me: Weak<Self>,
 }
 
@@ -153,6 +155,7 @@ impl PathComplete {
             placed: Cell::new(None),
             limit: Cell::new(ROWS),
             muted: RefCell::new(palette.muted),
+            enabled: Cell::new(true),
             me: me.clone(),
         });
         this.connect();
@@ -291,6 +294,13 @@ impl PathComplete {
         }
     }
 
+    /// 설정 "@ 파일 경로 자동 완성"을 끄거나 켠다 (SET-7). 끄면 떠 있는 목록을 닫는다.
+    pub fn set_enabled(&self, on: bool) {
+        if self.enabled.replace(on) && !on {
+            self.close();
+        }
+    }
+
     pub fn set_palette(&self, p: &'static Palette) {
         *self.muted.borrow_mut() = p.muted;
         if self.shown.borrow().is_some() {
@@ -334,13 +344,14 @@ impl PathComplete {
 
     /// 버퍼·커서가 바뀌면 그 프레임을 그리기 전에 한 번 본다 (같은 프레임의 여러 변경을 묶음).
     fn schedule(&self) {
-        if self.scheduled.replace(true) {
+        if !self.enabled.get() || self.scheduled.replace(true) {
             return;
         }
         let w = self.me.clone();
         glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
             if let Some(s) = w.upgrade()
                 && s.scheduled.replace(false)
+                && s.enabled.get()
             {
                 s.update();
             }

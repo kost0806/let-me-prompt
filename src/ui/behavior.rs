@@ -21,10 +21,10 @@ pub struct EditState {
     /// GtkTextView는 입력기 commit 신호를 받으면 커서 자리에 글자를 넣으므로 그 넣기를 센다.
     /// 조합 중 닫을 때 입력기가 확정했는지(EXIT-9)를 글 전체 비교가 아니라 이것으로 본다 (그사이 이미지 링크가 들어와도 헷갈리지 않게).
     pub commits: Cell<u64>,
-    /// 설정: 리스트 자동 이어쓰기 (EDIT-7, SET-4).
-    pub list_continuation: bool,
-    /// 설정: Tab 들여쓰기 단위 (EDIT-6, SET-4).
-    pub indent: &'static str,
+    /// 설정: 리스트 자동 이어쓰기 (EDIT-7, SET-4). 열린 창에서도 바뀐다 (SET-7).
+    pub list_continuation: Cell<bool>,
+    /// 설정: Tab 들여쓰기 단위 (EDIT-6, SET-4). 열린 창에서도 바뀐다 (SET-7).
+    pub indent: Cell<&'static str>,
 }
 
 impl EditState {
@@ -34,8 +34,8 @@ impl EditState {
             suppress: Cell::new(false),
             programmatic: Cell::new(false),
             commits: Cell::new(0),
-            list_continuation,
-            indent,
+            list_continuation: Cell::new(list_continuation),
+            indent: Cell::new(indent),
         })
     }
     pub fn composing(&self) -> bool {
@@ -173,9 +173,8 @@ pub fn attach(view: &gtk::TextView, state: &Rc<EditState>) {
             None
         });
     }
-    if state.list_continuation {
-        attach_list_continuation(view, state);
-    }
+    // 설정이 꺼져 있어도 붙여 두고 처리기 안에서 본다: 열린 창에서 켤 수 있다 (SET-7).
+    attach_list_continuation(view, state);
     attach_tab(view, state);
 }
 
@@ -188,7 +187,7 @@ fn attach_list_continuation(view: &gtk::TextView, state: &Rc<EditState>) {
     let state = state.clone();
     let view_weak = view.downgrade();
     buffer.connect_local("insert-text", true, move |args| {
-        if state.suppress.get() {
+        if state.suppress.get() || !state.list_continuation.get() {
             return None;
         }
         let len = args.get(3)?.get::<i32>().ok()?;
@@ -263,7 +262,7 @@ fn attach_tab(view: &gtk::TextView, state: &Rc<EditState>) {
 }
 
 fn indent(buffer: &gtk::TextBuffer, outdent: bool, state: &EditState) {
-    let unit = state.indent;
+    let unit = state.indent.get();
     let (start, end, has_sel) = match buffer.selection_bounds() {
         Some((a, b)) => (a, b, true),
         None => {

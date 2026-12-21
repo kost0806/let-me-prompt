@@ -98,7 +98,7 @@ cargo fmt --check
 python3 -I tests/release_version_test.py   # 릴리스 버전 계산(tools/release_version.py, D48·D51). cargo 빌드·시험 뒤에 (오프라인 cargo metadata, 리눅스 crate만: --filter-platform)
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (205개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개·찾기·바꾸기 7개·이미지 프로젝트 폴더 4개·글자 수 10개·경로 자동 완성 14개·긴 코드 블록 접기 9개·설정 창 ✕ 테마 1개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (207개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개·찾기·바꾸기 7개·이미지 프로젝트 폴더 4개·글자 수 10개·경로 자동 완성 14개·긴 코드 블록 접기 9개·설정 창 ✕ 테마 1개·설정 바로 반영 2개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -938,8 +938,37 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   (`translate_key`로 Shift 안 누른 keyval을 얻어 `Shift+Enter`와 `Shift+Return`을 같게 본다).
   수식키는 `keys::effective_mods`로 본다: X11에서 Alt 키에 함께 잡히는 Meta(`META_MASK`)는 Alt와 같이 오면 버리고, 혼자 오면 Super로 본다 (D32,
   그러지 않으면 `Alt+X`가 `Alt+Super+X`가 되어 `Alt+↑` 등이 듣지 않음). `Alt+↑↓`(HIST-9) 비교도 같은 함수. 단위 테스트 `alt_with_meta_is_not_super`.
-- 이미 떠 있는 편집 창은 설정을 다시 읽지 않는다 (SET-7: 다음 실행부터). 창 크기 기억은 `$XDG_STATE_HOME/lmp/window-size`(`WxH`)에 닫을 때 쓴다.
+- 창 크기 기억은 `$XDG_STATE_HOME/lmp/window-size`(`WxH`)에 닫을 때 쓴다.
   최대화·전체 화면이거나 처음 크기와 같으면 쓰지 않는다. 위치는 기억하지 않는다.
+
+#### 열린 편집 창에 바로 반영 (SET-7, D64)
+
+- 편집 창은 뜰 때 설정 파일을 `gio::File::monitor_file`로 지켜본다 (`Editor::watch_config`). `write_field`는 임시 파일 + `rename`이라
+  한 번 저장에 `Deleted`·`Created`·`ChangesDoneHint`처럼 신호가 여럿 온다: 100ms(`CONFIG_RELOAD_DELAY`) 안의 신호를 몰아 한 번 읽는다.
+  설정 파일이 심볼릭 링크면 링크 대상 자리도 지켜본다 (`write_atomic`은 링크 대상 폴더에 쓴다). 폴더가 아직 없으면 GLib이 몇 초마다
+  다시 확인하므로, 창이 다시 활성화될 때(`is-active`, 설정 창을 닫고 돌아올 때)도 한 번 읽는다. 로그 "설정 파일 신호: …".
+- `Editor::reload_config`: 다시 읽은 `Config`가 지금 값과 같으면 아무것도 하지 않는다. 다르면 `apply_config`가 달라진 값만 반영하고
+  "설정 다시 읽어 반영함 (Nms)"를 남긴다 (실측 약 25ms, 대부분 CSS 다시 만들기). 문법 오류 등 `Loaded::error`면 지금 설정을 그대로 두고
+  안내 줄 경고 "설정 파일을 읽지 못해 바뀐 설정을 반영하지 않았어요 (…)". 잘못된 값 경고(`Loaded::notice`)도 다시 읽을 때마다 바꾸거나 내린다
+  (`config_notice`, 첫 프레임 뒤 확인 전이면 그 확인이 지금 값을 건다). 편집 창은 설정 파일에 쓰지 않는다.
+- 반영 방법:
+  - 테마: `Appearance::set_choice` (명령줄 `--theme`이 있으면 그대로). 시작할 때 시스템 따라가기가 아니었으면 "시스템"으로 바꿀 때
+    포털 감시를 띄워 붙인다 (`Appearance::attach_portal`, `Editor::portal`이 살려 둔다).
+  - 글꼴·글자 크기: `theme::set_fonts` → `Appearance::refresh`(CSS 다시 만들기, `connect_changed` 처리기가 팔레트도 다시 줌) → 편집 영역 줄 간격
+    (`set_line_spacing`) → `Preview::reconfigure`. 본문 글꼴·크기는 CSS가 바꾸고, Pango 컨텍스트가 바뀐 프레임에 `remeasure`가 격자·접은 줄 높이를
+    다시 잰다 (9절). 고정폭 글꼴은 CSS가 아니라 태그(`set_family`)라 `reconfigure`가 고정폭 태그 6개를 바꾸고 글꼴에 매인 캐시(격자·접은 줄 높이·
+    원문 표 여백·이미지 자리·`font_base`)를 버린다. 기록 패널이 있으면 그 미리 보기도 (`HistoryPanel::reconfigure`).
+  - 문법 강조·긴 코드 블록 접기: `syntax::set_enabled`, `Preview::reconfigure`(토큰 캐시를 버리고 `syntax_on`·`fold_code`를 바꿈).
+    `reconfigure`는 글을 고친 것처럼 `text_dirty`로 다시 분석·칠한다: 결과가 달라진 줄만 태그를 다시 붙이고(9절 비교), 보이는 곳 밖은 유휴 시간에 훑는다.
+  - 리스트 이어쓰기·들여쓰기: `EditState`의 `Cell`. 리스트 이어쓰기 처리기는 늘 붙여 두고 처리기 안에서 본다.
+  - `@` 경로 자동 완성: 끄면 `PathComplete::set_enabled(false)`(목록을 닫고 더 열지 않음), 꺼진 채 시작했으면 처음 켤 때 붙인다 (마크다운 문서만).
+  - 단축키: 키 처리는 `Editor::config`를 바로 본다. 안내 줄 칩(`HintBar::set_shortcuts`)과 기록·파일 버튼 툴팁을 바꾼다.
+  - 파일 넣기 방식·한도, 이미지 저장 위치: `ImageInput::set_options` (진행 중인 작업은 시작할 때 값). 저장 위치가 바뀌면 기록 메타데이터에 남길 이미지 폴더를 더한다
+    (`Session::add_history_image_dir`, 예전 폴더도 남김).
+  - 기록 남기기·보관 개수: `Session::set_history_enabled`(다시 켜면 복구 초안을 다시 씀)·`set_history_limit`.
+  - 다음 실행부터: 기본 창 크기(열린 창 크기는 바꾸지 않음), 업데이트 확인(첫 화면 뒤 한 번), 이미지 보관 기간(시작할 때 정리). 마지막 크기 기억은 닫을 때 지금 값을 본다.
+- 통합 테스트: `settings_live`(설정 창으로 테마·글자 크기·리스트 이어쓰기 → 편집 창 로그·바탕 픽셀·입력), `settings_live_file`(파일을 `mv`로 바꿔 넣어
+  단축키·들여쓰기, 이어서 그 자리 덮어쓰기로 문법 오류 → 경고·설정 유지).
 
 ### 11. 설정 창 (SET-1~8)
 
@@ -947,7 +976,7 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   상단 바 `CenterBox`: 아이콘+"설정" | [일반|편집|보관] | ✕. 아래는 `GtkStack`(`vhomogeneous=false`)과 바닥줄(설정 파일 경로 + [파일 열기] + 저장 상태).
 - 일반 탭: 모양(테마·본문 글꼴·고정폭 글꼴·글자 크기·코드 블록 문법 강조) | 창. 문법 강조 스위치는 M4-A에서 모양의 마지막 줄로 넣었다
   (그래서 창 섹션 줄이 51px 내려감: 통합 테스트 `settings_window`의 "마지막 크기 기억" 좌표 475).
-- 바꾸는 즉시 `write_field`. 테마는 그 창에도 바로 적용 (`Appearance::set_choice`).
+- 바꾸는 즉시 `write_field`. 테마는 그 창에도 바로 적용 (`Appearance::set_choice`). 열린 편집 창은 파일 감시로 따라온다 (10절 "열린 편집 창에 바로 반영").
 - 상단 바 ✕(`button.lmp-set-close`)는 배경을 `background` 단축 속성으로 칠한다. `background-color`만 쓰면 GTK 테마가 버튼에 까는 배경 그림
   (`background-image`)이 위를 덮어, 시스템 GTK 테마가 다크면 라이트 테마에서도 버튼이 어둡게 남았다 (통합 테스트 `settings_close_theme`:
   `GTK_THEME=Adwaita:dark` + 라이트에서 ✕ 바탕 픽셀이 `nav_bg`). 글꼴 목록은 창을 띄운 뒤 채운다 (한글 '가'를 가진 글꼴만, 약 30ms).
@@ -1204,7 +1233,7 @@ examples/drag_source.rs  테스트용: 파일을 끌어 오는 창 (파일 관�
 #### 프로젝트 폴더에 저장 (IMG-9, D58)
 
 - 설정 `[images] location = "cache" | "project"` (`config::Config::image_location`, `images::Location`, 기본 `cache`). 잘못된 값은
-  다른 값처럼 경고 + 기본값. 설정 창 보관 › 이미지 맨 위 "저장 위치" 드롭다운 (캐시 폴더 / 프로젝트 폴더). 다음 편집 창부터 (SET-7).
+  다른 값처럼 경고 + 기본값. 설정 창 보관 › 이미지 맨 위 "저장 위치" 드롭다운 (캐시 폴더 / 프로젝트 폴더). 열린 편집 창에도 바로 (SET-7, 10절).
 - 저장할 곳은 `images::SaveTarget { cache, project }`. 편집 창이 뜰 때 `image_input::save_target(location)`이
   `current_dir()`과 홈(`canonicalize`)으로 만든다 (파일 시스템은 건드리지 않음). `images::project_problem`(순수)이 작업 폴더가
   `/`이거나 홈 그 자체이거나 상대 경로이거나 이름이 UTF-8이 아니면(링크에 U+FFFD가 들어가므로) 이유를 돌려주고, 그러면 `project = Some(Err(이유))` → 늘 캐시. 로그 "이미지 저장 위치: project /x/.lmp/images",
@@ -1348,7 +1377,7 @@ src/ui/preview.rs compute()가 resolve() 결과에 Syn 구간을 더한다 (캐�
   문서 전체를 훑은 뒤(맨 위부터 시작한 `sweep_step`의 끝, 또는 전체를 한 번에 칠했을 때) 그사이 쓰지 않은 블록을 버린다 (`Cache::prune`, 9절 "훑기 끝 캐시 정리").
 - **태그**: `Style::Syn(Tok)` 6개(`lmp-Syn(Keyword)` 등)를 `Style::Code` 다음에 만든다 (인용의 흐린 글자색보다 우선). 색은 `set_palette`가 바꾼다 (테마 전환 즉시).
 - **켜기/끄기 (SYN-3)**: `[appearance] syntax_highlight = true`(기본). 편집 창이 설정을 읽은 뒤 `syntax::set_enabled`로 정하고 `Preview`가 붙을 때 읽는다
-  (SET-7: 다음 실행부터). 설정 창 일반 › 모양의 마지막 줄에 스위치. 쓰기는 10절 `write_field`(주석 보존).
+  (열린 창에서 바꾸면 `Preview::reconfigure`, SET-7·10절). 설정 창 일반 › 모양의 마지막 줄에 스위치. 쓰기는 10절 `write_field`(주석 보존).
 
 #### 색 (SYN-3, §4.7 토큰 `syn_*`)
 

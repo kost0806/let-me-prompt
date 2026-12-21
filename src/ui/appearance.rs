@@ -26,6 +26,8 @@ pub struct Appearance {
     choice: Cell<ThemeChoice>,
     /// 포털에서 마지막으로 받은 color-scheme 값.
     portal_value: Cell<Option<u32>>,
+    /// 포털 값을 듣고 있다 (시작할 때 넘겼거나, 나중에 시스템 따라가기로 바꿀 때 붙임).
+    portal_attached: Cell<bool>,
 }
 
 impl Appearance {
@@ -44,6 +46,7 @@ impl Appearance {
             waiters: RefCell::new(Vec::new()),
             choice: Cell::new(ThemeChoice::System),
             portal_value: Cell::new(None),
+            portal_attached: Cell::new(false),
         })
     }
 
@@ -88,13 +91,25 @@ impl Appearance {
             return;
         }
         *self.current.borrow_mut() = Some(scheme);
+        crate::logging::log(&format!("테마 적용: {scheme:?}"));
+        self.load(scheme);
+    }
+
+    /// 지금 테마 그대로 CSS를 다시 만든다 (글꼴·글자 크기가 바뀌었을 때, SET-7).
+    pub fn refresh(&self) {
+        let scheme = self.current.borrow().unwrap_or(Scheme::Light);
+        *self.current.borrow_mut() = Some(scheme);
+        crate::logging::log(&format!("CSS 다시 만듦 ({scheme:?})"));
+        self.load(scheme);
+    }
+
+    fn load(&self, scheme: Scheme) {
         let p = theme::palette(scheme);
         self.provider.load_from_string(&theme::css(p));
         super::icons::set_accent(p.accent);
         if let Some(s) = gtk::Settings::default() {
             s.set_gtk_application_prefer_dark_theme(scheme == Scheme::Dark);
         }
-        crate::logging::log(&format!("테마 적용: {scheme:?}"));
         for f in self.on_change.borrow().iter() {
             f();
         }
@@ -115,6 +130,14 @@ impl Appearance {
         if choice != ThemeChoice::System {
             self.settle();
         }
+        self.attach_portal(&portal);
+    }
+
+    /// 포털 값을 듣는다: 시스템 따라가기일 때 바뀐 값을 적용한다. `portal`은 부르는 쪽이 살려 둔다.
+    pub fn attach_portal(self: &Rc<Self>, portal: &PortalWatch) {
+        if self.portal_attached.replace(true) {
+            return;
+        }
         let weak = Rc::downgrade(self);
         portal.listen(move |ev| {
             let Some(this) = weak.upgrade() else { return };
@@ -130,7 +153,12 @@ impl Appearance {
 }
 
 impl Appearance {
-    /// 테마 선택을 바꾼다 (설정 창에서 바로 적용). `start`에 포털을 넘겼으면 시스템 값은 계속 따라간다.
+    /// 포털 값을 듣고 있는가 ([`Self::attach_portal`]).
+    pub fn portal_attached(&self) -> bool {
+        self.portal_attached.get()
+    }
+
+    /// 테마 선택을 바꾼다 (설정 창, 열린 편집 창 SET-7). 포털을 붙였으면 시스템 값은 계속 따라간다.
     pub fn set_choice(&self, choice: ThemeChoice) {
         self.choice.set(choice);
         let scheme = match choice {

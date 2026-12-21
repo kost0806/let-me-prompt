@@ -1,6 +1,13 @@
-Let Me Prompt(`lmp`) {{tag}}: 설정 창 닫기 버튼 색을 고친 버전입니다.
+Let Me Prompt(`lmp`) {{tag}}: 설정 창에서 바꾼 값이 열려 있는 편집 창에 바로 반영되는 버전입니다.
 
 ## 고친 것
+- **설정이 열린 편집 창에 바로 반영**: 설정 창에서 테마나 글꼴을 바꿔도 열려 있는 편집 창은 그대로였고, 편집 창을 다시 띄워야 반영됐습니다.
+  이제 편집 창이 설정 파일(`~/.config/lmp/config.toml`)이 바뀌는 것을 보고 곧바로 다시 그립니다. 설정 파일을 직접 고쳐도 같습니다.
+  - 바로 바뀌는 것: 테마, 본문·고정폭 글꼴, 글자 크기, 코드 블록 문법 강조, 긴 코드 블록 접기, 리스트 자동 이어쓰기, Tab 키 들여쓰기,
+    `@` 파일 경로 자동 완성, 단축키, 파일 삽입 방식·한도, 이미지 저장 위치, 기록 남기기, 보관 개수.
+  - 다음에 여는 창부터 바뀌는 것: 기본 창 크기(열려 있는 창 크기는 그대로), 업데이트 확인, 이미지 보관 기간.
+  - `lmp --theme dark`처럼 명령줄로 테마를 정해 띄운 창은 설정의 테마를 바꿔도 그대로입니다.
+  - 설정 파일에 문법 오류가 생기면 지금 설정을 그대로 두고 상태 표시줄에 알립니다.
 - **설정 창 닫기 버튼 색**: 시스템 GTK 테마가 다크면 설정 창을 라이트 테마로 두어도 오른쪽 위 ✕ 버튼만 어둡게 남던 것을 고쳤습니다.
 
 ## 설치
@@ -33,7 +40,11 @@ v0.1.3 이상이면 `lmp update`로 올릴 수 있습니다.
 
 ---
 
-Let Me Prompt (`lmp`) {{tag}} fixes the color of the settings window's close button.
+Let Me Prompt (`lmp`) {{tag}} applies settings changes to open editor windows right away.
 
+- Changing the theme, fonts or other options in the settings window used to leave already-open editor windows unchanged
+  until they were reopened. Editor windows now watch `~/.config/lmp/config.toml` and redraw as soon as it changes,
+  including hand edits. The default window size, update checks and image retention still take effect from the next window.
+  A window started with `--theme` keeps that theme. If the file has a syntax error, the current settings stay and the status bar says so.
 - The close (✕) button in the settings window now follows the chosen theme. With a dark system GTK theme it stayed dark
   even when the settings window was set to light.
