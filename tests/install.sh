@@ -1130,8 +1130,8 @@ upd_tools() {
   fi
 }
 
-# 서버가 stream_mb 경로로 실제로 보낸 바이트 수.
-sent_bytes() { cat "$T/srv/sent.log" 2>/dev/null || echo 0; }
+# 서버가 stream_mb 경로로 실제로 보낸 바이트 수 (아직 보내지 않았으면 0).
+sent_bytes() { local n; n=$(cat "$T/srv/sent.log" 2>/dev/null); echo "${n:-0}"; }
 
 # D42 ① (리뷰 M1): 받는 크기 한도는 받는 도중에 적용한다 (curl·wget 모두). 확인 응답(JSON)은 2MiB, 실행 파일은
 # API가 알린 크기까지. 서버가 Content-Length 없이 200MiB를 보내도 lmp는 한도를 넘자마자 도구를 끝낸다
