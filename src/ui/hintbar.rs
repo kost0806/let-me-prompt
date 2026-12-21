@@ -421,7 +421,7 @@ impl HintBar {
             for w in &self.find_prev {
                 w.set_visible(!f.replace_field);
             }
-            self.find_close.set_text(f.close);
+            self.find_close.set_text(&crate::shortcut::shown(f.close));
         }
         *self.find.borrow_mut() = find;
         self.refresh();
