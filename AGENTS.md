@@ -46,7 +46,7 @@ PR의 커밋 메시지를 보고 릴리스 라벨을 붙이고, PR을 합치면 
   `revert`는 되돌린 커밋의 type이 none이면(`Revert "docs: …"`, `revert: ci: …`) none, 그 밖에는 patch다.
 - **주요 변경 → `release:major`**: type 뒤에 `!`를 붙이거나(`feat(install)!: …`) 꼬리말에 `BREAKING CHANGE: …`를 쓰면
   type과 상관없이 major다. 셸 설정 줄, 명령줄 옵션, 설정 파일, 기록·설정 저장 위치처럼 사용자가 손대야 하는 변경일 때만 쓴다.
-  1.0 전(0.x)에는 major 라벨이어도 minor만큼 올린다 (0.1.2 → 0.2.0). 1.0.0은 "릴리스 만들기"를 수동 실행해 bump `major`로 낸다.
+  0.x에서도 major는 major다: 합치면 1.0.0으로 간다 (D70).
 - 한 커밋에는 한 가지 성격의 변경만 담는다. 기능과 그 기능의 문서·시험은 같은 `feat` 커밋에 넣어도 된다.
 - 예:
 

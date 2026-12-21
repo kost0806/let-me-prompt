@@ -219,19 +219,11 @@ class BumpFromPrs(unittest.TestCase):
         with self.assertRaisesRegex(rv.Stop, r"#6 \(릴리스 라벨 여러 개: release:none, release:patch\)"):
             rv.bump_from_prs([pr(6, ["release:none", "release:patch"])])
 
-    def test_auto_bump_before_1_0(self):
-        # 1.0 전에는 주요 변경도 minor (D53). 1.0 뒤에는 그대로.
-        self.assertEqual(rv.auto_bump("major", "v0.1.2"), "minor")
-        self.assertEqual(rv.auto_bump("major", ""), "minor")  # 아직 릴리스 없음 (0.0.0)
-        self.assertEqual(rv.auto_bump("major", "v1.0.0"), "major")
-        self.assertEqual(rv.auto_bump("major", "v2.3.4"), "major")
-        for kind in ("minor", "patch"):
-            self.assertEqual(rv.auto_bump(kind, "v0.1.2"), kind)
-            self.assertEqual(rv.auto_bump(kind, "v1.2.0"), kind)
-        with self.assertRaises(rv.Stop):
-            rv.auto_bump("major", "0.1.2")
-        # 수동 실행의 major는 next가 그대로 올린다: 0.x → 1.0.0.
-        self.assertEqual(rv.next_version(["v0.1.2"], "major", "0.1.2"), "1.0.0")
+    def test_major_before_1_0(self):
+        # 0.x에서도 주요 변경은 major: 라벨로 정한 자리가 그대로 next로 간다 (D70).
+        kind = rv.bump_from_prs([pr(1, ["release:major"]), pr(2, ["release:minor"])])
+        self.assertEqual(rv.next_version(["v0.1.2", "v0.4.1"], kind, "0.4.1"), "1.0.0")
+        self.assertEqual(rv.next_version(["v0.4.1", "v1.0.0"], kind, "1.0.0"), "2.0.0")
 
     def test_label_problems(self):
         with self.assertRaisesRegex(rv.Stop, r"#2 \(릴리스 라벨 없음\)"):
@@ -277,13 +269,10 @@ class BumpFromPrs(unittest.TestCase):
         prs, summary = os.path.join(tmp, "prs.json"), os.path.join(tmp, "summary.md")
 
         def run(*values):
-            return run_tag("v0.1.2", *values)
-
-        def run_tag(tag, *values):
             with open(prs, "w", encoding="utf-8") as f:
                 f.write("".join(json.dumps(v, ensure_ascii=False) + "\n" for v in values))
             return subprocess.run([sys.executable, "-I", tool, "bump-from-prs", "--prs-file", prs, "--base", "main",
-                                   "--last-tag", tag, "--summary-out", summary], capture_output=True, text=True)
+                                   "--summary-out", summary], capture_output=True, text=True)
 
         r = run([pr(1, ["release:patch"])], [pr(2, ["release:minor"], title="둘째")])
         self.assertEqual((r.returncode, r.stdout), (0, "minor\n"))
@@ -299,13 +288,8 @@ class BumpFromPrs(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (0, "none\n"))
         self.assertEqual(read(summary), "- #1 제목 → none\n- #2 CI → none\n")
         r = run([pr(1, ["release:major"])], [pr(2, ["release:patch"])])
-        self.assertEqual((r.returncode, r.stdout), (0, "minor\n"))
-        self.assertIn("1.0 전(마지막 릴리스 v0.1.2)이라 major 대신 minor", read(summary))
-        r = run_tag("", [pr(1, ["release:major"])])
-        self.assertEqual((r.returncode, r.stdout), (0, "minor\n"))
-        r = run_tag("v1.2.3", [pr(1, ["release:major"])])
         self.assertEqual((r.returncode, r.stdout), (0, "major\n"))
-        self.assertNotIn("1.0 전", read(summary))
+        self.assertEqual(read(summary), "- #1 제목 → major\n- #2 제목 → patch\n")
 
 
 class MarkLatest(unittest.TestCase):
@@ -574,7 +558,7 @@ class UnlabeledFallback(unittest.TestCase):
 
         def bump():
             return subprocess.run([sys.executable, "-I", tool, "bump-from-prs", "--prs-file", prs, "--base", "main",
-                                   "--last-tag", "v0.1.3", "--commits-dir", cdir, "--summary-out", summary],
+                                   "--commits-dir", cdir, "--summary-out", summary],
                                   capture_output=True, text=True)
 
         write(2, [commit("a", "fix: 고침")], [], [])
@@ -583,7 +567,7 @@ class UnlabeledFallback(unittest.TestCase):
         self.assertIn("#4 (릴리스 라벨 없음)", r.stderr)
         write(4, [commit("b", "feat!: 주요 변경")])
         r = bump()
-        self.assertEqual((r.returncode, r.stdout), (0, "minor\n"))  # 1.0 전 major → minor
+        self.assertEqual((r.returncode, r.stdout), (0, "major\n"))
         self.assertEqual(read(summary).splitlines()[:4], [
             "- #1 제목 → none", "- #2 제목 → patch (라벨 없음: 커밋 메시지로 정함)", "- #3 제목 → patch",
             "- #4 제목 → major (라벨 없음: 커밋 메시지로 정함)"])
@@ -620,7 +604,7 @@ class WorkflowLabels(unittest.TestCase):
     def test_bump_uses_subcommands(self):
         wf = self.wf("bump.yml")
         for needle in ("bump-from-prs", "mark-latest", "release-notes", "--base", '"$DEFAULT_BRANCH"', "docs/releases/next.md",
-                       'case "$notes" in', '--last-tag "$prev"', "gh workflow run pages.yml --ref \"$DEFAULT_BRANCH\"",
+                       'case "$notes" in', "gh workflow run pages.yml --ref \"$DEFAULT_BRANCH\"",
                        "needs.plan.outputs.site == 'true'", "unlabeled-prs", '--commits-dir "$RUNNER_TEMP/pr-commits"'):
             self.assertIn(needle, wf)
         # 라벨 없는 PR의 커밋은 라벨러와 같은 모양으로 받는다 (D54).
