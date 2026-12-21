@@ -384,7 +384,7 @@
         <ul>
           <li><span class="ko">다운로드한 파일은 sha256으로, <code>gh</code>가 있으면 빌드 출처 증명으로도 검증하고, 시험 실행에 성공해야 교체</span><span class="en">The download is checked against its sha256 and, if <code>gh</code> is available, its build-provenance attestation, then test-run before it replaces anything</span></li>
           <li><span class="ko">직전 버전을 남겨 두어 <code>--rollback</code>으로 되돌리기</span><span class="en">The previous binary is kept, so <code>--rollback</code> brings it back</span></li>
-          <li><span class="ko">편집 창이 하루 한 번 백그라운드에서 새 버전을 확인하고, 있으면 상태 표시줄에 [명령 복사] 버튼과 함께 알림</span><span class="en">Once a day the editor checks in the background and, if there is a new version, says so in the hint bar with a [Copy command] button</span></li>
+          <li><span class="ko">편집 창이 3시간에 한 번 백그라운드에서 새 버전을 확인하고, 있으면 상태 표시줄에 [명령 복사] 버튼과 함께 알림</span><span class="en">Every 3 hours the editor checks in the background and, if there is a new version, says so in the hint bar with a [Copy command] button</span></li>
           <li><span class="ko">보내는 것은 HTTP 요청 하나뿐이고 실패해도 화면에는 아무것도 뜨지 않음. 설정에서 끌 수 있음</span><span class="en">It sends a single HTTP request, stays silent if it fails, and can be turned off in settings</span></li>
         </ul>
       </div>

@@ -740,7 +740,7 @@ impl SettingsWindow {
         );
         page.append(&section("창", &[size_win_row, remember_row, center_row]));
 
-        // UPD-5: 편집 창의 하루 한 번 업데이트 확인.
+        // UPD-5: 편집 창의 3시간에 한 번 업데이트 확인.
         let upd = switch(cfg.update_check);
         upd.update_property(&[gtk::accessible::Property::Label("업데이트 확인")]);
         {
@@ -755,7 +755,7 @@ impl SettingsWindow {
         let upd_row = row(
             "업데이트 확인",
             Some(&sub(
-                "편집 창이 하루 한 번 GitHub에서 확인하고 상태 표시줄에 알립니다 (lmp update로 업데이트)",
+                "편집 창이 3시간에 한 번 GitHub에서 확인하고 상태 표시줄에 알립니다 (lmp update로 업데이트)",
             )),
             &upd,
         );

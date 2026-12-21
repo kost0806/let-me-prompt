@@ -7,7 +7,7 @@
 //! - HTTP: 시스템 `curl`(없으면 `wget`)을 실행한다 (D38, docs/DEV.md "업데이트"의 비교 표).
 //!   셸을 거치지 않고 인자 배열로 넘기며(`Command`), 리다이렉트는 도구가 따라가지 않게 하고 여기서 한 단계씩
 //!   호스트를 검사한 뒤 따라간다. 사용자 설정 파일(`~/.curlrc`, `~/.wgetrc`)은 읽지 않게 한다.
-//! - 편집 창의 하루 한 번 확인 ([`background_check`])은 백그라운드 스레드에서 부르고, 터미널에 아무것도 쓰지 않는다 (INT-8).
+//! - 편집 창의 3시간에 한 번 확인 ([`background_check`])은 백그라운드 스레드에서 부르고, 터미널에 아무것도 쓰지 않는다 (INT-8).
 //!
 //! `lmp update` 명령의 흐름(받기·확인·교체·되돌리기)은 [`crate::update_cli`].
 
@@ -52,7 +52,9 @@ pub const ENV_CHECK: &str = "LMP_UPDATE_CHECK";
 pub const RECORD_FILE: &str = "install.toml";
 pub const PREV_FILE: &str = "lmp.prev";
 pub const STATE_FILE: &str = "update-check.toml";
-/// 자동 확인 간격, 같은 버전 알림 간격 (하루).
+/// 자동 확인 간격 (3시간, D63).
+pub const CHECK_INTERVAL_S: i64 = 3 * 3600;
+/// 같은 버전 알림 간격 (하루).
 pub const DAY_S: i64 = 24 * 3600;
 /// 편집 창 자동 확인의 시간 한도 (UPD-5).
 pub const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(3);
@@ -305,7 +307,7 @@ pub fn parse_state(src: &str) -> CheckState {
 
 pub fn state_contents(s: &CheckState) -> String {
     let mut out =
-        String::from("# lmp 편집 창의 업데이트 자동 확인 기록 (하루 한 번). 지워도 된다.\n");
+        String::from("# lmp 편집 창의 업데이트 자동 확인 기록 (3시간에 한 번). 지워도 된다.\n");
     if let Some(t) = s.last_check {
         out.push_str(&format!("last_check = {t}\n"));
     }
@@ -321,10 +323,10 @@ pub fn state_contents(s: &CheckState) -> String {
     out
 }
 
-/// 확인할 때가 됐는가 (하루 한 번). 시계가 뒤로 갔으면(미래 시각) 확인한다.
+/// 확인할 때가 됐는가 (3시간에 한 번). 시계가 뒤로 갔으면(미래 시각) 확인한다.
 pub fn check_due(s: &CheckState, now: i64) -> bool {
     match s.last_check {
-        Some(t) => now - t >= DAY_S || t > now,
+        Some(t) => now - t >= CHECK_INTERVAL_S || t > now,
         None => true,
     }
 }
@@ -1400,34 +1402,34 @@ pub fn disabled_by_env(env: EnvFn) -> bool {
     env(ENV_CHECK).is_some_and(|v| v == "0")
 }
 
-/// 편집 창의 하루 한 번 확인 (UPD-5). 백그라운드 스레드에서 부른다. 터미널에 쓰지 않고 로그만.
+/// 편집 창의 3시간에 한 번 확인 (UPD-5). 백그라운드 스레드에서 부른다. 터미널에 쓰지 않고 로그만.
 /// 알릴 새 버전이 있으면 `Some` (상태 파일에 알렸다고 적은 뒤).
 pub fn background_check(env: EnvFn, now: i64) -> Option<Version> {
     let log = crate::logging::log;
     let current = Version::current();
     let mut st = read_state(env);
     if !check_due(&st, now) {
-        // 하루 안에 이미 확인했다: 받아 둔 최신 버전으로만 판단 (같은 버전은 하루 한 번까지).
+        // 3시간 안에 이미 확인했다: 받아 둔 최신 버전으로만 판단 (같은 버전은 하루 한 번까지).
         let v = st.latest.as_deref().and_then(Version::parse)?;
         if should_notify(&st, &v, &current, now) {
             st.notified_version = Some(v.to_string());
             st.notified_at = Some(now);
             let _ = write_state(env, &st);
             log(&format!(
-                "업데이트 확인: 오늘 이미 확인함, 새 버전 {v} 알림"
+                "업데이트 확인: 3시간 안에 이미 확인함, 새 버전 {v} 알림"
             ));
             return Some(v);
         }
-        log("업데이트 확인: 오늘 이미 확인함");
+        log("업데이트 확인: 3시간 안에 이미 확인함");
         return None;
     }
-    // 지난번에 끝나지 못한 lmp가 남긴 임시 파일 (D42 ③). 하루 한 번, 이 작업 스레드에서.
+    // 지난번에 끝나지 못한 lmp가 남긴 임시 파일 (D42 ③). 확인할 때마다(3시간에 한 번), 이 작업 스레드에서.
     let bin = crate::install::Layout::from_env(env).map(|l| l.bin);
     let cleaned = clean_stale_all(env, bin.as_deref());
     if cleaned > 0 {
         log(&format!("업데이트 확인: 남은 임시 파일 {cleaned}개 지움"));
     }
-    // D42 ②: 받기 전에 시도 시각을 남긴다 (창을 닫아 확인이 중간에 끝나도 "하루 한 번"에 센다).
+    // D42 ②: 받기 전에 시도 시각을 남긴다 (창을 닫아 확인이 중간에 끝나도 "3시간에 한 번"에 센다).
     st.last_check = Some(now);
     if let Err(e) = write_state(env, &st) {
         log(&format!("업데이트 확인 기록을 쓰지 못함: {e}"));
@@ -2226,14 +2228,21 @@ mod tests {
             parse_state("last_check = 5\nunknown = \"x\"\n").last_check,
             Some(5)
         );
-        // 하루 한 번.
+        // 3시간에 한 번.
         assert!(check_due(&CheckState::default(), 0));
-        assert!(!check_due(&s, 1000 + DAY_S - 1));
-        assert!(check_due(&s, 1000 + DAY_S));
+        assert!(!check_due(&s, 1000 + CHECK_INTERVAL_S - 1));
+        assert!(check_due(&s, 1000 + CHECK_INTERVAL_S));
         assert!(check_due(&s, 999)); // 시계가 뒤로
-        // 같은 버전은 하루 한 번까지, 새 버전은 바로.
+        // 같은 버전은 하루 한 번까지(확인 간격이 지나도), 새 버전은 바로.
         let cur = v("0.1.0");
         assert!(!should_notify(&s, &v("0.2.0"), &cur, 2000));
+        assert!(!should_notify(
+            &s,
+            &v("0.2.0"),
+            &cur,
+            1000 + CHECK_INTERVAL_S
+        ));
+        assert!(!should_notify(&s, &v("0.2.0"), &cur, 1000 + DAY_S - 1));
         assert!(should_notify(&s, &v("0.2.0"), &cur, 1000 + DAY_S));
         assert!(should_notify(&s, &v("0.3.0"), &cur, 2000));
         assert!(!should_notify(&CheckState::default(), &v("0.1.0"), &cur, 0));

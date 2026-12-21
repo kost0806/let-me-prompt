@@ -131,7 +131,7 @@ Let Me Prompt (lmp) {ver} — 터미널 에이전트용 마크다운 프롬프�
   ~/.local/bin/lmp가 다른 도구(stow 등)가 만든 링크면 묻기 전에 그만두고 되돌리지도 않는다
   (cargo가 설치한 lmp를 가리키는 링크는 그 대상을 바꾸고 되돌린다. 링크는 그대로).
   현재 폴더에 update라는 파일이 있으면 `lmp update`는 그 파일을 편집한다 (lmp --update는 늘 업데이트).
-  편집 창은 하루 한 번 새 버전을 확인해 상태 표시줄에 알린다. 끄기: 설정 창 또는 config.toml [update] check = false
+  편집 창은 3시간에 한 번 새 버전을 확인해 상태 표시줄에 알린다. 끄기: 설정 창 또는 config.toml [update] check = false
 
 화면이 없을 때 (WAYLAND_DISPLAY·DISPLAY 둘 다 없음, 예: SSH):
   편집은 LMP_FALLBACK_EDITOR(없으면 vi)로 넘긴다. 값에 인자를 넣어도 된다 (예: \"nano -w\").
