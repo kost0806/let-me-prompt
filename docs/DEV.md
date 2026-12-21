@@ -98,7 +98,7 @@ cargo fmt --check
 python3 -I tests/release_version_test.py   # 릴리스 버전 계산(tools/release_version.py, D48·D51). cargo 빌드·시험 뒤에 (오프라인 cargo metadata, 리눅스 crate만: --filter-platform)
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (199개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개·찾기·바꾸기 7개·이미지 프로젝트 폴더 4개·글자 수 10개·경로 자동 완성 14개·긴 코드 블록 접기 9개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (205개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개·찾기·바꾸기 7개·이미지 프로젝트 폴더 4개·글자 수 10개·경로 자동 완성 14개·긴 코드 블록 접기 9개·설정 창 ✕ 테마 1개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -947,7 +947,10 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   상단 바 `CenterBox`: 아이콘+"설정" | [일반|편집|보관] | ✕. 아래는 `GtkStack`(`vhomogeneous=false`)과 바닥줄(설정 파일 경로 + [파일 열기] + 저장 상태).
 - 일반 탭: 모양(테마·본문 글꼴·고정폭 글꼴·글자 크기·코드 블록 문법 강조) | 창. 문법 강조 스위치는 M4-A에서 모양의 마지막 줄로 넣었다
   (그래서 창 섹션 줄이 51px 내려감: 통합 테스트 `settings_window`의 "마지막 크기 기억" 좌표 475).
-- 바꾸는 즉시 `write_field`. 테마는 그 창에도 바로 적용 (`Appearance::set_choice`). 글꼴 목록은 창을 띄운 뒤 채운다 (한글 '가'를 가진 글꼴만, 약 30ms).
+- 바꾸는 즉시 `write_field`. 테마는 그 창에도 바로 적용 (`Appearance::set_choice`).
+- 상단 바 ✕(`button.lmp-set-close`)는 배경을 `background` 단축 속성으로 칠한다. `background-color`만 쓰면 GTK 테마가 버튼에 까는 배경 그림
+  (`background-image`)이 위를 덮어, 시스템 GTK 테마가 다크면 라이트 테마에서도 버튼이 어둡게 남았다 (통합 테스트 `settings_close_theme`:
+  `GTK_THEME=Adwaita:dark` + 라이트에서 ✕ 바탕 픽셀이 `nav_bg`). 글꼴 목록은 창을 띄운 뒤 채운다 (한글 '가'를 가진 글꼴만, 약 30ms).
   너비·높이 칸은 범위 안일 때만 저장하고, 포커스를 잃으면 저장된 값으로 되돌린다.
 - 단축키 캡처: [변경] → 창 캡처 단계 키 컨트롤러가 다음 조합을 받는다. 거부하면 이유를 그 줄에 빨갛게. [취소]는 원래 값.
 - `center-new-windows`: `gio::SettingsSchemaSource`로 `org.gnome.mutter` 스키마를 먼저 찾고(없으면 "확인할 수 없음", `Settings::new`는 스키마가 없으면 abort하므로),

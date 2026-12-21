@@ -1185,6 +1185,29 @@ EOF
   grep -q 'size: 15' "$T/log" || { echo "  글자 크기 15가 반영되지 않음"; return 1; }
 }
 
+# px_of <창 id> <x> <y>: 그 창 안 한 점의 색 (rrggbb)
+px_of() {
+  import -window "$1" "$T/pxw.png" 2>/dev/null
+  python3 -c 'import sys; from PIL import Image; print("%02x%02x%02x" % Image.open(sys.argv[1]).convert("RGB").getpixel((int(sys.argv[2]), int(sys.argv[3]))))' "$T/pxw.png" "$2" "$3"
+}
+
+t_settings_close_theme() {   # 설정 창 ✕ 버튼은 시스템 GTK 테마가 다크여도 lmp 테마(라이트)를 따른다
+  new_case settings_close_theme
+  write_config <<'EOF'
+[appearance]
+theme = "light"
+EOF
+  EXTRA_ENV="GTK_THEME=Adwaita:dark" start_settings || return 1
+  local c; c=$(px_of "$SWID" 558 27)
+  shot settings_close_light
+  [[ "$c" = e2e2e7 ]] || { echo "  ✕ 버튼 바탕 $c (라이트 nav_bg e2e2e7 기대)"; return 1; }
+  sclick 530 123                       # 테마: 다크
+  sleep 0.3
+  c=$(px_of "$SWID" 558 27)
+  [[ "$c" = 36363c ]] || { echo "  다크로 바꾼 뒤 ✕ 버튼 바탕 $c (다크 nav_bg 36363c 기대)"; return 1; }
+  kill "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null; true
+}
+
 CLEAR_Y=503   # 굴린 뒤 [모두 지우기] (창 기준)
 t_settings_clear_all() {   # SET-4: [모두 지우기]는 확인 대화상자를 거친다
   new_case clear_all
@@ -5227,7 +5250,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   preview_bytes_unchanged preview_click_position preview_type_after_move preview_raw_line
   preview_checkbox_toggle preview_checkbox_undo preview_typing_markdown preview_undo preview_preedit
   x11_center config_applied config_invalid config_syntax_error remember_size win2_fit_workarea
-  hint_no_korean_font hint_center_info hint_center_on hint_center_x11_skip settings_window settings_clear_all
+  hint_no_korean_font hint_center_info hint_center_on hint_center_x11_skip settings_window settings_close_theme settings_clear_all
   settings_button_detached settings_button_pipe
   table_grid_toggle table_click_cell table_bytes_unchanged table_wide_wraps strike_bold top_click_no_shift
   fence_deferred raw_task_marker settings_single settings_signals settings_button_once
