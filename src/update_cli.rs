@@ -10,6 +10,11 @@
 //! 묶은 출처 증명 확인 → `~/.local/bin`에 임시 파일(O_EXCL, 0700)로 쓰고 fsync → 그 파일을 `--version`으로
 //! 실행해 버전 확인 → 지금 파일을 `$XDG_DATA_HOME/lmp/lmp.prev`로 남김 → 0755 + rename → 새 실행 파일로
 //! `--install --refresh`(.desktop·아이콘·설치 기록만) → 설치 기록의 방식은 그대로 (D42·D44).
+//!
+//! 출력 (D62): 지금 버전, 진행 단계(`  받는 중…`), 결과(`업데이트 성공: 0.3.2 → 0.3.3`)만. 성공하면 어느 주소로
+//! 확인·받았는지(API 대신 github.com으로 확인한 것 포함), 해시, 경로, 설치 방식, 건너뛴 출처 증명은 쓰지 않는다.
+//! 실패하면 `업데이트 실패: <무엇>` 뒤에 물은 주소와 응답, 짐작되는 까닭(요청 한도 등), 할 일, 설치 방식,
+//! 지금 버전이 그대로인지(cargo가 이미 바꿨으면 무엇이 바뀌었는지) 쓴다.
 
 use std::ffi::OsString;
 use std::fs;
@@ -95,6 +100,67 @@ pub fn main(args: &[OsString]) -> i32 {
 
 fn disp(env: EnvFn, p: &Path) -> String {
     crate::paths::display(env, p)
+}
+
+/// 진행 단계 한 줄 (`  받는 중…`).
+fn step(ui: &mut Ui, s: &str) {
+    ui.say(&format!("  {s}…"));
+}
+
+/// 실패 안내 (D62): `<머리>: <첫 줄>`, 나머지 줄은 들여 써서 (오류 글은 줄마다 한 가지: 까닭, 주소, 할 일).
+fn say_fail(ui: &mut Ui, head: &str, e: &str) {
+    let mut lines = e.lines();
+    ui.say(&format!("{head}: {}", lines.next().unwrap_or("")));
+    for l in lines {
+        ui.say(&format!("  {l}"));
+    }
+}
+
+/// 최신 버전 확인이 실패했을 때 GitHub API 요청 한도 안내 (D56·D62).
+const RATE_LIMIT_ADVICE: [&str; 2] = [
+    "요청 한도에 걸렸을 수 있습니다. 인증 없는 요청은 IP마다 시간당 60번이라 프록시·회사망처럼",
+    "여럿이 한 IP를 쓰면 금방 넘습니다. 한 시간 안에 풀리니 잠시 뒤 다시 실행하세요.",
+];
+
+/// 최신 버전 확인의 실패: 물은 곳마다 까닭과 주소, API 요청 한도로 보이면 그 안내 (D62).
+fn say_tried(ui: &mut Ui, e: &update::LatestError) {
+    for t in &e.tried {
+        ui.say(&format!("  {}: {}", t.name, t.error.reason()));
+        ui.say(&format!("    {}", t.url()));
+        if t.rate_limited() {
+            for l in RATE_LIMIT_ADVICE {
+                ui.say(&format!("    {l}"));
+            }
+        }
+    }
+}
+
+/// 다른 단계(새 실행 파일의 `--install --refresh` 등)가 출력한 글에서 사용자가 볼 것(`참고:`·`오류:` 줄)만 (D62).
+fn say_notes(ui: &mut Ui, text: &str) {
+    for line in text.lines().map(str::trim) {
+        if line.starts_with("참고:") || line.starts_with("오류:") {
+            ui.say(&format!("  {line}"));
+        }
+    }
+}
+
+/// 릴리스 파일 하나를 받는다. 실패하면 까닭과 주소 (D62).
+fn download(
+    client: &Client,
+    what: &str,
+    url: &str,
+    timeout: Duration,
+    limit: u64,
+) -> Result<Vec<u8>, String> {
+    match client.get(url, "application/octet-stream", timeout, limit) {
+        Ok(Some(b)) => Ok(b),
+        Ok(None) => Err(format!("{what}이 없습니다 (서버 응답 404)\n주소: {url}")),
+        Err(e) => Err(format!(
+            "{what}을 받지 못했습니다: {}\n주소: {}",
+            e.reason(),
+            e.url().unwrap_or(url)
+        )),
+    }
 }
 
 /// 설치 방식과 그 근거 (UPD-2).
@@ -259,19 +325,29 @@ fn clean_leftovers(ui: &mut Ui, env: EnvFn, l: &Layout) {
 fn update(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
     let (method, why) = method(env, l);
     let current = installed_version(l);
+    let head = if o.check {
+        "업데이트 확인 실패"
+    } else {
+        "업데이트 실패"
+    };
+    // 확인만 하면 바꾸지 않으므로 "그대로 둡니다"를 덧붙이지 않는다.
+    let kept = |ui: &mut Ui| {
+        if !o.check {
+            ui.say(&format!("지금 버전({current})을 그대로 둡니다."));
+        }
+    };
     ui.say(&format!(
         "Let Me Prompt 업데이트{} (지금 {current})",
         if o.check { " 확인" } else { "" }
     ));
-    ui.say(&format!("  설치 방식: {} ({why})", method.label()));
     clean_leftovers(ui, env, l);
     // D44 ⑥: 다른 도구가 만든 링크면 묻기 전에(받기 전에) 거절한다. --check는 확인하고 그 사실을 알린다.
     let blocked = foreign_link(env, l);
     if let Some(e) = &blocked
         && !o.check
     {
-        ui.say(&format!("  오류: {e}"));
-        ui.say("지금 버전을 그대로 둡니다.");
+        say_fail(ui, head, e);
+        kept(ui);
         return 1;
     }
     let (url, test) = update::latest_url(env);
@@ -279,56 +355,62 @@ fn update(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
         ui.say(&format!("  확인 주소: {url} ({} 시험용)", update::ENV_URL));
     }
     let Some(client) = Client::new(env, test) else {
-        ui.say("  오류: curl 또는 wget이 필요합니다. 설치한 뒤 다시 실행하세요 (예: sudo apt install curl).");
+        say_fail(
+            ui,
+            head,
+            "curl 또는 wget이 필요합니다. 설치한 뒤 다시 실행하세요 (예: sudo apt install curl)",
+        );
+        kept(ui);
         return 1;
     };
     let origin = update::download_origin(&url, test);
+    // 확인 결과는 같은 줄에 잇는다: `  최신 버전 확인 중… 0.3.3`.
+    let _ = write!(ui.out, "  최신 버전 확인 중… ");
+    let _ = ui.out.flush();
+    // D56·D62: API가 오류 상태 코드로 답해 github.com 주소로 확인했어도, 확인에 성공했으면 알리지 않는다.
     let latest = match update::fetch_latest(&client, &url, &origin, CHECK_TIMEOUT) {
         Ok(l) => l,
         Err(e) => {
-            ui.say(&format!("  오류: 새 버전을 확인하지 못했습니다: {e}"));
+            ui.say("실패");
+            ui.say(&format!("{head}: 최신 버전을 확인하지 못했습니다"));
+            say_tried(ui, &e);
+            kept(ui);
             return 1;
         }
     };
-    // D56: API가 오류 상태 코드로 답해 github.com 주소로 확인했다.
-    if let Some(e) = &latest.api_error {
-        ui.say(&format!("  GitHub API로 확인하지 못했습니다: {e}"));
-        if e.rate_limited() {
-            ui.say(&format!("  {}.", update::RATE_LIMIT_HINT));
-        }
-        ui.say("  API 대신 github.com의 최신 릴리스 주소로 확인했습니다.");
-    }
     let Some(release) = latest.release else {
-        ui.say("  공개된 릴리스가 아직 없습니다 (GitHub Releases). 지금 버전을 그대로 씁니다.");
+        ui.say("없음");
+        say_fail(ui, head, "공개된 릴리스가 아직 없습니다 (GitHub Releases)");
+        kept(ui);
         return 1;
     };
+    ui.say(&release.version.to_string());
     let cannot = |ui: &mut Ui| {
         if let Some(e) = &blocked {
-            ui.say(&format!("  이 설치는 lmp update로 바꿀 수 없습니다: {e}"));
+            ui.say(&format!(
+                "이 설치는 lmp update로 업데이트할 수 없습니다: {e}"
+            ));
         }
     };
     if release.version <= current {
-        ui.say(&format!(
-            "  이미 최신입니다 (최신 공개 릴리스 {}).",
-            release.version
-        ));
+        ui.say("이미 최신 버전입니다.");
         cannot(ui);
         return 0;
     }
     if o.check {
+        ui.say(&format!("새 버전이 있습니다: {}", release.version));
         if blocked.is_some() {
-            ui.say(&format!("  새 버전 {}가 있어요.", release.version));
             cannot(ui);
         } else {
-            ui.say(&format!(
-                "  새 버전 {}가 있어요. 바꾸려면: lmp update",
-                release.version
-            ));
+            ui.say("업데이트하려면: lmp update");
         }
         return 0;
     }
-    if !ui.ask(&format!("  {current} → {}로 바꿀까요?", release.version)) {
-        ui.say("  바꾸지 않았습니다. 묻지 않고 바꾸려면: lmp update --yes");
+    if !ui.ask(&format!(
+        "  업데이트할까요? ({current} → {})",
+        release.version
+    )) {
+        ui.say("업데이트하지 않았습니다. 묻지 않고 업데이트하려면: lmp update --yes");
         return 1;
     }
     let res = match method {
@@ -337,24 +419,22 @@ fn update(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
         }
         Method::Cargo => update_cargo(ui, env, l, &release),
     };
+    // 실패하면 어느 방식으로 바꾸려 했는지도 알린다 (기록이 없으면 짐작한 근거).
+    let with_method = |e: &str| format!("{e}\n설치 방식: {} ({why})", method.label());
     match res {
         Ok(()) => {
             keep_method(ui, env, l, method, &release.version);
-            ui.say("");
-            ui.say(&format!(
-                "{current} → {}로 바꿨습니다. 이미 떠 있는 창은 닫을 때까지 이전 버전으로 동작합니다.",
-                release.version
-            ));
+            ui.say(&format!("업데이트 성공: {current} → {}", release.version));
             ui.say("되돌리려면: lmp update --rollback");
             0
         }
         Err(Fail::Kept(e)) => {
-            ui.say(&format!("  오류: {e}"));
-            ui.say("지금 버전을 그대로 둡니다.");
+            say_fail(ui, head, &with_method(&e));
+            kept(ui);
             1
         }
         Err(Fail::Partial(e, changed)) => {
-            ui.say(&format!("  오류: {e}"));
+            say_fail(ui, head, &with_method(&e));
             ui.say(&changed);
             1
         }
@@ -451,33 +531,32 @@ fn update_release(
         Some(n) => n,
         None => ASSET_MAX,
     };
-    ui.say(&format!("  받는 중: {asset}"));
-    let bytes = client
-        .get(&asset, "application/octet-stream", ASSET_TIMEOUT, limit)?
-        .ok_or("실행 파일이 없습니다 (404)")?;
+    step(ui, "받는 중");
+    let bytes = download(client, "실행 파일", &asset, ASSET_TIMEOUT, limit)?;
     if let Some(n) = r.asset_size
         && n != bytes.len() as u64
     {
         return Err(format!(
-            "받은 크기가 다릅니다 ({}바이트, 릴리스 {n}바이트)",
+            "받은 크기가 다릅니다 ({}바이트, 릴리스 {n}바이트)\n주소: {asset}",
             bytes.len()
         ));
     }
-    let sha_text = client
-        .get(&sha_url, "application/octet-stream", CHECK_TIMEOUT, 4096)?
-        .ok_or("sha256 파일이 없습니다 (404)")?;
-    let want = update::parse_sha256_file(&String::from_utf8_lossy(&sha_text))?;
+    let sha_text = download(client, "sha256 파일", &sha_url, CHECK_TIMEOUT, 4096)?;
+    let want = update::parse_sha256_file(&String::from_utf8_lossy(&sha_text))
+        .map_err(|e| format!("{e}\n주소: {sha_url}"))?;
     let got = crate::sha256::hex(&bytes);
     if got != want {
         return Err(format!(
-            "sha256이 맞지 않습니다 (받는 중 손상되었을 수 있음). 받은 파일 {got}, 릴리스 {want}"
+            "sha256이 맞지 않습니다 (받는 중 손상되었을 수 있음)\n받은 파일: {got}\n릴리스:    {want}\n주소: {asset}"
         ));
     }
-    ui.say(&format!("  sha256 확인: {got}"));
     if !install::is_lmp_bytes(&bytes) {
-        return Err("받은 파일이 Let Me Prompt 실행 파일이 아닙니다".into());
+        return Err(format!(
+            "받은 파일이 Let Me Prompt 실행 파일이 아닙니다\n주소: {asset}"
+        ));
     }
-    verify_attestation(ui, env, &bytes, &r.tag, o.skip_attestation)?;
+    verify_attestation(env, &bytes, &r.tag, o.skip_attestation)?;
+    step(ui, "설치 중");
     replace(ui, env, l, &bytes, &r.version, Prev::Copy)
 }
 
@@ -519,21 +598,13 @@ fn gh_unknown(stderr: &str) -> bool {
 
 /// 빌드 출처 증명 (D35, D42 ⑤, D44 ①②). `--repo`와 `--cert-identity`(이 저장소 `release.yml`의 그 태그 실행, 정확히 같음)로
 /// 묶고, 호스트는 자식 환경 `GH_HOST=github.com`으로 정한다. gh가 없거나 2.49보다 오래됐거나 명령·플래그를 모르면,
-/// 또는 인증 정보가 아예 없으면(종료 코드 4) 건너뛰고 알린다. 그 밖의 실패는 멈추고, `--skip-attestation`으로만 넘긴다.
-fn verify_attestation(
-    ui: &mut Ui,
-    env: EnvFn,
-    bytes: &[u8],
-    tag: &str,
-    skip: bool,
-) -> Result<(), String> {
-    const OLD: &str = "2.49 이상 필요, sha256은 확인함";
+/// 또는 인증 정보가 아예 없으면(종료 코드 4) 말없이 건너뛴다 (sha256은 이미 확인함, D62). 확인에 성공해도 알리지 않는다.
+/// 그 밖의 실패는 멈추고, `--skip-attestation`으로만 넘긴다.
+fn verify_attestation(env: EnvFn, bytes: &[u8], tag: &str, skip: bool) -> Result<(), String> {
     if skip {
-        ui.say("  빌드 출처 증명: --skip-attestation이라 확인하지 않음 (sha256은 확인함)");
         return Ok(());
     }
     let Some(gh) = update::find_in_path(env, "gh") else {
-        ui.say("  빌드 출처 증명: gh가 없어 건너뜀 (확인하려면 GitHub CLI 2.49 이상을 설치하세요)");
         return Ok(());
     };
     let mut ver = Command::new(&gh);
@@ -542,18 +613,13 @@ fn verify_attestation(
         .ok()
         .filter(|c| c.status.success())
         .and_then(|c| parse_gh_version(&String::from_utf8_lossy(&c.out)));
-    if let Some(v) = gh_ver
-        && gh_too_old(v)
-    {
-        ui.say(&format!(
-            "  빌드 출처 증명: gh {}.{}.{}로는 확인하지 못해 건너뜀 ({OLD})",
-            v.0, v.1, v.2
-        ));
+    if gh_ver.is_some_and(gh_too_old) {
         return Ok(());
     }
-    let dir = update::TempDir::new().map_err(|e| e.to_string())?;
+    let temp_err = |e: io::Error| format!("빌드 출처 증명에 쓸 임시 파일을 만들지 못했습니다: {e}");
+    let dir = update::TempDir::new().map_err(temp_err)?;
     let f = dir.0.join(update::ASSET);
-    fs::write(&f, bytes).map_err(|e| e.to_string())?;
+    fs::write(&f, bytes).map_err(temp_err)?;
     let identity = format!(
         "https://github.com/{}/{WORKFLOW}@refs/tags/{tag}",
         update::REPO
@@ -565,26 +631,24 @@ fn verify_attestation(
         .env("GH_HOST", "github.com");
     let fail = |why: &str| {
         format!(
-            "빌드 출처 증명을 확인하지 못했습니다 (gh attestation verify --cert-identity {identity}): {why}. \
-             gh 로그인이 만료됐으면 gh auth login 뒤 다시 실행하세요. 출처 확인 없이 바꾸려면: \
-             lmp update --skip-attestation (sha256은 그대로 확인합니다)"
+            "빌드 출처 증명을 확인하지 못했습니다: {why}\n\
+             명령: gh attestation verify {} --repo {} --cert-identity {identity}\n\
+             gh 로그인이 만료됐으면 gh auth login 뒤 다시 실행하세요.\n\
+             출처 확인 없이 업데이트하려면: lmp update --skip-attestation (sha256은 그대로 확인합니다)",
+            update::ASSET,
+            update::REPO
         )
     };
     let c = update::run_capture(&mut cmd, "gh", GH_TIMEOUT, 1 << 20).map_err(|e| fail(&e))?;
     if c.status.success() {
-        ui.say(&format!("  빌드 출처 증명: 확인함 ({identity})"));
         return Ok(());
     }
     let err = String::from_utf8_lossy(&c.err).into_owned();
     if gh_unknown(&err) {
-        ui.say(&format!(
-            "  빌드 출처 증명: 이 gh는 attestation 명령·플래그를 몰라 확인하지 못해 건너뜀 ({OLD})"
-        ));
         return Ok(());
     }
     // gh: 종료 코드 4 = 인증 정보가 아예 없음 (토큰이 무효·만료면 API 오류로 1).
     if c.status.code() == Some(4) {
-        ui.say("  빌드 출처 증명: gh에 로그인돼 있지 않아 건너뜀 (gh auth login 뒤 확인됩니다)");
         return Ok(());
     }
     let text = err + &String::from_utf8_lossy(&c.out);
@@ -592,12 +656,15 @@ fn verify_attestation(
     let why = lines()
         .find(|l| l.starts_with("Error:"))
         .or_else(|| lines().next_back())
-        .unwrap_or("");
-    Err(fail(why))
+        .map_or_else(
+            || format!("gh가 실패했습니다 ({})", c.status),
+            str::to_string,
+        );
+    Err(fail(&why))
 }
 
 /// 지금 실행 파일을 `lmp.prev`로 남긴다 (되돌리기용).
-fn save_prev(ui: &mut Ui, env: EnvFn, l: &Layout) -> Result<(), String> {
+fn save_prev(env: EnvFn, l: &Layout) -> Result<(), String> {
     let prev = update::prev_path(env).ok_or("HOME 없음")?;
     let old = fs::read(&l.bin).map_err(|e| format!("지금 실행 파일을 읽지 못했습니다: {e}"))?;
     update::write_private(&prev, &old, 0o700).map_err(|e| {
@@ -606,7 +673,6 @@ fn save_prev(ui: &mut Ui, env: EnvFn, l: &Layout) -> Result<(), String> {
             disp(env, &prev)
         )
     })?;
-    ui.say(&format!("  이전 실행 파일: {}", disp(env, &prev)));
     Ok(())
 }
 
@@ -651,7 +717,7 @@ impl StagedPrev {
         Ok(staged)
     }
 
-    fn commit(&mut self, ui: &mut Ui, env: EnvFn) -> Result<(), String> {
+    fn commit(&mut self, env: EnvFn) -> Result<(), String> {
         fs::rename(&self.tmp, &self.dest).map_err(|e| {
             format!(
                 "이전 실행 파일을 {}에 남기지 못했습니다: {e}",
@@ -659,7 +725,6 @@ impl StagedPrev {
             )
         })?;
         self.done = true;
-        ui.say(&format!("  이전 실행 파일: {}", disp(env, &self.dest)));
         Ok(())
     }
 }
@@ -695,7 +760,7 @@ fn replace(
         .map_err(|e| cleanup(format!("임시 파일에 쓰지 못했습니다: {e}")))?;
     drop(f);
     match run_version(&tmp) {
-        Ok(v) if &v == want => ui.say(&format!("  새 실행 파일 실행 확인: lmp {v}")),
+        Ok(v) if &v == want => {}
         Ok(v) => {
             return Err(cleanup(format!(
                 "받은 실행 파일의 버전이 {v}입니다 (릴리스 {want})"
@@ -708,46 +773,45 @@ fn replace(
         }
     }
     match prev {
-        Prev::Copy => save_prev(ui, env, l).map_err(cleanup)?,
-        Prev::Staged(s) => s.commit(ui, env).map_err(cleanup)?,
+        Prev::Copy => save_prev(env, l).map_err(cleanup)?,
+        Prev::Staged(s) => s.commit(env).map_err(cleanup)?,
     }
     platform::fs::set_mode(&tmp, 0o755)
         .and_then(|_| fs::rename(&tmp, &dest))
-        .map_err(|e| cleanup(format!("바꾸지 못했습니다: {e}")))?;
+        .map_err(|e| {
+            cleanup(format!(
+                "{} 파일을 바꾸지 못했습니다: {e}",
+                disp(env, &dest)
+            ))
+        })?;
     if let Ok(d) = fs::File::open(dir) {
         let _ = d.sync_all();
-    }
-    if dest == l.bin {
-        ui.say(&format!("  바꿈: {}", disp(env, &l.bin)));
-    } else {
-        ui.say(&format!(
-            "  바꿈: {} ({}가 가리키는 cargo 설치, 링크는 그대로)",
-            disp(env, &dest),
-            disp(env, &l.bin)
-        ));
     }
     refresh(ui, env, l);
     Ok(())
 }
 
 /// 새 실행 파일로 `.desktop`·아이콘·설치 기록만 갱신 (`--install --refresh`). 그 버전이 모르는 옵션이면
-/// (예: 이 기능 전 버전으로 되돌림) 이 실행 파일에 든 것으로 쓴다.
+/// (예: 이 기능 전 버전으로 되돌림) 이 실행 파일에 든 것으로 쓴다. 어느 쪽이든 `참고:`·`오류:` 줄만 보여 준다 (D62).
 fn refresh(ui: &mut Ui, env: EnvFn, l: &Layout) {
     let mut cmd = Command::new(&l.bin);
     cmd.args(["--install", "--refresh"]);
-    match update::run_capture(&mut cmd, "새 실행 파일", RUN_TIMEOUT, 1 << 20) {
-        Ok(c) if c.status.success() => {
-            for line in String::from_utf8_lossy(&c.out).lines().skip(1) {
-                ui.say(&format!("  {}", line.trim_start()));
-            }
-        }
+    let text = match update::run_capture(&mut cmd, "새 실행 파일", RUN_TIMEOUT, 1 << 20) {
+        Ok(c) if c.status.success() => String::from_utf8_lossy(&c.out).into_owned(),
         _ => {
-            ui.say(
-                "  새 실행 파일이 갱신 모드를 몰라 이 실행 파일에 든 앱 목록 항목·아이콘을 씁니다:",
-            );
-            install::write_desktop_icon(ui, env, l);
+            let mut buf = Vec::new();
+            let mut no_input = io::empty();
+            let mut quiet = Ui {
+                out: &mut buf,
+                input: &mut no_input,
+                interactive: false,
+                yes: true,
+            };
+            install::write_desktop_icon(&mut quiet, env, l);
+            String::from_utf8_lossy(&buf).into_owned()
         }
-    }
+    };
+    say_notes(ui, &text);
 }
 
 /// D42 ⑧ (리뷰 L6): 바꾼 뒤 설치 기록의 방식은 그대로 둔다. 새 실행 파일의 `--install --refresh`가 자기 빌드 표시로
@@ -762,16 +826,11 @@ fn keep_method(ui: &mut Ui, env: EnvFn, l: &Layout, method: Method, v: &Version)
         return;
     }
     let text = update::record_contents(method, &ver, &l.bin);
-    match update::write_private(&p, text.as_bytes(), 0o644) {
-        Ok(()) => ui.say(&format!(
-            "  설치 기록: {} (방식 {} 그대로, 버전 {ver})",
-            disp(env, &p),
-            method.as_str()
-        )),
-        Err(e) => ui.say(&format!(
+    if let Err(e) = update::write_private(&p, text.as_bytes(), 0o644) {
+        ui.say(&format!(
             "  참고: 설치 기록을 고치지 못했습니다 ({}): {e}",
             disp(env, &p)
-        )),
+        ));
     }
 }
 
@@ -798,7 +857,6 @@ fn update_cargo(ui: &mut Ui, env: EnvFn, l: &Layout, r: &Release) -> Result<(), 
     if let Some(e) = foreign_link(env, l) {
         return Err(Fail::Kept(e));
     }
-    ui.say(&format!("  cargo 설치 폴더: {} ({why})", disp(env, &root)));
     // cargo가 덮어쓸 그 파일인가 (같은 파일, 또는 cargo 설치를 가리키는 링크).
     let inplace = l.bin.is_file() && built.is_file() && install::same_file(&built, &l.bin);
     // D42 ⑦·D44 ④: 지금 실행 파일을 미리 임시 이름으로 써 두고, 실제로 바뀔 때만 lmp.prev로 옮긴다
@@ -809,35 +867,38 @@ fn update_cargo(ui: &mut Ui, env: EnvFn, l: &Layout, r: &Release) -> Result<(), 
         None
     };
     let root_s = root.to_string_lossy().into_owned();
-    ui.say(&format!(
-        "  실행: cargo install --git {} --tag {} --locked --force --root {root_s}",
+    // D62: cargo의 진행 출력(Compiling …)은 --quiet로 숨긴다. 오류는 cargo가 그대로 표준 오류에 쓴다.
+    let args = [
+        "install",
+        "--git",
         update::GIT_URL,
-        r.tag
-    ));
+        "--tag",
+        &r.tag,
+        "--locked",
+        "--force",
+        "--quiet",
+        "--root",
+        &root_s,
+    ];
+    // 실패 안내에 붙이는 명령과 --root를 고른 근거.
+    let with_cmd = |e: String| format!("{e}\n명령: cargo {}\n--root: {why}", args.join(" "));
+    step(ui, "소스로 빌드 중 (cargo install, 몇 분 걸릴 수 있습니다)");
     let st = Command::new(&cargo)
-        .args([
-            "install",
-            "--git",
-            update::GIT_URL,
-            "--tag",
-            &r.tag,
-            "--locked",
-            "--force",
-            "--root",
-            &root_s,
-        ])
+        .args(args)
         .stdin(Stdio::null())
         .status()
-        .map_err(|e| format!("cargo를 실행하지 못했습니다: {e}"))?;
+        .map_err(|e| with_cmd(format!("cargo를 실행하지 못했습니다: {e}")))?;
     if !st.success() {
         // cargo는 빌드에 성공한 뒤에만 실행 파일을 바꾼다.
-        return Err(Fail::Kept(format!("cargo install이 실패했습니다 ({st})")));
+        return Err(Fail::Kept(with_cmd(format!(
+            "cargo install이 실패했습니다 ({st}). cargo가 출력한 오류는 위에 있습니다"
+        ))));
     }
     // 여기부터는 cargo가 이미 실행 파일을 바꿨다: "지금 버전 그대로"라고 하지 않는다.
     // 설치 자리가 cargo의 그 파일이면 지금 바뀐 것이므로 lmp.prev로 옮긴다.
     let mut prev_note = String::new();
     if inplace && let Some(s) = staged.as_mut() {
-        match s.commit(ui, env) {
+        match s.commit(env) {
             Ok(()) => {
                 prev_note = format!(
                     " 바꾸기 전 실행 파일은 {}에 있습니다 (lmp update --rollback).",
@@ -853,31 +914,31 @@ fn update_cargo(ui: &mut Ui, env: EnvFn, l: &Layout, r: &Release) -> Result<(), 
     );
     if !built.is_file() {
         return Err(Fail::Partial(
-            format!(
+            with_cmd(format!(
                 "cargo install이 만든 실행 파일을 찾지 못했습니다 ({})",
                 disp(env, &built)
-            ),
+            )),
             changed,
         ));
     }
-    let v = run_version(&built).map_err(|e| Fail::Partial(e, changed.clone()))?;
+    let v = run_version(&built).map_err(|e| Fail::Partial(with_cmd(e), changed.clone()))?;
     if v != r.version {
         return Err(Fail::Partial(
-            format!(
+            with_cmd(format!(
                 "cargo가 만든 실행 파일의 버전이 {v}입니다 (릴리스 {})",
                 r.version
-            ),
+            )),
             changed,
         ));
     }
-    ui.say(&format!("  새 실행 파일: {} (lmp {v})", disp(env, &built)));
     if !l.bin.exists() {
         ui.say(&format!(
-            "  {}가 없어 cargo 설치만 바꿨습니다 (lmp --install로 설치할 수 있음).",
+            "  참고: {}가 없어 cargo 설치만 바꿨습니다 (lmp --install로 설치할 수 있음).",
             disp(env, &l.bin)
         ));
         return Ok(());
     }
+    step(ui, "설치 중");
     if install::same_file(&built, &l.bin) {
         refresh(ui, env, l);
         return Ok(());
@@ -907,18 +968,16 @@ fn rollback(ui: &mut Ui, env: EnvFn, l: &Layout) -> i32 {
     match rollback_inner(ui, env, l) {
         Ok(Some((from, to))) => {
             keep_method(ui, env, l, method, &to);
-            ui.say("");
-            ui.say(&format!(
-                "{from} → {to}로 되돌렸습니다. 다시 바꾸려면: lmp update"
-            ));
+            ui.say(&format!("되돌리기 성공: {from} → {to}"));
+            ui.say("다시 업데이트하려면: lmp update");
             0
         }
         Ok(None) => {
-            ui.say("  되돌리지 않았습니다. 묻지 않고 되돌리려면: lmp update --rollback --yes");
+            ui.say("되돌리지 않았습니다. 묻지 않고 되돌리려면: lmp update --rollback --yes");
             1
         }
         Err(e) => {
-            ui.say(&format!("  오류: {e}"));
+            say_fail(ui, "되돌리기 실패", &e);
             1
         }
     }
@@ -945,9 +1004,10 @@ fn rollback_inner(
     check_target(env, l)?;
     let to = run_version(&prev).map_err(|e| format!("이전 실행 파일: {e}"))?;
     let from = installed_version(l);
-    if !ui.ask(&format!("  {from} → {to}로 되돌릴까요?")) {
+    if !ui.ask(&format!("  되돌릴까요? ({from} → {to})")) {
         return Ok(None);
     }
+    step(ui, "되돌리는 중");
     let bytes = fs::read(&prev).map_err(|e| e.to_string())?;
     // replace가 지금 파일을 lmp.prev로 남기므로 한 번 더 되돌리면 다시 새 버전이 된다.
     // cargo 설치를 가리키는 링크면 그 대상을 바꾸고 링크는 그대로 (D44 ③).
@@ -1104,6 +1164,67 @@ mod tests {
         assert!(!gh_unknown(
             "To get started with GitHub CLI, please run:  gh auth login"
         ));
+    }
+
+    fn said(f: impl FnOnce(&mut Ui)) -> String {
+        let mut out = Vec::new();
+        let mut input = io::empty();
+        let mut ui = Ui {
+            out: &mut out,
+            input: &mut input,
+            interactive: false,
+            yes: false,
+        };
+        f(&mut ui);
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn output_shape() {
+        // D62: 실패는 머리 + 첫 줄, 나머지 줄은 들여 쓴다.
+        assert_eq!(
+            said(|ui| say_fail(ui, "업데이트 실패", "까닭\n주소: https://x")),
+            "업데이트 실패: 까닭\n  주소: https://x\n"
+        );
+        assert_eq!(
+            said(|ui| say_fail(ui, "되돌리기 실패", "까닭")),
+            "되돌리기 실패: 까닭\n"
+        );
+        // 새 실행 파일의 갱신 출력에서는 참고·오류 줄만.
+        let refresh = "Let Me Prompt 9.9.9 앱 목록 항목·아이콘 갱신\n  앱 목록 항목: ~/a.desktop\n  \
+                       참고: ~/.bashrc의 VISUAL 줄이 예전 것입니다.\n  오류: 아이콘을 쓰지 못했습니다\n";
+        assert_eq!(
+            said(|ui| say_notes(ui, refresh)),
+            "  참고: ~/.bashrc의 VISUAL 줄이 예전 것입니다.\n  오류: 아이콘을 쓰지 못했습니다\n"
+        );
+        // 확인 실패: 물은 곳마다 까닭과 주소, API 요청 한도면 안내.
+        let e = update::LatestError {
+            tried: vec![
+                update::Tried {
+                    name: update::API_NAME,
+                    url: "https://api.github.com/l".into(),
+                    error: update::GetError::Status {
+                        code: 429,
+                        url: "https://api.github.com/l".into(),
+                    },
+                },
+                update::Tried {
+                    name: update::WEB_NAME,
+                    url: "https://github.com/l".into(),
+                    error: "시간 초과 (20초)".to_string().into(),
+                },
+            ],
+        };
+        let text = said(|ui| say_tried(ui, &e));
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "  GitHub API: 서버 응답 429");
+        assert_eq!(lines[1], "    https://api.github.com/l");
+        assert!(lines[2].starts_with("    요청 한도에 걸렸을 수 있습니다"));
+        assert!(lines[3].ends_with("잠시 뒤 다시 실행하세요."));
+        assert_eq!(
+            lines[4..],
+            ["  github.com: 시간 초과 (20초)", "    https://github.com/l"]
+        );
     }
 
     #[test]
