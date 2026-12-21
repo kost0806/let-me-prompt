@@ -382,6 +382,7 @@ impl Editor {
         state.suppress.set(false);
         buffer.place_cursor(&buffer.end_iter()); // 시나리오 4: 커서는 문서 끝
 
+        behavior::watch_commits(&view, &state);
         // 라이브 프리뷰는 behavior보다 먼저 붙인다 (insert-text 처리 순서, preview.rs 참고).
         let mode = crate::markdown::file_mode(session.borrow().file_path());
         // `LMP_PREVIEW=off`: 라이브 프리뷰 없이 (성능 비교용 디버그 스위치, tests/perf.sh).
@@ -876,7 +877,7 @@ impl Editor {
         let up = matches!(keyval, gdk::Key::Up | gdk::Key::KP_Up);
         let down = matches!(keyval, gdk::Key::Down | gdk::Key::KP_Down);
         if self.panel_open.get() {
-            if m.is_empty() && (up || down) {
+            if m.is_empty() && (up || down) && !self.panel().picking_candidate() {
                 self.panel().move_selection(if up { -1 } else { 1 });
                 return glib::Propagation::Stop;
             }
@@ -886,7 +887,7 @@ impl Editor {
                     gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
                 )
             {
-                // 검색 창에서 한글을 조합하는 중이면 Enter는 입력기에 넘겨 먼저 확정하게 한다 (넣지 않음).
+                // 검색 창에서 조합하는 중이면 Enter는 입력기에 넘겨 먼저 확정하게 한다 (넣지 않음).
                 // 확정된 검색어로 결과를 본 뒤 Enter를 한 번 더 누르면 넣는다.
                 if self.panel().composing() {
                     crate::logging::log("기록 검색: 조합 중 Enter → 입력기");
@@ -1944,8 +1945,7 @@ impl Editor {
         // 조합 중인 글자를 입력기에 확정시키고(reset), 확정이 버퍼에 들어올 때까지 잠깐 기다린다.
         // 입력기가 확정하지 않고 지워 버리면 추적해 둔 조합 문자열을 직접 넣는다.
         let mut preedit: Option<(u64, String)> = None;
-        if self.state.composing() && self.view.is_editable() {
-            let pending = self.state.preedit.borrow().clone();
+        if let Some(pending) = self.state.pending().filter(|_| self.view.is_editable()) {
             let commits = self.state.commits.get();
             crate::logging::log(&format!("조합 중 닫기: {pending:?} 확정 시도"));
             self.view.reset_im_context();
@@ -1984,8 +1984,7 @@ impl Editor {
                 let mut p = preedit.borrow_mut();
                 if let Some((commits, pending)) = p.as_ref() {
                     // 확정 판정은 입력기가 확정해 넣었는가로 본다 (글 비교가 아니라: 그사이 이미지 링크가 들어올 수 있음).
-                    let committed = ed.state.commits.get() != *commits;
-                    if (committed && !ed.state.composing())
+                    if behavior::committed_since(&ed.state, *commits)
                         || signal
                         || start.elapsed() >= behavior::PREEDIT_COMMIT_WAIT
                     {

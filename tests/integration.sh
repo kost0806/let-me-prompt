@@ -48,6 +48,9 @@ xvfb_start "$WORK" 1024x768x24
 
 export LC_ALL=C.UTF-8
 export DISPLAY="$DISP" GDK_BACKEND=x11 GSK_RENDERER="${GSK_RENDERER:-cairo}" NO_AT_BRIDGE=1
+# 조합을 GTK 기본 입력기(유니코드 입력·죽은 키)로 흉내 낸다. ibus·fcitx가 깔린 컴퓨터에서도 그것을 쓰게 고정한다.
+# 실제 입력기는 tests/ime.sh.
+export GTK_IM_MODULE=gtk-im-context-simple
 unset DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY
 
 PASS=0

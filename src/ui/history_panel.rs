@@ -405,6 +405,19 @@ impl HistoryPanel {
                 p.refilter();
             }
         });
+        // 확정한 글자가 조합 글자와 같으면 이미 들어간 것이다: 조합 글자를 지우라고 알리지 않는 입력기에서도 검색어에 두 번
+        // 들어가지 않게 (D68, `behavior::watch_commits`).
+        let w = self.me.clone();
+        self.search
+            .buffer()
+            .connect_local("inserted-text", false, move |a| {
+                let p = w.upgrade()?;
+                let text = a.get(2)?.get::<&str>().ok()?;
+                if *p.preedit.borrow() == text {
+                    p.preedit.borrow_mut().clear();
+                }
+                None
+            });
         let w = self.me.clone();
         self.search.connect_preedit_changed(move |_, s| {
             if let Some(p) = w.upgrade() {
@@ -736,9 +749,18 @@ impl HistoryPanel {
         self.insert_btn.set_sensitive(has && self.editable.get());
     }
 
-    /// 검색 창에 조합 중인 글자가 있는가 (한글 입력기). 그동안 `Enter`는 입력기가 받아 확정한다.
+    /// 검색 창에 조합 중인 글자가 있는가. 그동안 `Enter`는 입력기가 받아 확정한다.
     pub fn composing(&self) -> bool {
         !self.preedit.borrow().is_empty()
+    }
+
+    /// 조합 중이고 입력기가 ↑·↓를 쓸 수 있는가 (일본어·중국어 후보 고르기, D68). 한글 음절을 조합하는 동안에는 쓰지 않으므로
+    /// 바로 목록을 옮긴다.
+    pub fn picking_candidate(&self) -> bool {
+        self.preedit
+            .borrow()
+            .chars()
+            .any(|c| !crate::locale::is_hangul(c))
     }
 
     /// ↑/↓ (HIST-5). 끝에서는 멈춘다.

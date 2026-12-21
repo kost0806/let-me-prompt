@@ -14,6 +14,9 @@ use crate::editing::{self, NewlineAction};
 pub struct EditState {
     /// 지금 조합 중인 글자 (`preedit-changed`로 추적, EXIT-9·EDIT 보조 동작 억제용).
     pub preedit: RefCell<String>,
+    /// 방금 확정되어 버퍼에 들어간 조합 글자 ([`watch_commits`], D68). 새 조합이 시작되거나 [`PREEDIT_CLEAR_WAIT`]가 지나면 비운다.
+    /// 앞의 수는 그 확정의 [`Self::commits`] (그사이 새로 확정했는지 본다).
+    committed: RefCell<Option<(u64, String)>>,
     /// 프로그램이 버퍼를 바꾸는 중 (보조 동작이 다시 걸리지 않게).
     pub suppress: Cell<bool>,
     /// 프로그램이 넣는 중이지만 보조 동작은 그대로 두는 넣기 (이미지 링크). [`Self::commits`]에 세지 않는다.
@@ -30,13 +33,15 @@ pub struct EditState {
     pub table_keys: RefCell<Option<KeyHook>>,
 }
 
-/// 편집 영역 키를 먼저 보는 처리기 (키, 수식키 상태).
-pub type KeyHook = Box<dyn Fn(gdk::Key, gdk::ModifierType) -> glib::Propagation>;
+/// 편집 영역 키를 먼저 보는 처리기 (키, 수식키 상태, 키 이벤트).
+pub type KeyHook =
+    Box<dyn Fn(gdk::Key, gdk::ModifierType, Option<&gdk::Event>) -> glib::Propagation>;
 
 impl EditState {
     pub fn new(list_continuation: bool, indent: &'static str) -> Rc<Self> {
         Rc::new(Self {
             preedit: RefCell::new(String::new()),
+            committed: RefCell::new(None),
             suppress: Cell::new(false),
             programmatic: Cell::new(false),
             commits: Cell::new(0),
@@ -45,15 +50,95 @@ impl EditState {
             table_keys: RefCell::new(None),
         })
     }
+    /// 조합 글자가 화면에 있다 (확정했지만 입력기가 아직 지우지 않은 것도: 줄을 다시 칠하지 않는 MD-R5 등).
     pub fn composing(&self) -> bool {
         !self.preedit.borrow().is_empty()
     }
+    /// 아직 확정하지 않은 조합 글자가 있다.
+    pub fn uncommitted(&self) -> bool {
+        self.composing() && self.committed.borrow().is_none()
+    }
+    /// 아직 확정하지 않은 조합 글자.
+    pub fn pending(&self) -> Option<String> {
+        self.uncommitted().then(|| self.preedit.borrow().clone())
+    }
+}
+
+/// 확정한 조합 글자를 이만큼 기억한다 ([`watch_commits`]). 이만큼 지나도 화면에 남아 있으면 지운다.
+/// 지우는 입력기는 확정과 같은 때 지우고, 두 번 확정하는 입력기도 같은 때 두 번 확정한다.
+const PREEDIT_CLEAR_WAIT: std::time::Duration = std::time::Duration::from_millis(60);
+
+/// 입력기의 확정(commit)을 지켜본다 (D68). GtkTextView는 확정한 글자를 커서 자리에 넣으므로 그 넣기를 본다.
+///
+/// 확정한 뒤 조합 글자를 지우라고 알리지 않는 입력기가 있다 (ibus의 중국어 libpinyin, 베트남어 Unikey). 그 조합 글자는 화면에
+/// 남고, ibus의 GTK 모듈은 다음 reset 때(커서 옮기기, `Tab`, 닫기) 그것을 한 번 더 확정해 글자가 두 번 들어간다. 그래서:
+/// - 확정한 글자가 지금 조합 글자로 시작하면(`nâm`, 빈칸까지 `nâm `) 조합 글자는 이미 들어간 것이다: 닫을 때 다시 넣지 않는다.
+/// - 새 조합 없이 바로 이어서 그 조합 글자만 또 확정하면 넣지 않는다.
+/// - 화면에 남은 조합 글자는 잠시 뒤 지운다.
+///
+/// 같은 글자를 이어 치는 것(`ㅋㅋㅋ`)은 그대로 들어간다: 확정할 때마다 새 조합이 `preedit-changed`로 온다.
+///
+/// 넣기를 막을 수 있게 다른 `insert-text` 처리기(프리뷰, 글자 수)보다 먼저 붙인다.
+pub fn watch_commits(view: &gtk::TextView, state: &Rc<EditState>) {
+    let state = state.clone();
+    let weak = view.downgrade();
+    view.buffer()
+        .connect_local("insert-text", false, move |args| {
+            if state.suppress.get() || state.programmatic.get() {
+                return None;
+            }
+            let text = args.get(2)?.get::<&str>().ok()?;
+            if matches!(&*state.committed.borrow(), Some((_, c)) if c == text) {
+                crate::logging::log("입력기가 방금 확정한 조합 글자를 또 확정함: 넣지 않음");
+                let buffer = args.first()?.get::<gtk::TextBuffer>().ok()?;
+                buffer.stop_signal_emission_by_name("insert-text");
+                return None;
+            }
+            state.commits.set(state.commits.get().wrapping_add(1));
+            let preedit = state.preedit.borrow().clone();
+            if !preedit.is_empty() && text.starts_with(&preedit) {
+                let at = state.commits.get();
+                *state.committed.borrow_mut() = Some((at, preedit));
+                let (weak, state) = (weak.clone(), state.clone());
+                glib::timeout_add_local_once(PREEDIT_CLEAR_WAIT, move || {
+                    // 그사이 다른 조합을 확정했으면 그 확정이 다시 센다.
+                    let same = matches!(&*state.committed.borrow(), Some((n, _)) if *n == at);
+                    if same && let Some(v) = weak.upgrade() {
+                        clear_committed_preedit(&v, &state);
+                    }
+                });
+            }
+            None
+        });
+}
+
+/// 확정한 조합 글자가 아직 화면에 남아 있으면 지우고, 그 글자를 잊는다 (없으면 아무 일도 없음).
+pub fn clear_committed_preedit(view: &gtk::TextView, state: &EditState) {
+    if state.committed.borrow().is_none() {
+        return;
+    }
+    if state.composing() {
+        crate::logging::log("입력기가 지우지 않은 조합 글자를 지움");
+        view.reset_im_context();
+        if state.composing() && state.committed.borrow().is_some() {
+            // reset해도 알리지 않는 입력기: 추적하는 쪽(프리뷰·경로 목록)에는 끝났다고 알린다.
+            view.emit_by_name::<()>("preedit-changed", &[&""]);
+        }
+    }
+    *state.committed.borrow_mut() = None;
 }
 
 /// GTK 기본 입력기(GtkIMContextSimple)의 유니코드 입력 중 조합 문자열: `u` + 16진수 (D32).
 pub fn is_unicode_entry_preedit(s: &str) -> bool {
     s.strip_prefix('u')
         .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// 입력기(ibus·fcitx 등)의 조합 글자인가. GTK 기본 입력기의 유니코드 입력(`u1234`)과 죽은 키·Compose 표시(`´`, `·`)는 아니다.
+pub fn is_input_method_preedit(s: &str) -> bool {
+    // 글자가 아닌 것: 문장 부호·기호, 따로 떨어진 발음 부호 (U+02B0~036F).
+    let mark = |c: char| !c.is_alphanumeric() || ('\u{2b0}'..='\u{36f}').contains(&c);
+    !is_unicode_entry_preedit(s) && !s.chars().all(mark)
 }
 
 /// 입력기가 `commits` 뒤로 확정해 넣지 않았으면 조합 문자열 `pending`을 커서 자리에 직접 넣는다
@@ -78,9 +163,9 @@ pub fn insert_if_not_committed(
 /// 조합 확정이 버퍼에 들어오기를 기다리는 최대 시간 (닫기 EXIT-9, 넣기·패널 D43 ⑪).
 pub const PREEDIT_COMMIT_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
 
-/// reset 뒤 입력기가 확정해 넣었는가: `commits` 뒤로 확정이 들어왔고 지금 조합 중이 아니다.
-fn committed_since(state: &EditState, commits: u64) -> bool {
-    state.commits.get() != commits && !state.composing()
+/// reset 뒤 입력기가 확정해 넣었는가: `commits` 뒤로 확정이 들어왔고 확정하지 않은 조합 글자가 없다.
+pub fn committed_since(state: &EditState, commits: u64) -> bool {
+    state.commits.get() != commits && !state.uncommitted()
 }
 
 /// 조합 중이면 먼저 확정한 뒤 `then`을 부른다 (D43 ③·⑪). 조합 중이 아니면 바로 부른다.
@@ -101,11 +186,12 @@ pub fn settle_preedit(
     valid: impl Fn() -> bool + 'static,
     then: impl FnOnce() + 'static,
 ) {
-    if !state.composing() || !view.is_editable() {
+    // 확정한 글자가 화면에 남아 있으면 먼저 지운다: 남겨 두면 `then`이 커서를 옮길 때 입력기가 그 자리에 또 확정한다.
+    clear_committed_preedit(view, state);
+    let Some(pending) = state.pending().filter(|_| view.is_editable()) else {
         then();
         return;
-    }
-    let pending = state.preedit.borrow().clone();
+    };
     let commits = state.commits.get();
     crate::logging::log(&format!("조합 중 {why}: {pending:?} 먼저 확정"));
     view.reset_im_context();
@@ -169,15 +255,9 @@ pub fn attach(view: &gtk::TextView, state: &Rc<EditState>) {
         let state = state.clone();
         view.connect_preedit_changed(move |_, s| {
             *state.preedit.borrow_mut() = s.to_owned();
-        });
-    }
-    {
-        let state = state.clone();
-        view.buffer().connect_local("insert-text", false, move |_| {
-            if !state.suppress.get() && !state.programmatic.get() {
-                state.commits.set(state.commits.get().wrapping_add(1));
+            if !s.is_empty() {
+                *state.committed.borrow_mut() = None; // 새 조합
             }
-            None
         });
     }
     // 설정이 꺼져 있어도 붙여 두고 처리기 안에서 본다: 열린 창에서 켤 수 있다 (SET-7).
@@ -248,7 +328,7 @@ fn attach_tab(view: &gtk::TextView, state: &Rc<EditState>) {
     key.set_propagation_phase(gtk::PropagationPhase::Capture);
     let state = state.clone();
     let view_weak = view.downgrade();
-    key.connect_key_pressed(move |_, keyval, _, mods| {
+    key.connect_key_pressed(move |ctl, keyval, _, mods| {
         let Some(view) = view_weak.upgrade() else {
             return glib::Propagation::Proceed;
         };
@@ -257,11 +337,11 @@ fn attach_tab(view: &gtk::TextView, state: &Rc<EditState>) {
         }
         // 표 안 Tab·Shift+Tab·Enter (TBL-7). 조합 중이면 처리기가 먼저 확정한 뒤 처리한다.
         if let Some(hook) = state.table_keys.borrow().as_ref()
-            && hook(keyval, mods) == glib::Propagation::Stop
+            && hook(keyval, mods, ctl.current_event().as_ref()) == glib::Propagation::Stop
         {
             return glib::Propagation::Stop;
         }
-        if state.composing() {
+        if state.uncommitted() {
             return glib::Propagation::Proceed;
         }
         let m = mods & MODS;
@@ -327,4 +407,30 @@ fn indent(buffer: &gtk::TextBuffer, outdent: bool, state: &EditState) {
     }
     buffer.end_user_action();
     state.suppress.set(false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_method_preedit() {
+        for s in [
+            "한",
+            "ㅎ",
+            "にほん",
+            "n",
+            "nihao",
+            "你好",
+            "việt",
+            "ㄋㄧˇ",
+            "ni hao",
+        ] {
+            assert!(is_input_method_preedit(s), "{s}");
+        }
+        // GTK 기본 입력기: 유니코드 입력, 죽은 키, Compose.
+        for s in ["", "u", "u1f600", "´", "ˇ", "~", "·", "\u{301}"] {
+            assert!(!is_input_method_preedit(s), "{s}");
+        }
+    }
 }

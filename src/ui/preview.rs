@@ -1209,8 +1209,10 @@ impl Preview {
             && g.span.start <= ins_byte
             && ins_byte <= g.span.end
         {
-            let pre = self.state.preedit.borrow().clone();
-            g.active.preedit = Some((ins_byte - g.span.start, pre));
+            g.active.preedit = self
+                .state
+                .pending()
+                .map(|pre| (ins_byte - g.span.start, pre));
         }
         // 조합 중에는 원문 줄로 바꾸지 않는다 (MD-R5): 확정으로 격자 편집을 할 수 없게 되더라도 조합이 끝난 뒤에 바꾼다.
         let raw = if self.read_only || grid.is_some() || composing {
@@ -2479,10 +2481,7 @@ impl Preview {
                 }
             }
         }
-        let preedit = self
-            .state
-            .composing()
-            .then(|| self.state.preedit.borrow().clone());
+        let preedit = self.state.pending();
         CellEdit {
             caret,
             sel,

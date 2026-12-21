@@ -18,6 +18,7 @@ pub mod history_index;
 pub mod images;
 pub mod install;
 pub mod lang;
+pub mod locale;
 pub mod logging;
 pub mod markdown;
 pub mod mention;

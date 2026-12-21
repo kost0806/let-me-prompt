@@ -2,7 +2,8 @@
 //!
 //! - 표 넣기 (TBL-6): 상단 바 표 버튼 → 칸 격자에서 크기를 고르는 작은 창(`gtk::Popover`, 격자 선택기) → 커서 줄에 빈 표.
 //! - 표 안 키 (TBL-7): `Tab`·`Shift+Tab` 다음·이전 칸(마지막 칸에서 `Tab`은 새 행), `Enter` 아래에 새 행(마지막 행이 비었으면
-//!   표 끝내기). 편집 영역 키 처리([`EditState::table_keys`])가 들여쓰기보다 먼저 부른다. 조합 중이면 먼저 확정한다 (D43 ⑪).
+//!   표 끝내기). 편집 영역 키 처리([`EditState::table_keys`])가 들여쓰기보다 먼저 부른다. 조합 중이면 입력기에 먼저 넘기고(D68),
+//!   입력기가 쓰지 않으면 확정한 뒤 처리한다 (D43 ⑪).
 //! - 격자 편집 키 (TBL-5): 격자 칸 안 화살표·`Home`·`End`·지우기 경계·`|` 이스케이프·붙여넣기 (그리기는 `ui::preview`).
 //! - 표 도구 막대 (TBL-8): 커서가 표 안에 있으면 표 머리글 오른쪽(자리가 없으면 표 위·아래)에 뜨는 버튼 여섯
 //!   (위·아래에 행 넣기, 왼쪽·오른쪽에 열 넣기, 행·열 지우기). 포커스를 받지 않는 버튼이라 키보드 포커스와 조합은 편집 영역에 남는다 (경로 목록 EDIT-10과 같은 방식).
@@ -21,7 +22,7 @@ use crate::markdown::FileMode;
 use crate::preview::UnitKind;
 use crate::table_edit::{self, Change, Go, Move, Nav, Plan};
 
-use super::behavior::EditState;
+use super::behavior::{EditState, is_input_method_preedit};
 use super::icons::{self, Icon};
 use super::image_input::ImageInput;
 use super::keys;
@@ -324,9 +325,9 @@ impl TableTools {
             }
         });
         let w = self.me.clone();
-        *self.state.table_keys.borrow_mut() = Some(Box::new(move |keyval, mods| {
+        *self.state.table_keys.borrow_mut() = Some(Box::new(move |keyval, mods, event| {
             w.upgrade()
-                .map_or(glib::Propagation::Proceed, |s| s.key(keyval, mods))
+                .map_or(glib::Propagation::Proceed, |s| s.key(keyval, mods, event))
         }));
     }
 
@@ -511,7 +512,12 @@ impl TableTools {
 
     /// 편집 영역 키 (들여쓰기·리스트 이어쓰기보다 먼저). 표 밖, 다른 키면 그대로 보낸다. Tab·Enter는 선택이 있으면 그대로
     /// (격자 칸 안 선택은 빼고).
-    fn key(&self, keyval: gdk::Key, mods: gdk::ModifierType) -> glib::Propagation {
+    fn key(
+        &self,
+        keyval: gdk::Key,
+        mods: gdk::ModifierType,
+        event: Option<&gdk::Event>,
+    ) -> glib::Propagation {
         use gdk::ModifierType as M;
         let m = keys::effective_mods(mods);
         let shift = m.contains(M::SHIFT_MASK);
@@ -565,7 +571,7 @@ impl TableTools {
             // 표 밖에서 ↑·↓로 격자 표에 들어가면 같은 x 아래 칸으로 (GTK는 숨긴 원문 줄의 엉뚱한 자리로 간다).
             if let TableKey::Move(mv @ (Move::Up | Move::Down), false) = k
                 && !has_sel
-                && !self.state.composing()
+                && !self.state.uncommitted()
                 && self.enter_grid(mv == Move::Down)
             {
                 return glib::Propagation::Stop;
@@ -573,14 +579,26 @@ impl TableTools {
             return glib::Propagation::Proceed;
         }
         // 조합 중 Backspace·Delete는 입력기가 조합 글자를 지운다.
-        if matches!(k, TableKey::Erase { .. }) && self.state.composing() {
+        if matches!(k, TableKey::Erase { .. }) && self.state.uncommitted() {
             return glib::Propagation::Proceed;
         }
         let Some(found) = self.locate(line) else {
             return glib::Propagation::Proceed;
         };
         if self.state.composing() {
-            // 조합 중: 키를 먹고 먼저 확정한 뒤(확정한 글자가 칸에 들어감) 그 자리에서 다시 본다.
+            // 조합 중에는 입력기가 이 키를 쓸 수 있다: 일본어 변환 확정 `Enter`, 중국어 후보 고르기 화살표 (D68).
+            // 먼저 넘기고, 입력기가 쓰지 않는다고 하면 아래로 간다 (ibus는 받아 두었다가 쓰지 않은 키를 다시 보낸다).
+            // GTK 기본 입력기의 유니코드 입력·죽은 키는 모르는 키를 삼키므로 넘기지 않는다. `|`도 넘기지 않는다: 입력기가 그대로
+            // 확정하면 표가 깨진다 (아래에서 이스케이프해 넣는다).
+            if k != TableKey::Pipe
+                && let Some(pre) = self.state.pending()
+                && is_input_method_preedit(&pre)
+                && let Some(ev) = event
+                && self.view.im_context_filter_keypress(ev)
+            {
+                return glib::Propagation::Stop;
+            }
+            // 키를 먹고 먼저 확정한 뒤(확정한 글자가 칸에 들어감) 그 자리에서 다시 본다.
             let w = self.me.clone();
             self.image_input.settle_then("표 키", move |_| {
                 if let Some(s) = w.upgrade() {

@@ -70,3 +70,8 @@ jobs:
         run: tests/install.sh
       - name: 편집 창 통합 테스트
         run: tests/integration.sh
+      - name: 실제 입력기 테스트 (한국어·일본어·중국어·베트남어, D68)
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            dbus ibus ibus-gtk4 ibus-hangul ibus-kkc ibus-libpinyin ibus-unikey
+          tests/ime.sh

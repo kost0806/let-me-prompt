@@ -4,7 +4,7 @@
 //! - 지금 결과 = 버퍼 선택. 선택이 결과 하나와 같으면 "2/5", 사용자가 커서를 옮겨 선택이 결과가 아니면 "5개".
 //! - 다른 결과는 라이브 프리뷰가 호박색으로 칠한다 (격자로 접은 표 안은 칸 글자 아래에, [`Preview::set_find_marks`]).
 //! - 지금 결과가 상자 밑에 가려지면 화면을 그만큼 아래로 민다. 문서 맨 위라 더 밀 수 없으면 위 여백을 늘린다.
-//! - 칸에서 `Enter` = 다음(바꿀 글 칸에서는 바꾸고 다음), `Shift+Enter` = 이전. 한글을 조합하는 중이면 `Enter`는 입력기로.
+//! - 칸에서 `Enter` = 다음(바꿀 글 칸에서는 바꾸고 다음), `Shift+Enter` = 이전. 조합하는 중이면 `Enter`는 입력기로.
 //! - 바꾸기는 사용자 동작 하나로 묶어 실행 취소 한 번에 되돌아간다. 바꾼 바로 뒤(칸 글을 고치기 전) 칸에서 `Ctrl+Z`는 문서를 되돌린다.
 //!
 //! 열고 닫는 단축키(`Ctrl+F`·`Ctrl+H`)와 상단 바 버튼, 기록 패널과의 관계는 편집 창(`super::Editor`)이 정한다.
@@ -321,7 +321,7 @@ impl FindBar {
         self.open.get() && (self.find.is_focus() || self.repl.is_focus())
     }
 
-    /// 입력 칸에서 한글을 조합하는 중 (`Enter`는 입력기로).
+    /// 입력 칸에서 조합하는 중 (`Enter`는 입력기로).
     pub fn composing(&self) -> bool {
         !self.preedit_find.borrow().is_empty() || !self.preedit_repl.borrow().is_empty()
     }
@@ -345,6 +345,23 @@ impl FindBar {
                 f.refresh(Pick::FromAnchor);
             }
         });
+        // 확정한 글자가 조합 글자와 같으면 이미 들어간 것이다 (기록 검색 창과 같은 처리, D68).
+        for (t, repl) in [(&self.find, false), (&self.repl, true)] {
+            let w = self.me.clone();
+            t.buffer().connect_local("inserted-text", false, move |a| {
+                let f = w.upgrade()?;
+                let text = a.get(2)?.get::<&str>().ok()?;
+                let pre = if repl {
+                    &f.preedit_repl
+                } else {
+                    &f.preedit_find
+                };
+                if *pre.borrow() == text {
+                    pre.borrow_mut().clear();
+                }
+                None
+            });
+        }
         let w = self.me.clone();
         self.repl.connect_changed(move |_| {
             if let Some(f) = w.upgrade() {
@@ -558,7 +575,7 @@ impl FindBar {
         }
     }
 
-    /// 칸에서 한글을 조합하는 중이면 먼저 그 칸에 확정한 뒤 `then`을 부른다 (조합 중이 아니면 바로).
+    /// 칸에서 조합하는 중이면 먼저 그 칸에 확정한 뒤 `then`을 부른다 (조합 중이 아니면 바로).
     /// 포커스를 옮기기 전에 부른다: GNOME Wayland text-input은 늦게 온 확정을 그때 포커스가 있는 위젯에 넣으므로
     /// (D43 ⑪), 확정 전에 편집 영역으로 가면 선택된 지금 결과를 조합 글자로 덮어쓴다.
     /// 칸의 입력기를 reset하고(GtkText는 공개 reset이 없어 커서 자리를 다시 고르면 reset된다)
@@ -727,7 +744,7 @@ impl FindBar {
             gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
         );
         if enter && (m.is_empty() || m == gdk::ModifierType::SHIFT_MASK) {
-            // 한글을 조합하는 중이면 Enter는 입력기에 넘겨 먼저 확정하게 한다 (기록 검색 창과 같음).
+            // 조합하는 중이면 Enter는 입력기에 넘겨 먼저 확정하게 한다 (기록 검색 창과 같음).
             if self.composing() {
                 crate::logging::log("찾기: 조합 중 Enter → 입력기");
                 return glib::Propagation::Proceed;
@@ -741,16 +758,18 @@ impl FindBar {
         }
         // 바꾸기 모드에서 Tab = 찾을 글 → 바꿀 글, Shift+Tab = 되돌아감 (VS Code처럼). 그 밖의 Tab은 GTK 포커스 이동.
         let tab = matches!(keyval, gdk::Key::Tab | gdk::Key::ISO_Left_Tab);
-        if tab && self.mode.get() == Mode::Replace && !self.composing() {
+        if tab && self.mode.get() == Mode::Replace {
             let back = m == gdk::ModifierType::SHIFT_MASK || keyval == gdk::Key::ISO_Left_Tab;
-            if in_find && !back && m.is_empty() {
-                self.repl.grab_focus();
-                self.repl.select_region(0, -1);
-                return glib::Propagation::Stop;
-            }
-            if in_repl && back {
-                self.find.grab_focus();
-                self.find.select_region(0, -1);
+            // 조합 중이면 확정한 뒤 옮긴다. 한글 입력기는 `Tab`을 쓰지 않는다. 다른 입력기는 후보 고르기 등에 쓰므로 넘긴다.
+            let pre = [&self.preedit_find, &self.preedit_repl]
+                .iter()
+                .all(|p| p.borrow().chars().all(crate::locale::is_hangul));
+            if pre && ((in_find && !back && m.is_empty()) || (in_repl && back)) {
+                self.settle_then("칸 옮기기", move |f| {
+                    let t = if back { &f.find } else { &f.repl };
+                    t.grab_focus();
+                    t.select_region(0, -1);
+                });
                 return glib::Propagation::Stop;
             }
         }

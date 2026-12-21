@@ -10,7 +10,7 @@
 //! - [`process`]: pid 확인, 프로세스 시작 시각·부팅 id(`/proc`), exec, 떼어 낸 프로세스, 부모와 함께 끝나기, 파이프 기다리기
 //! - [`stdio`]: 표준 fd 채우기, 터미널에서 떼기 (INT-8, D32)
 //! - [`ipc`]: 설정 창 하나만 띄우기에 쓰는 로컬 소켓
-//! - [`time`]: 지역 시각, [`random`]: 무작위 바이트, [`dylib`]: 공유 라이브러리 불러오기
+//! - [`time`]: 지역 시각, [`random`]: 무작위 바이트, [`dylib`]: 공유 라이브러리 불러오기, [`locale`]: 사용자 로캘 이름
 
 #[cfg(not(target_os = "linux"))]
 compile_error!("Let Me Prompt는 지금 리눅스만 지원합니다 (src/platform에 그 OS 구현이 없음)");
@@ -18,6 +18,7 @@ compile_error!("Let Me Prompt는 지금 리눅스만 지원합니다 (src/platfo
 pub mod dylib;
 pub mod fs;
 pub mod ipc;
+pub mod locale;
 pub mod process;
 pub mod random;
 pub mod stdio;
