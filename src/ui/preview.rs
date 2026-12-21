@@ -1551,9 +1551,10 @@ impl Preview {
         }
         if painted > 0 {
             self.view.queue_draw();
-            if done {
-                self.log_tags(&buffer);
-            }
+        }
+        // 마지막 걸음은 칠한 줄이 없어도 기록한다: 앞 걸음이 예산에 걸려 끊겼으면 그 걸음들이 칠한 것이 아직 기록되지 않았다.
+        if done {
+            self.log_tags(&buffer);
         }
         if crate::logging::enabled() && painted > 0 {
             crate::logging::log(&format!(
