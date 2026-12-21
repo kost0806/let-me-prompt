@@ -188,6 +188,7 @@
           <li><span class="ko">제목, 굵게·기울임, 인라인 코드, 코드 블록</span><span class="en">Headings, bold/italic, inline code, code blocks</span></li>
           <li><span class="ko">목록과 체크박스 (상자를 누르면 체크)</span><span class="en">Lists and checkboxes (click the box to toggle)</span></li>
           <li><span class="ko">GFM 표 렌더링</span><span class="en">GFM tables drawn as a grid</span></li>
+          <li><span class="ko">상단 바 표 버튼으로 열·행 수를 골라 빈 표 삽입. 표 안에서 <kbd>Tab</kbd>으로 칸 이동, <kbd>Enter</kbd>로 행 추가, 표 옆 막대로 행·열 추가·삭제</span><span class="en">Insert an empty table from the top-bar table button by picking columns and rows; inside a table, <kbd>Tab</kbd> moves between cells, <kbd>Enter</kbd> adds a row, and a small bar beside it adds or deletes rows and columns</span></li>
           <li><span class="ko">밝은·어두운 테마 (시스템 설정을 따르거나 직접 선택)</span><span class="en">Light and dark themes (follow the system or pick one)</span></li>
           <li><span class="ko">상태 표시줄 왼쪽에 <code>마크다운 · 12줄 · 340자</code>, 글을 선택하면 <code>(선택 25자)</code>도 (공백은 세고 줄바꿈은 세지 않음)</span><span class="en">Line and character counts on the left of the hint bar (<code>마크다운 · 12줄 · 340자</code>), plus the selection's count when text is selected (spaces count, line breaks do not)</span></li>
         </ul>
@@ -472,7 +473,8 @@
           <tr><td><kbd>Ctrl+O</kbd></td><td><span class="ko">파일 삽입: 선택한 파일의 경로 한 줄과 내용 코드 블록을 커서 위치에</span><span class="en">Insert a file: its path and a code block with its contents, at the cursor</span></td></tr>
           <tr><td><kbd>Ctrl+Shift+O</kbd> <kbd>Ctrl+Shift+V</kbd></td><td><span class="ko">파일을 반대 방식으로 넣기 (기본 설정이면 <code>@/경로</code> 참조만)</span><span class="en">Insert files the other way (with default settings, just the <code>@/path</code> reference)</span></td></tr>
           <tr><td><kbd>@</kbd> + <span class="ko">글자</span><span class="en">letters</span></td><td><span class="ko">작업 폴더의 파일 경로 선택: <kbd>↑</kbd>/<kbd>↓</kbd> 선택, <kbd>Enter</kbd>·<kbd>Tab</kbd> 넣기, <kbd>Esc</kbd> 목록만 닫기</span><span class="en">Pick a file path from the working directory: <kbd>↑</kbd>/<kbd>↓</kbd> to choose, <kbd>Enter</kbd> or <kbd>Tab</kbd> to insert, <kbd>Esc</kbd> closes just the list</span></td></tr>
-          <tr><td><kbd>Tab</kbd> <kbd>Shift+Tab</kbd></td><td><span class="ko">들여쓰기·내어쓰기</span><span class="en">Indent / outdent</span></td></tr>
+          <tr><td><kbd>Tab</kbd> <kbd>Shift+Tab</kbd></td><td><span class="ko">들여쓰기·내어쓰기 (표 안에서는 다음·이전 칸, 마지막 칸의 <kbd>Tab</kbd>은 행 추가)</span><span class="en">Indent / outdent (inside a table: next / previous cell; <kbd>Tab</kbd> in the last cell adds a row)</span></td></tr>
+          <tr><td><kbd>Enter</kbd> <span class="ko">(표 안)</span><span class="en">(in a table)</span></td><td><span class="ko">아래에 행 추가. 빈 마지막 행에서는 표를 끝냄</span><span class="en">Add a row below; on an empty last row, end the table</span></td></tr>
         </tbody>
       </table>
     </div>
