@@ -1,9 +1,9 @@
-Let Me Prompt(`lmp`) {{tag}}: macOS와 Windows에서도 쓸 수 있고, 한국어 말고 다른 언어의 입력기와 자판에서도 글자와 단축키가 어긋나지 않는 버전입니다.
+Let Me Prompt(`lmp`) {{tag}}: macOS와 Windows에서도 쓸 수 있고(베타), 한국어 말고 다른 언어의 입력기와 자판에서도 글자와 단축키가 어긋나지 않는 버전입니다.
 
 ## 새 기능
-- **macOS 지원** (Apple Silicon): `brew install gtk4` 뒤에 아래처럼 설치합니다. 단축키는 `Ctrl` 대신 `⌘`로 누르고 화면에도 `⌘`로 보입니다
+- **macOS 지원, 베타** (Apple Silicon): `brew install gtk4` 뒤에 아래처럼 설치합니다. 단축키는 `Ctrl` 대신 `⌘`로 누르고 화면에도 `⌘`로 보입니다
   (`⌘+Enter`로 저장하고 닫기). Intel 맥은 소스로 설치할 수 있습니다.
-- **Windows 지원** (Windows 10 이상, x86_64): GTK가 함께 든 zip을 풀고 `lmp.exe --install`을 실행하면 됩니다. 관리자 권한이 필요 없고,
+- **Windows 지원, 베타** (Windows 10 이상, x86_64): GTK가 함께 든 zip을 풀고 `lmp.exe --install`을 실행하면 됩니다. 관리자 권한이 필요 없고,
   시작 메뉴 항목을 만들고, 물어본 뒤 사용자 환경 변수 `VISUAL`과 `PATH`를 바꿉니다. 창은 마우스가 있는 모니터 가운데에 뜹니다.
 - **사용자 언어에 맞는 글꼴**: 본문 글꼴을 사용자 언어로 고릅니다. 전에는 늘 한국어 글꼴이 먼저라 일본어·중국어 한자가 한국어 모양으로 보였습니다.
 - **라틴 글자가 없는 자판의 단축키**: 러시아어처럼 라틴 글자가 없는 자판에서도 `Ctrl+F` 같은 단축키가 같은 자리 글쇠로 동작합니다.
@@ -47,12 +47,12 @@ Expand-Archive lmp-x86_64-windows.zip lmp-windows
 
 ---
 
-Let Me Prompt (`lmp`) {{tag}} runs on macOS and Windows too, and no longer trips over input methods and keyboard layouts other than Korean.
+Let Me Prompt (`lmp`) {{tag}} runs on macOS and Windows too (beta), and no longer trips over input methods and keyboard layouts other than Korean.
 
 ## New
-- **macOS** (Apple Silicon): run `brew install gtk4`, then install as below. Shortcuts use `⌘` instead of `Ctrl` and are shown that way
+- **macOS, beta** (Apple Silicon): run `brew install gtk4`, then install as below. Shortcuts use `⌘` instead of `Ctrl` and are shown that way
   (`⌘+Enter` saves and closes). On an Intel Mac, install from source.
-- **Windows** (Windows 10 or newer, x86_64): unpack the zip, which includes GTK, and run `lmp.exe --install`. No administrator rights needed. It adds a
+- **Windows, beta** (Windows 10 or newer, x86_64): unpack the zip, which includes GTK, and run `lmp.exe --install`. No administrator rights needed. It adds a
   Start menu entry and, after asking, sets your `VISUAL` and `PATH` user variables. The window opens in the middle of the monitor your mouse is on.
 - **Fonts that match your language**: the text font now follows your locale. Korean fonts used to come first for everyone, so Japanese and Chinese
   characters appeared in their Korean forms.

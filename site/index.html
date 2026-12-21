@@ -7,9 +7,9 @@
 <meta name="referrer" content="no-referrer">
 <title data-ko="Let Me Prompt (lmp) · 터미널 에이전트를 위한 팝업 마크다운 에디터" data-en="Let Me Prompt (lmp) · A pop-up Markdown editor for terminal agents">Let Me Prompt (lmp) · 터미널 에이전트를 위한 팝업 마크다운 에디터</title>
 <meta name="description" data-i18n="content"
-  data-ko-content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 GTK4 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 삽입, @ 경로 자동 완성, 찾기·바꾸기, 프롬프트 기록. 리눅스·macOS·Windows."
-  data-en-content="A lightweight GTK4 Markdown editor that pops up when you press Ctrl+G in Claude Code or Codex CLI. Live preview, syntax highlighting, file insert, @ path completion, find and replace, prompt history. For Linux, macOS and Windows."
-  content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 GTK4 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 삽입, @ 경로 자동 완성, 찾기·바꾸기, 프롬프트 기록. 리눅스·macOS·Windows.">
+  data-ko-content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 GTK4 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 삽입, @ 경로 자동 완성, 찾기·바꾸기, 프롬프트 기록. 리눅스, macOS·Windows(베타)."
+  data-en-content="A lightweight GTK4 Markdown editor that pops up when you press Ctrl+G in Claude Code or Codex CLI. Live preview, syntax highlighting, file insert, @ path completion, find and replace, prompt history. For Linux, with macOS and Windows in beta."
+  content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 GTK4 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 삽입, @ 경로 자동 완성, 찾기·바꾸기, 프롬프트 기록. 리눅스, macOS·Windows(베타).">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1e1e22" media="(prefers-color-scheme: dark)">
@@ -19,7 +19,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Let Me Prompt">
 <meta property="og:title" content="Let Me Prompt (lmp)">
-<meta property="og:description" content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 삽입, @ 경로 자동 완성, 찾기·바꾸기, 프롬프트 기록. 리눅스·macOS·Windows.">
+<meta property="og:description" content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 삽입, @ 경로 자동 완성, 찾기·바꾸기, 프롬프트 기록. 리눅스, macOS·Windows(베타).">
 <meta property="og:url" content="https://kost0806.github.io/let-me-prompt/">
 <meta property="og:image" content="https://kost0806.github.io/let-me-prompt/img/og.png">
 <meta property="og:image:width" content="1200">
@@ -29,7 +29,7 @@
 <meta property="og:locale:alternate" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Let Me Prompt (lmp)">
-<meta name="twitter:description" content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 마크다운 편집 창. 리눅스·macOS·Windows.">
+<meta name="twitter:description" content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 마크다운 편집 창. 리눅스, macOS·Windows(베타).">
 <meta name="twitter:image" content="https://kost0806.github.io/let-me-prompt/img/og.png">
 <meta name="twitter:image:alt" content="Let Me Prompt 편집 창: 제목, 체크박스, 코드, 표가 렌더링된 마크다운 문서">
 
@@ -84,7 +84,7 @@
         <span class="pill"><span class="ko">최신 릴리스</span><span class="en">Latest release</span></span>
         <a class="ver" href="https://github.com/kost0806/let-me-prompt/releases/tag/v0.4.1">v0.4.1</a>
         <span aria-hidden="true">·</span>
-        <span class="ko">리눅스 · macOS · Windows</span><span class="en">Linux · macOS · Windows</span>
+        <span class="ko">리눅스 · macOS(베타) · Windows(베타)</span><span class="en">Linux · macOS (beta) · Windows (beta)</span>
       </p>
       <h1>
         <span class="ko">긴 프롬프트는<br><span class="accent">팝업 창</span>에서 편하게</span>
@@ -488,8 +488,8 @@
     <p class="eyebrow"><span class="ko">설치</span><span class="en">Install</span></p>
     <h2><span class="ko">실행 파일을 다운로드해 <code>--install</code></span><span class="en">Download the binary, then <code>--install</code></span></h2>
     <p class="section-lead">
-      <span class="ko">아래 단계는 x86_64 리눅스 기준입니다. <a href="#install-macos">macOS</a>와 <a href="#install-windows">Windows</a>는 따로 있습니다. 사용자 폴더에만 설치하므로 관리자 권한이 필요 없습니다.</span>
-      <span class="en">The steps below are for x86_64 Linux; see <a href="#install-macos">macOS</a> and <a href="#install-windows">Windows</a> for those. Everything goes into your home directory; no administrator rights needed.</span>
+      <span class="ko">아래 단계는 x86_64 리눅스 기준입니다. 베타인 <a href="#install-macos">macOS</a>와 <a href="#install-windows">Windows</a>는 따로 있습니다. 사용자 폴더에만 설치하므로 관리자 권한이 필요 없습니다.</span>
+      <span class="en">The steps below are for x86_64 Linux; <a href="#install-macos">macOS</a> and <a href="#install-windows">Windows</a> are in beta and have their own steps. Everything goes into your home directory; no administrator rights needed.</span>
     </p>
     <div class="install-grid">
       <ol class="steps">
@@ -582,7 +582,7 @@ if test -n "$WAYLAND_DISPLAY$DISPLAY"; set -gx VISUAL "$HOME/.local/bin/lmp-note
       </ol>
       <div class="side">
         <div class="card" id="install-macos">
-          <h3>macOS</h3>
+          <h3>macOS<span class="tag"><span class="ko">베타</span><span class="en">Beta</span></span></h3>
           <p><span class="ko">Apple Silicon용 실행 파일입니다. GTK는 Homebrew의 것을 씁니다. Intel 맥은 소스로 설치하세요.</span>
             <span class="en">The binary is for Apple Silicon and uses GTK from Homebrew. On an Intel Mac, install from source.</span></p>
           <div class="code flush">
@@ -600,7 +600,7 @@ chmod +x lmp-aarch64-macos
             <span class="en">Shortcuts use <kbd>⌘</kbd> instead of <kbd>Ctrl</kbd> (<kbd>⌘+Enter</kbd> saves and closes).</span></p>
         </div>
         <div class="card" id="install-windows">
-          <h3>Windows</h3>
+          <h3>Windows<span class="tag"><span class="ko">베타</span><span class="en">Beta</span></span></h3>
           <p><span class="ko">Windows 10 이상, x86_64용입니다. GTK가 함께 들어 있어 따로 설치할 것이 없습니다. PowerShell에서:</span>
             <span class="en">For x86_64 Windows 10 or newer. GTK is included, so there is nothing else to install. In PowerShell:</span></p>
           <div class="code flush">
@@ -653,14 +653,14 @@ alias codex='VISUAL="$HOME/.local/bin/lmp" codex'</pre>
 <section id="requirements">
   <div class="wrap">
     <p class="eyebrow"><span class="ko">요구 사항</span><span class="en">Requirements</span></p>
-    <h2><span class="ko">리눅스에서 만들고, macOS와 Windows에서도</span><span class="en">Built on Linux, also for macOS and Windows</span></h2>
+    <h2><span class="ko">리눅스에서 만들고, macOS와 Windows는 베타로</span><span class="en">Built on Linux, in beta on macOS and Windows</span></h2>
     <div class="req">
       <div class="card">
         <h3><span class="ko">운영 체제</span><span class="en">Operating system</span></h3>
         <ul>
           <li><span class="ko">1순위: GNOME Wayland</span><span class="en">First: GNOME Wayland</span></li>
           <li><span class="ko">2순위: 리눅스 X11</span><span class="en">Second: Linux X11</span></li>
-          <li><span class="ko">3순위: macOS (Apple Silicon), Windows 10 이상 (x86_64)</span><span class="en">Third: macOS (Apple Silicon), Windows 10 or newer (x86_64)</span></li>
+          <li><span class="ko">베타: macOS (Apple Silicon), Windows 10 이상 (x86_64)</span><span class="en">Beta: macOS (Apple Silicon), Windows 10 or newer (x86_64)</span></li>
         </ul>
       </div>
       <div class="card">

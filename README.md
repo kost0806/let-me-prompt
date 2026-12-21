@@ -7,13 +7,13 @@ Claude Code, Codex CLI 같은 터미널 에이전트의 외부 에디터(`$VISUA
 프롬프트를 쓸 수 있습니다. 창을 닫으면 저장되고 터미널 입력창으로 돌아갑니다.
 
 파일에는 언제나 직접 친 마크다운 원문이 그대로 저장됩니다. 한국어·일본어·중국어·베트남어처럼 글자를 조합하는 입력기로도
-글자가 빠지거나 두 번 들어가지 않게 만들었습니다. 리눅스(GNOME)를 기준으로 만들었고 macOS와 Windows에서도 돌아갑니다.
+글자가 빠지거나 두 번 들어가지 않게 만들었습니다. 리눅스(GNOME)를 기준으로 만들었고 macOS와 Windows는 베타입니다.
 
 ## 지원 환경
 
 - **1순위: GNOME Wayland** (Mutter + ibus)
 - 2순위: Linux X11
-- 3순위: **macOS**(Apple Silicon, Homebrew의 GTK), **Windows 10 이상**(x86_64, GTK가 함께 들어 있음)
+- 베타: **macOS**(Apple Silicon, Homebrew의 GTK), **Windows 10 이상**(x86_64, GTK가 함께 들어 있음)
 - 리눅스는 **GTK 4.14 이상**: Ubuntu 24.04, Fedora 40, Debian 13 이상. libadwaita는 쓰지 않습니다.
 - 앱 화면의 글은 한국어입니다.
 - 화면이 없는 곳(SSH 등)에서는 편집 창 대신 다른 에디터로 넘깁니다 (아래 "화면이 없을 때").
@@ -54,7 +54,7 @@ GitHub Actions가 빌드한 파일인지. sha256 파일은 같은 곳에서 함�
 
 ### macOS
 
-Homebrew의 GTK가 필요합니다. 미리 빌드한 실행 파일은 Apple Silicon용입니다. Intel 맥에서는 소스로 설치하세요.
+베타입니다. Homebrew의 GTK가 필요합니다. 미리 빌드한 실행 파일은 Apple Silicon용입니다. Intel 맥에서는 소스로 설치하세요.
 
 ```sh
 brew install gtk4
@@ -77,7 +77,7 @@ chmod +x lmp-aarch64-macos && ./lmp-aarch64-macos --install
 
 ### Windows
 
-[Releases](https://github.com/kost0806/let-me-prompt/releases)에서 `lmp-x86_64-windows.zip`을 받아 풀고, 푼 폴더에서
+베타입니다. [Releases](https://github.com/kost0806/let-me-prompt/releases)에서 `lmp-x86_64-windows.zip`을 받아 풀고, 푼 폴더에서
 터미널을 열어 실행합니다. GTK가 함께 들어 있어 따로 설치할 것이 없고 관리자 권한도 필요 없습니다.
 
 ```powershell
