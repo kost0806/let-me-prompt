@@ -282,6 +282,10 @@ pub struct Preview {
     images: Rc<ImageThumbs>,
     /// "이미지를 찾을 수 없음" 자리 (줄 아래 여백).
     note_tag: gtk::TextTag,
+    /// 격자 편집 중 커서가 있는 숨긴 표 줄의 조합 글자 크기 태그 (D67, [`Self::place_ime_tag`]).
+    ime_tag: gtk::TextTag,
+    /// `ime_tag`에 넣은 글자 크기 (Pango 단위 크기, 절대 크기인가): 본문 글꼴이 바뀌면 다시 넣는다.
+    ime_font: Cell<Option<(i32, bool)>>,
     /// 원문 상태 표의 칸 여백 캐시 (`Table::key` → 줄별 여백). 여백은 줄 기준 바이트라 열쇠가 줄 앞 접두까지 가려야 한다
     /// (`TableBuilder::finish`).
     raw_pads: RefCell<HashMap<u64, Rc<Vec<Pads>>>>,
@@ -414,6 +418,10 @@ impl Preview {
         let note_tag = gtk::TextTag::new(Some("lmp-img-note"));
         note_tag.set_pixels_below_lines(image_thumbs::NOTE_H);
         buffer.tag_table().add(&note_tag);
+        // 숨김 배율(×0.02)을 되돌리는 배율과 그만큼 줄인 글자 크기(`place_ime_tag`가 넣음): 줄 글자는 그대로이고 조합 글자만 작다.
+        let ime_tag = gtk::TextTag::new(Some("lmp-grid-ime"));
+        ime_tag.set_scale(1.0 / HIDDEN_SCALE);
+        buffer.tag_table().add(&ime_tag);
         let images = ImageThumbs::new(opts.doc_dir);
         images.set_scale(view.scale_factor());
         let this = Rc::new_cyclic(|me| Self {
@@ -454,6 +462,8 @@ impl Preview {
             blocks: RefCell::new(BlockCache::default()),
             images: images.clone(),
             note_tag,
+            ime_tag,
+            ime_font: Cell::new(None),
             raw_pads: RefCell::new(HashMap::new()),
             height_tags: RefCell::new(HashMap::new()),
             fold_tags: RefCell::new(HashMap::new()),
@@ -500,6 +510,9 @@ impl Preview {
                 if let Some(p) = w.upgrade() {
                     if s.is_empty() {
                         p.schedule(); // 조합이 끝났다: 미뤄 둔 다시 칠하기 (MD-R5)
+                    } else if p.grid.borrow().is_some() {
+                        // 격자 편집 중: 조합 글자로 칸 크기를 다시 잰다 (D67).
+                        p.schedule();
                     } else if !p.state.composing() && p.scheduled.get() {
                         // 조합 시작인데 다시 칠하기가 밀려 있다 (예: 클릭 직후 바로 한글 입력):
                         // 지금 칠해 커서 줄을 원문으로 만든 뒤 고정한다.
@@ -1147,7 +1160,12 @@ impl Preview {
 
     fn render(&self) {
         // MD-R5: 조합 중에는 다시 칠하지 않는다 (조합 중인 줄 레이아웃 고정). 조합이 끝나면 다시 예약된다.
-        if self.state.composing() {
+        // 격자 편집 중은 예외다 (D67): 커서 줄은 숨긴 원문 줄이라 칠해도 화면의 줄 모양이 바뀌지 않고, 격자는 확정된 글자와
+        // 조합 중인 글자로 칸 크기를 다시 재야 한다. GNOME Wayland(mutter + ibus)는 음절을 확정하며 다음 조합을 같은 때 보내
+        // 단어를 다 칠 때까지 조합이 끝나지 않는다. 그동안 칠하지 않으면 확정이 비운 받침 줄(머리글) 상태(`after_edit`)가
+        // 채워지지 않아 격자가 통째로 사라졌고, 본문 칸은 늘지 않고 칸 안에서 줄바꿈되었다.
+        let composing = self.state.composing();
+        if composing && self.grid.borrow().is_none() {
             return;
         }
         let t0 = Instant::now();
@@ -1178,12 +1196,24 @@ impl Preview {
         let sel = buffer.iter_at_mark(&buffer.selection_bound());
         let (l0, l1) = (ins.line().max(0) as usize, sel.line().max(0) as usize);
         // 격자 편집 (TBL-5, D66): 선택 두 끝이 같은 격자 표 안이면 표를 원문으로 바꾸지 않는다 (원문 줄 없음).
-        let grid = if self.read_only {
+        let ins_byte = ins.line_index().max(0) as usize;
+        let mut grid = if self.read_only {
             None
         } else {
-            Self::grid_state(&inner, l0, ins.line_index().max(0) as usize, l1)
+            Self::grid_state(&inner, l0, ins_byte, l1)
         };
-        let raw = if self.read_only || grid.is_some() {
+        // 조합 중이면 조합 글자를 활성 칸 크기에 넣는다 (D67): 확정 전에도 칸이 늘어난다.
+        if composing
+            && let Some(g) = grid.as_mut()
+            && l0 == g.line
+            && g.span.start <= ins_byte
+            && ins_byte <= g.span.end
+        {
+            let pre = self.state.preedit.borrow().clone();
+            g.active.preedit = Some((ins_byte - g.span.start, pre));
+        }
+        // 조합 중에는 원문 줄로 바꾸지 않는다 (MD-R5): 확정으로 격자 편집을 할 수 없게 되더라도 조합이 끝난 뒤에 바꾼다.
+        let raw = if self.read_only || grid.is_some() || composing {
             0..0
         } else {
             inner.analysis.raw_lines(l0.min(l1), l0.max(l1))
@@ -1194,8 +1224,16 @@ impl Preview {
         if grid_moved {
             match &grid {
                 Some(g) => crate::logging::log(&format!(
-                    "격자 편집: 줄 {} 칸 ({}, {}) {:?}",
-                    g.line, g.active.row, g.active.col, g.active.raw
+                    "격자 편집: 줄 {} 칸 ({}, {}) {:?}{}",
+                    g.line,
+                    g.active.row,
+                    g.active.col,
+                    g.active.raw,
+                    g.active
+                        .preedit
+                        .as_ref()
+                        .map(|(k, p)| format!(" 조합 {p:?} @{k}"))
+                        .unwrap_or_default()
                 )),
                 None => crate::logging::log("격자 편집: 끝"),
             }
@@ -1393,13 +1431,16 @@ impl Preview {
         inner.raw = raw;
         drop(inner);
         // 커서가 격자 표의 칸 밖(파이프·여백·구분 줄: 실행 취소·찾기·GTK 키 이동 뒤)이면 칸 안으로 (선택이 없을 때만).
+        // 조합 중에는 옮기지 않는다: 커서를 옮기면 입력기가 조합을 놓친다 (조합 중 커서는 친 자리라 칸 안이다).
         if let Some((l, b)) = grid.as_ref().and_then(|g| g.snap)
             && !buffer.has_selection()
+            && !composing
             && let Some(it) = buffer.iter_at_line_index(l as i32, b as i32)
         {
             crate::logging::log(&format!("격자 편집: 커서를 칸 안으로 {l}:{b}"));
             buffer.place_cursor(&it);
         }
+        self.place_ime_tag(&buffer, grid.as_ref().map(|g| g.line));
         if self.sweep.get().is_some() {
             self.schedule_sweep();
         }
@@ -2311,6 +2352,7 @@ impl Preview {
                 col: g.cell,
                 raw: texts[g.line][g.span.clone()].to_string(),
                 start: g.span.start as u32,
+                preedit: None,
             },
             line,
             span: g.span,
@@ -2630,6 +2672,56 @@ impl Preview {
         }
     }
 
+    /// 격자 편집 중이면 커서가 있는 숨긴 표 줄(`line`)에만 조합 글자 크기 태그를 두고, 아니면 뗀다 (D67).
+    ///
+    /// GTK(4.14 `add_preedit_attrs`)는 조합 글자에 줄의 글꼴(`style->font`)만 넣고 배율(`font_scale`)은 넣지 않아, 숨긴 줄
+    /// (×[`HIDDEN_SCALE`])에서도 조합 글자가 제 크기로 놓였다: 줄이 높아져 아래 글이 내려가고, 입력기가 준 모양
+    /// (ibus-hangul: 검은 바탕 흰 글자)이 표 위에 보였다. 이 태그는 배율을 되돌리고(×50) 글자 크기를 그만큼 줄인다(×0.02):
+    /// 줄 글자는 크기가 같고(0.02×50은 정확히 1.0, 줄인 크기는 Pango처럼 정수로 버린다) 조합 글자만 작아진다.
+    fn place_ime_tag(&self, buffer: &gtk::TextBuffer, line: Option<usize>) {
+        let tag = &self.ime_tag;
+        if let Some(desc) = self.view.pango_context().font_description() {
+            let key = (desc.size(), desc.is_size_absolute());
+            if key.0 > 0 && self.ime_font.get() != Some(key) {
+                self.ime_font.set(Some(key));
+                let mut small = gtk::pango::FontDescription::new();
+                let size = f64::from(key.0) * HIDDEN_SCALE;
+                if key.1 {
+                    small.set_absolute_size(size);
+                } else {
+                    small.set_size(size as i32);
+                }
+                tag.set_font_desc(Some(&small));
+            }
+        }
+        // 줄인 글자 크기 없이 배율만 넣으면 숨긴 줄 글자가 제 크기가 된다.
+        let want = line
+            .filter(|_| self.ime_font.get().is_some())
+            .and_then(|l| {
+                let s = buffer.iter_at_line(l as i32)?;
+                let mut e = s;
+                e.forward_line(); // 마지막 줄이면 버퍼 끝
+                Some((s.offset(), e.offset()))
+            });
+        let mut it = buffer.start_iter();
+        let present = it.starts_tag(Some(tag)) || it.forward_to_tag_toggle(Some(tag));
+        let single = present.then(|| {
+            let s = it.offset();
+            it.forward_to_tag_toggle(Some(tag));
+            let e = it.offset();
+            (!it.forward_to_tag_toggle(Some(tag))).then_some((s, e))
+        });
+        if (!present && want.is_none()) || (want.is_some() && single.flatten() == want) {
+            return;
+        }
+        if present {
+            buffer.remove_tag(tag, &buffer.start_iter(), &buffer.end_iter());
+        }
+        if let Some((s, e)) = want {
+            buffer.apply_tag(tag, &buffer.iter_at_offset(s), &buffer.iter_at_offset(e));
+        }
+    }
+
     /// 줄의 태그를 모두 뗀다 (버퍼의 태그는 모두 프리뷰 것).
     ///
     /// `gtk_text_buffer_remove_all_tags`는 범위 안 태그 경계를 `forward_to_tag_toggle(NULL)`로 찾는데, 태그를 정하지 않은
@@ -2659,7 +2751,7 @@ impl Preview {
             .iter()
             .chain(self.tags.values())
             .chain(self.blank_tag.iter())
-            .chain(std::iter::once(&self.note_tag))
+            .chain([&self.note_tag, &self.ime_tag])
             .chain(pools.iter().flat_map(|p| p.values()));
         for t in all {
             let mut it = *start;
