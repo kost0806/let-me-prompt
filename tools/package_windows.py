@@ -147,6 +147,8 @@ def main():
     a.add_argument("--out", type=Path, required=True)
     a.add_argument("--run", default="", help="윈도우 도구 앞에 붙일 명령 (리눅스에서 wine)")
     a = a.parse_args()
+    for s in (sys.stdout, sys.stderr):
+        s.reconfigure(encoding="utf-8")  # 윈도우 콘솔 코드 페이지에는 한글이 없을 수 있다
     prefix = a.prefix.resolve()
     bin_dir = prefix / "bin"
 

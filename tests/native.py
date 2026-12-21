@@ -28,7 +28,9 @@ WIN = os.name == "nt"
 
 if WIN:
     user32 = ctypes.WinDLL("user32", use_last_error=True)
-    VK = {"Enter": 0x0D, "Tab": 0x09, "Esc": 0x1B, "BackSpace": 0x08, "End": 0x23, "Home": 0x24, "Up": 0x26, "Down": 0x28}
+    VK = {"Enter": 0x0D, "Tab": 0x09, "Esc": 0x1B, "BackSpace": 0x08, "End": 0x23, "Home": 0x24, "Up": 0x26, "Down": 0x28,
+          "F4": 0x73}
+    CLOSE = ["Alt+F4"]
     MOD = {"Ctrl": 0x11, "Shift": 0x10, "Alt": 0x12}
     EXTENDED = {0x23, 0x24, 0x26, 0x28}
 
@@ -95,6 +97,7 @@ elif MAC:
     cg.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
     cg.CGDisplayBounds.restype = Rect
     cg.CGDisplayBounds.argtypes = [ctypes.c_uint32]
+    CLOSE = ["Ctrl+w", "Ctrl+q"]  # ⌘W, ⌘Q
     # US 자판의 글쇠 번호
     CODE = {**dict(zip("asdfhgzxcv", range(10))), "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "o": 31,
             "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46, " ": 49, "Enter": 36, "Tab": 48,
@@ -261,15 +264,24 @@ def w_discard(t):
     same(e.content(), "keep")
 
 
-def w_bold_undo(t):
+def w_undo(t):
     e = Editor(t, "word").ready()
-    send("Ctrl+a", "Ctrl+b", "Ctrl+Enter")
+    send("Ctrl+a", "t:new", "Ctrl+Enter")
     e.end()
-    same(e.content(), "**word**")
+    same(e.content(), "new")
     e = Editor(t, "word").ready()
-    send("Ctrl+a", "Ctrl+b", "Ctrl+z", "Ctrl+Enter")
+    send("Ctrl+End", "t:x", "Ctrl+z", "Ctrl+Enter")
     e.end()
     same(e.content(), "word")
+
+
+def w_close(t):
+    """OS의 창 닫기·종료 글쇠도 저장하고 닫는다 (EXIT-1)."""
+    for keys in CLOSE:
+        e = Editor(t, "").ready()
+        send("t:bye", keys)
+        e.end()
+        same(e.content(), "bye")
 
 
 def w_sample(t):
@@ -334,8 +346,24 @@ def w_settings(t):
     if "이미 떠 있음" not in log.read_text("utf-8", "replace"):
         raise Fail("설정 창이 둘 떴음")
     click_center()
-    send("Esc")
+    send(CLOSE[0])
     e.end()
+
+
+def w_renderers(t):
+    """렌더러마다 글자가 잘리지 않는지 볼 화면과 시작 시간 (D24, D69). 빈 값은 GTK가 고르게 둔 것."""
+    for name in ("cairo", "gl", ""):
+        ms = []
+        for i in range(4):
+            e = Editor(t, SAMPLE, env={"GSK_RENDERER": name, "GSK_DEBUG": "renderer"})
+            e.wait_log("첫 프레임", 60)
+            ms.append(float(re.search(r"첫 프레임: main 이후 ([0-9.]+)ms", e.text())[1]))
+            if i == 0:
+                e.ready().shot(f"renderer-{name or 'default'}")
+                used = re.findall(r"Using renderer '(\w+)'", e.text())
+            e.p.terminate()
+            e.p.wait(15)
+        print(f"  렌더러 {name or '(GTK 기본)'} → {used}: 첫 프레임 {ms}ms", flush=True)
 
 
 def w_no_screen(t):
@@ -347,7 +375,8 @@ def w_no_screen(t):
     same(e.content(), "x+fallback")
 
 
-WINDOW = [w_save, w_discard, w_bold_undo, w_sample, w_clipboard, w_image, w_stdout, w_settings, w_no_screen]
+WINDOW = [w_save, w_discard, w_undo, w_close, w_sample, w_clipboard, w_image, w_stdout, w_settings, w_no_screen,
+          w_renderers]
 
 
 # --- 설치·삭제 --------------------------------------------------------------------------------
