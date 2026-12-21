@@ -24,10 +24,11 @@ use crate::preview::{
     lines_from_lengths, split_lines,
 };
 use crate::syntax::Tok;
+use crate::table_edit;
 use crate::theme::Palette;
 
 use super::behavior::EditState;
-use super::blocks::{BlockCache, BlockColors, BlockView, FontBase};
+use super::blocks::{Active, BlockCache, BlockColors, BlockView, CellEdit, FontBase};
 use super::image_thumbs::{self, ImageThumbs};
 use super::textview::LmpTextView;
 
@@ -123,6 +124,15 @@ impl Colors {
                 head_bg: rgba(p.table_head_bg),
                 muted: rgba(p.muted),
                 find: rgba(p.find_match),
+                // 편집 영역 선택과 같은 색 (theme.rs `textview.lmp-editor > text > selection`). 캐럿은 GTK가 그리는 편집 영역
+                // 캐럿처럼 글자 색 (GTK 4.14는 TextView 노드의 `caret-color`를 쓴다: 기본값 = 글자 색).
+                sel: {
+                    let mut c = rgba(p.accent);
+                    c.set_alpha(0.25);
+                    c
+                },
+                caret: rgba(p.text),
+                preedit_bg: rgba(p.preedit_bg),
             },
         }
     }
@@ -132,8 +142,29 @@ impl Colors {
 type Pads = Vec<(u32, u32, i32)>;
 /// 블록에 칠할 찾기 결과 ([`super::blocks::Marks`]).
 type BlockMarks = Vec<(usize, Range<u32>)>;
-/// 그릴 블록 (표시물, x, y, 찾기 결과): 코드 블록 배경을 다 칠한 뒤 그린다 (`paint`).
-type BlockDraw = (Rc<dyn BlockView>, f32, f32, Option<BlockMarks>);
+/// 그릴 블록 (표시물, x, y, 찾기 결과, 격자 편집 상태): 코드 블록 배경을 다 칠한 뒤 그린다 (`paint`).
+type BlockDraw = (
+    Rc<dyn BlockView>,
+    f32,
+    f32,
+    Option<BlockMarks>,
+    Option<CellEdit>,
+);
+
+/// 격자 편집 (TBL-5, D66): 커서(선택 두 끝)가 든 표와 활성 칸. 커서가 표 안이어도 표는 격자로 남고(원문으로 바꾸지 않음),
+/// 활성 칸만 원문 글자로 보인다. 버퍼 커서는 숨긴 표 줄(원문) 위에 있고, 캐럿은 격자 칸 안에 직접 그린다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GridEdit {
+    /// 표 줄 범위 (버퍼 줄).
+    lines: Range<usize>,
+    /// 활성 칸 (표 모델 행·열, 원문 글자, 줄 기준 시작 바이트).
+    active: Active,
+    /// 활성 칸이 있는 버퍼 줄과 칸 안 범위 (줄 기준 바이트, `table_edit::cell_span`).
+    line: usize,
+    span: Range<usize>,
+    /// 커서가 칸 밖(파이프·여백·구분 줄)이면 맞출 자리 (버퍼 줄, 바이트).
+    snap: Option<(usize, usize)>,
+}
 
 /// 칠할 찾기 결과 (EDIT-9, [`Preview::set_find_marks`]). 위치는 문서 처음부터 센 글자 수, 앞에서부터 차례.
 pub struct FindMarks {
@@ -298,6 +329,10 @@ pub struct Preview {
     find: RefCell<Option<Rc<FindMarks>>>,
     /// 코드 블록 접기 기준 줄 수 (MD-14, 0 = 끔). 열린 창에서도 바뀐다 (SET-7).
     fold_code: Cell<usize>,
+    /// 격자 편집 중인 표와 칸 (TBL-5). 지난번 칠하기(`render`)에서 정한 것.
+    grid: RefCell<Option<GridEdit>>,
+    /// 격자 칸을 눌러 끌기 시작한 원문 자리 (버퍼 줄, 바이트): 끄는 동안 그 칸 안에서 선택을 늘린다.
+    drag_from: Cell<Option<(usize, usize)>>,
     me: Weak<Self>,
 }
 
@@ -443,6 +478,8 @@ impl Preview {
             syntax_deferred: Cell::new(false),
             find: RefCell::new(None),
             fold_code: Cell::new(if opts.read_only { 0 } else { opts.fold_code }),
+            grid: RefCell::new(None),
+            drag_from: Cell::new(None),
             me: me.clone(),
         });
         this.set_palette(palette);
@@ -1140,11 +1177,37 @@ impl Preview {
         let ins = buffer.iter_at_mark(&buffer.get_insert());
         let sel = buffer.iter_at_mark(&buffer.selection_bound());
         let (l0, l1) = (ins.line().max(0) as usize, sel.line().max(0) as usize);
-        let raw = if self.read_only {
+        // 격자 편집 (TBL-5, D66): 선택 두 끝이 같은 격자 표 안이면 표를 원문으로 바꾸지 않는다 (원문 줄 없음).
+        let grid = if self.read_only {
+            None
+        } else {
+            Self::grid_state(&inner, l0, ins.line_index().max(0) as usize, l1)
+        };
+        let raw = if self.read_only || grid.is_some() {
             0..0
         } else {
             inner.analysis.raw_lines(l0.min(l1), l0.max(l1))
         };
+        let old_grid = self.grid.replace(grid.clone());
+        let grid_moved = old_grid.as_ref().map(|g| (&g.lines, &g.active))
+            != grid.as_ref().map(|g| (&g.lines, &g.active));
+        if grid_moved {
+            match &grid {
+                Some(g) => crate::logging::log(&format!(
+                    "격자 편집: 줄 {} 칸 ({}, {}) {:?}",
+                    g.line, g.active.row, g.active.col, g.active.raw
+                )),
+                None => crate::logging::log("격자 편집: 끝"),
+            }
+            if grid.is_some() != old_grid.is_some() {
+                // GTK 캐럿·선택은 숨긴 원문 줄 위에 그려진다: 격자 편집 중에는 CSS로 감춘다 (theme.rs `lmp-grid-edit`).
+                if grid.is_some() {
+                    self.view.add_css_class("lmp-grid-edit");
+                } else {
+                    self.view.remove_css_class("lmp-grid-edit");
+                }
+            }
+        }
         let old_raw = inner.raw.clone();
         let keyed = self.keyed_render.take();
         // 커서만 움직여 원문 줄이 바뀌면, 바뀌기 전 새 커서 줄이 보이던 화면 위치를 기억한다 (MD-R3).
@@ -1317,8 +1380,26 @@ impl Preview {
                 }
             }
         }
+        // 활성 칸이 바뀌면(칸 이동·칸 글자 바뀜) 그 표의 격자가 바뀐다 (원문 칸의 크기): 표 줄 자리를 다시 잡는다.
+        if grid_moved {
+            let mut lines: Vec<usize> = Vec::new();
+            for g in old_grid.iter().chain(grid.iter()) {
+                lines.extend(g.lines.start.min(n)..g.lines.end.min(n));
+            }
+            for line in lines {
+                painted += self.paint_line(&buffer, &mut inner, line, &raw) as usize;
+            }
+        }
         inner.raw = raw;
         drop(inner);
+        // 커서가 격자 표의 칸 밖(파이프·여백·구분 줄: 실행 취소·찾기·GTK 키 이동 뒤)이면 칸 안으로 (선택이 없을 때만).
+        if let Some((l, b)) = grid.as_ref().and_then(|g| g.snap)
+            && !buffer.has_selection()
+            && let Some(it) = buffer.iter_at_line_index(l as i32, b as i32)
+        {
+            crate::logging::log(&format!("격자 편집: 커서를 칸 안으로 {l}:{b}"));
+            buffer.place_cursor(&it);
+        }
         if self.sweep.get().is_some() {
             self.schedule_sweep();
         }
@@ -2172,6 +2253,12 @@ impl Preview {
             );
         }
         let accent = self.colors.borrow().accent;
+        let active = self
+            .grid
+            .borrow()
+            .as_ref()
+            .filter(|g| g.lines.start == unit.lines.start)
+            .map(|g| g.active.clone());
         self.blocks.borrow_mut().get(
             analysis,
             unit,
@@ -2179,7 +2266,187 @@ impl Preview {
             &base,
             &accent,
             avail,
+            active.as_ref(),
         )
+    }
+
+    /// 격자 편집 상태 (TBL-5): 선택 두 끝(`ins_line`·`sel_line`)이 같은 격자 표(D32로 원문인 큰 표, 리스트 항목 안 표 빼고) 안이면
+    /// 그 표와 커서가 든 칸.
+    fn grid_state(
+        inner: &Inner,
+        ins_line: usize,
+        ins_byte: usize,
+        sel_line: usize,
+    ) -> Option<GridEdit> {
+        let a = &inner.analysis;
+        let uid = a.block_unit_of(ins_line)?;
+        let u = a.unit(uid)?;
+        if u.kind != UnitKind::Table || !u.lines.contains(&sel_line) {
+            return None;
+        }
+        let table = a.table(u)?;
+        let texts: Vec<&str> = u
+            .lines
+            .clone()
+            .map(|l| {
+                a.line_bytes(l)
+                    .and_then(|r| inner.text.get(r))
+                    .unwrap_or("")
+            })
+            .collect();
+        if !table_edit::editable(&texts) {
+            return None;
+        }
+        let rel = ins_line - u.lines.start;
+        let g = table_edit::grid_cell(&texts, rel, ins_byte)?;
+        let row = table.row_of_line(u.lines.start + g.line)?;
+        let line = u.lines.start + g.line;
+        let snap = table_edit::snap(&texts, rel, ins_byte)
+            .filter(|&(l, b)| (l, b) != (rel, ins_byte))
+            .map(|(l, b)| (u.lines.start + l, b));
+        Some(GridEdit {
+            lines: u.lines.clone(),
+            active: Active {
+                row,
+                col: g.cell,
+                raw: texts[g.line][g.span.clone()].to_string(),
+                start: g.span.start as u32,
+            },
+            line,
+            span: g.span,
+            snap,
+        })
+    }
+
+    /// 격자 편집 중인 표의 줄 범위 (TBL-5). 표 안 키(ui/table_tools.rs)가 칸 이동 규칙을 쓸지 정한다.
+    /// 밀린 다시 칠하기가 있으면 먼저 한다 (방금 친 글자·새 행이 반영되게).
+    pub fn grid_editing(&self) -> Option<Range<usize>> {
+        if self.scheduled.get() && !self.state.composing() {
+            self.scheduled.set(false);
+            self.render();
+        }
+        self.grid.borrow().as_ref().map(|g| g.lines.clone())
+    }
+
+    /// 줄 `first`에서 시작하는 표 격자의 테두리 상자 (버퍼 좌표 x, y, 너비, 높이). 격자로 그려지지 않았으면 `None` (TBL-8 막대 자리).
+    pub fn table_box(&self, first: usize) -> Option<(i32, i32, i32, i32)> {
+        let inner = self.inner.try_borrow().ok()?;
+        let uid = inner.analysis.block_unit_of(first)?;
+        let unit = inner.analysis.unit(uid)?;
+        if unit.kind != UnitKind::Table || unit.lines.start != first {
+            return None;
+        }
+        let p = inner.applied.get(first)?.as_ref()?;
+        if p.block_h <= 0 || p.r.raw {
+            return None;
+        }
+        let b = self.block_for(&inner.analysis, uid, &p.r)?;
+        let (gx, gy, gw, gh) = b.grid_box()?;
+        let it = self.view.buffer().iter_at_line(first as i32)?;
+        let (top, _) = self.view.line_yrange(&it);
+        let x = self.view.iter_location(&it).x();
+        Some((
+            x + gx.round() as i32,
+            top + gy.round() as i32,
+            gw.round() as i32,
+            gh.round() as i32,
+        ))
+    }
+
+    /// 표 밖에서 `↑`·`↓`로 격자 표에 들어갈 자리 (TBL-5): 표 줄 `line`(들어갈 행)에서 버퍼 x좌표 `x` 아래 칸의 원문 위치.
+    /// 격자 편집할 수 없는 표(원문으로 보이는 큰 표, 리스트 항목 안 표)면 `None` (GTK 기본 이동).
+    pub fn grid_entry(&self, line: usize, x: i32) -> Option<(usize, u32)> {
+        let (first, texts) = self.grid_lines(line)?;
+        let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+        if !table_edit::editable(&refs) {
+            return None;
+        }
+        let inner = self.inner.try_borrow().ok()?;
+        let uid = inner.analysis.block_unit_of(first)?;
+        let p = inner.applied.get(first)?.as_ref()?;
+        if p.block_h <= 0 || p.r.raw {
+            return None;
+        }
+        let b = self.block_for(&inner.analysis, uid, &p.r)?;
+        let y = b.line_y(line - first)? + 2;
+        let it = self.view.buffer().iter_at_line(first as i32)?;
+        let x0 = self.view.iter_location(&it).x();
+        let (rel, byte) = b.hit((x - x0) as f64, y as f64);
+        Some((first + rel, byte))
+    }
+
+    /// 그릴 격자 편집 상태 (캐럿·선택·조합 글자, [`CellEdit`]).
+    fn cell_edit(&self, buffer: &gtk::TextBuffer, g: &GridEdit) -> CellEdit {
+        let ins = buffer.iter_at_mark(&buffer.get_insert());
+        let bound = buffer.iter_at_mark(&buffer.selection_bound());
+        // 활성 칸의 지금 글자: 조합 중에는 다시 칠하지 않아(MD-R5) 격자가 늦을 수 있다 (그사이 확정된 한글).
+        let (span, text) = match LineText::get(buffer, g.line as i32) {
+            Some(lt) => {
+                let line = &lt.text[..lt.content];
+                let row = table_edit::parse_row(line);
+                match row.cells.get(g.active.col) {
+                    Some(c) => {
+                        // 커서가 이 줄이면 친 공백 위 커서까지 (`table_edit::cell_span_at`, 다시 칠하기와 같은 범위).
+                        let span = if ins.line().max(0) as usize == g.line {
+                            table_edit::cell_span_at(line, c, ins.line_index().max(0) as usize)
+                        } else {
+                            table_edit::cell_span(line, c)
+                        };
+                        let t = &line[span.clone()];
+                        (span.clone(), (t != g.active.raw).then(|| t.to_string()))
+                    }
+                    None => (g.span.clone(), None),
+                }
+            }
+            None => (g.span.clone(), None),
+        };
+        let in_cell = |it: &gtk::TextIter| {
+            let b = it.line_index().max(0) as usize;
+            (it.line().max(0) as usize == g.line && span.start <= b && b <= span.end)
+                .then(|| b - span.start)
+        };
+        let caret = in_cell(&ins);
+        let mut sel = None;
+        let mut marks = Vec::new();
+        if ins != bound {
+            match (caret, in_cell(&bound)) {
+                (Some(a), Some(b)) => sel = Some(a.min(b)..a.max(b)),
+                _ => {
+                    // 여러 칸에 걸친 선택: 줄마다 선택된 원문 범위 (격자가 찾기 결과처럼 칠한다).
+                    let (a, z) = if ins.offset() < bound.offset() {
+                        (ins, bound)
+                    } else {
+                        (bound, ins)
+                    };
+                    for line in a.line().max(0) as usize..=z.line().max(0) as usize {
+                        let start = if line == a.line() as usize {
+                            a.line_index().max(0) as u32
+                        } else {
+                            0
+                        };
+                        let end = if line == z.line() as usize {
+                            z.line_index().max(0) as u32
+                        } else {
+                            u32::MAX
+                        };
+                        if line >= g.lines.start && line < g.lines.end {
+                            marks.push((line - g.lines.start, start..end));
+                        }
+                    }
+                }
+            }
+        }
+        let preedit = self
+            .state
+            .composing()
+            .then(|| self.state.preedit.borrow().clone());
+        CellEdit {
+            caret,
+            sel,
+            marks,
+            preedit,
+            text,
+        }
     }
 
     /// 원문 상태 표 줄의 칸 맞춤 여백 (TBL-3): 칸 끝 글자에 `letter-spacing`을 더해 파이프 위치를 맞춘다.
@@ -2503,6 +2770,21 @@ impl Preview {
         self.view.queue_draw();
     }
 
+    /// 줄 `line`이 든 블록 단위 (표 편집 TBL-7·8): (줄 범위, 종류). 분석이 지금 버퍼보다 늦으면(편집 뒤 다시 칠하기 전,
+    /// 조합 중) `None`이고, 분석은 지금 것이지만 그 줄이 여러 줄 단위가 아니면 `Some(None)`.
+    pub fn unit_at(&self, line: usize) -> Option<Option<(Range<usize>, UnitKind)>> {
+        let inner = self.inner.try_borrow().ok()?;
+        if inner.text_dirty {
+            return None;
+        }
+        Some(
+            inner
+                .analysis
+                .unit_of(line)
+                .map(|u| (u.lines.clone(), u.kind)),
+        )
+    }
+
     /// 프로그램이 선택을 옮겼다 (찾기의 다음·이전 결과, EDIT-9): 커서 이동 키처럼 다룬다. 선택이 화면 밖으로 가며 표가 원문이
     /// 되면 다시 칠한 뒤 그 사이를 재며 커서(선택 끝)를 보이게 한다 ([`Self::render`]의 `keyed`). 스크롤은 부르는 쪽이 한다.
     pub fn follow_selection(&self) {
@@ -2766,7 +3048,24 @@ impl Preview {
                                             _ => Self::block_marks(&buffer, &u.lines, m),
                                         }
                                     });
-                                blocks.push((b, x, y as f32, marks.filter(|m| !m.is_empty())));
+                                let edit = self
+                                    .grid
+                                    .borrow()
+                                    .as_ref()
+                                    .filter(|g| {
+                                        inner
+                                            .analysis
+                                            .unit(*unit)
+                                            .is_some_and(|u| u.lines.start == g.lines.start)
+                                    })
+                                    .map(|g| self.cell_edit(&buffer, g));
+                                blocks.push((
+                                    b,
+                                    x,
+                                    y as f32,
+                                    marks.filter(|m| !m.is_empty()),
+                                    edit,
+                                ));
                             }
                             if let Some(u) = inner.analysis.unit(*unit)
                                 && u.kind == UnitKind::CodeBlock
@@ -2806,10 +3105,11 @@ impl Preview {
                 &c.code_bg,
             );
         }
-        for (b, x, y, marks) in blocks {
-            match marks {
-                Some(m) => b.draw_marked(snap, x, y, &c.block, &m),
-                None => b.draw(snap, x, y, &c.block),
+        for (b, x, y, marks, edit) in blocks {
+            match (marks, edit) {
+                (m, Some(e)) => b.draw_edit(snap, x, y, &c.block, m.as_deref().unwrap_or(&[]), &e),
+                (Some(m), None) => b.draw_marked(snap, x, y, &c.block, &m),
+                (None, None) => b.draw(snap, x, y, &c.block),
             }
         }
 
@@ -2881,7 +3181,8 @@ impl Preview {
         // 조합 중 글자 배경 (MD-R5). 조합 글자는 커서 자리에 끼워 그려진다: 커서 자리의 글자 위치가
         // 조합 글자의 시작, 조합 커서(GTK가 그리는 캐럿, 보통 조합 글자 끝)가 끝이다.
         // GTK 4.14에는 TextView 조합 글자 모양을 바꾸는 API·CSS 노드가 없어서 밑줄은 입력기가 준 그대로다.
-        if self.state.composing() {
+        // 격자 편집 중이면 조합 글자는 격자 칸 안에 그린다 (`CellEdit::preedit`): GTK 조합 글자는 숨긴 원문 줄 위에 있다.
+        if self.state.composing() && self.grid.borrow().is_none() {
             let ins = buffer.iter_at_mark(&buffer.get_insert());
             let start = view.iter_location(&ins);
             let (strong, _) = view.cursor_locations(Some(&ins));
@@ -2990,7 +3291,8 @@ impl Preview {
                 g.set_state(gtk::EventSequenceState::Claimed);
                 p.toggle_checkbox(off);
             } else if let Some((line, byte, kind)) = p.block_at(x, y) {
-                // 표 격자 클릭 → 그 셀 글자의 원문 위치로 커서 (표는 원문으로 바뀐다, TBL-2·MD-R6).
+                // 표 격자 클릭 → 그 셀 글자의 원문 위치로 커서 (표는 격자 그대로, 그 칸이 원문으로 보인다: TBL-5·MD-R6).
+                // 두 번 누르면 칸 안 단어, 세 번 누르면 칸 글자 전체를 고른다. 끌면 그 칸 안에서 선택 ([`Self::drag_select`]).
                 // 접은 코드 블록 막대 → 숨은 첫 줄 처음 (블록이 펼쳐진다, MD-14).
                 g.set_state(gtk::EventSequenceState::Claimed);
                 let buffer = p.view.buffer();
@@ -3003,11 +3305,120 @@ impl Preview {
                     };
                     crate::logging::log(&format!("{what} → {line}:{byte}"));
                     p.view.grab_focus();
+                    if kind == UnitKind::Table && n >= 2 && p.select_in_cell(line, byte, n >= 3) {
+                        return;
+                    }
                     buffer.place_cursor(&it);
+                    if kind == UnitKind::Table {
+                        p.drag_from.set(Some((line, byte as usize)));
+                    }
                 }
             }
         });
+        // 격자 칸 안 끌어 고르기 (TBL-5): 누름을 가져간 위 처리기와 한 묶음이라 같은 누름을 받는다.
+        let d = gtk::GestureDrag::new();
+        d.set_button(gdk::BUTTON_PRIMARY);
+        d.set_propagation_phase(gtk::PropagationPhase::Capture);
+        d.group_with(&g);
+        let w = Rc::downgrade(self);
+        d.connect_drag_update(move |d, dx, dy| {
+            let Some(p) = w.upgrade() else { return };
+            if let (Some(from), Some((sx, sy))) = (p.drag_from.get(), d.start_point()) {
+                // 격자 밖으로 끌면 끈 쪽(아래·오른쪽이면 칸 끝, 위·왼쪽이면 칸 처음)으로.
+                let to = match p.block_at(sx + dx, sy + dy) {
+                    Some((line, byte, UnitKind::Table)) => (line, byte as usize),
+                    _ if dy > 0.0 || (dy == 0.0 && dx > 0.0) => (usize::MAX, 0),
+                    _ => (0, 0),
+                };
+                p.drag_select(from, to);
+            }
+        });
+        let w = Rc::downgrade(self);
+        d.connect_drag_end(move |_, _, _| {
+            if let Some(p) = w.upgrade() {
+                p.drag_from.set(None);
+            }
+        });
         self.view.add_controller(g);
+        self.view.add_controller(d);
+    }
+
+    /// 줄 `line`이 든 격자 표의 (첫 줄, 줄 글들). 글은 지금 버퍼에서 읽는다 (줄 끝 문자 없이).
+    fn grid_lines(&self, line: usize) -> Option<(usize, Vec<String>)> {
+        let lines = {
+            let inner = self.inner.try_borrow().ok()?;
+            let u = inner.analysis.unit(inner.analysis.block_unit_of(line)?)?;
+            if u.kind != UnitKind::Table {
+                return None;
+            }
+            u.lines.clone()
+        };
+        let buffer = self.view.buffer();
+        let texts = lines
+            .clone()
+            .map(|l| {
+                LineText::get(&buffer, l as i32)
+                    .map(|t| t.text[..t.content].to_string())
+                    .unwrap_or_default()
+            })
+            .collect();
+        Some((lines.start, texts))
+    }
+
+    /// 격자 칸 안 선택 (두 번 누르기: 단어, 세 번: 칸 글자 전체). 골랐으면 참.
+    fn select_in_cell(&self, line: usize, byte: u32, whole: bool) -> bool {
+        let Some((first, texts)) = self.grid_lines(line) else {
+            return false;
+        };
+        let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let Some((l, r)) = table_edit::select_at(&refs, line - first, byte as usize, whole) else {
+            return false;
+        };
+        let buffer = self.view.buffer();
+        let (Some(a), Some(z)) = (
+            buffer.iter_at_line_index((first + l) as i32, r.start as i32),
+            buffer.iter_at_line_index((first + l) as i32, r.end as i32),
+        ) else {
+            return false;
+        };
+        crate::logging::log(&format!(
+            "격자 칸 고르기 ({}): {}:{}..{}",
+            if whole { "칸" } else { "단어" },
+            first + l,
+            r.start,
+            r.end
+        ));
+        buffer.select_range(&z, &a);
+        self.drag_from.set(None);
+        true
+    }
+
+    /// 격자 칸에서 끌어 고르기: 누른 칸을 넘지 않는다 ([`table_edit::drag_to`]).
+    fn drag_select(&self, from: (usize, usize), to: (usize, usize)) {
+        let Some((first, texts)) = self.grid_lines(from.0) else {
+            return;
+        };
+        // 표 밖(위·아래)은 표 첫 줄 앞·마지막 줄 뒤로 여긴다.
+        let rel = |l: usize| l.saturating_sub(first).min(texts.len());
+        let to = match to.0 {
+            l if l < first => (0, 0),
+            l if l >= first + texts.len() => (texts.len(), 0),
+            l => (rel(l), to.1),
+        };
+        let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let Some((l, b)) = table_edit::drag_to(&refs, (from.0 - first, from.1), to) else {
+            return;
+        };
+        let buffer = self.view.buffer();
+        let (Some(ins), Some(bound)) = (
+            buffer.iter_at_line_index((first + l) as i32, b as i32),
+            buffer.iter_at_line_index(from.0 as i32, from.1 as i32),
+        ) else {
+            return;
+        };
+        if buffer.iter_at_mark(&buffer.get_insert()) != ins {
+            buffer.select_range(&ins, &bound);
+        }
     }
 
     /// 위젯 좌표가 블록(표 격자·썸네일·접은 코드 블록 막대) 위면 그 자리의 원문 위치 (버퍼 줄, 줄 안 바이트, 단위 종류).

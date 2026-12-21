@@ -1,4 +1,5 @@
 //! GtkTextView에 붙이는 편집 보조 동작: 리스트 이어쓰기(EDIT-7), Tab 들여쓰기(EDIT-6).
+//! 표 안 Tab·Enter(TBL-7)는 [`EditState::table_keys`]로 표 편집 모듈(`table_tools`)이 들여쓰기보다 먼저 받는다.
 //! 규칙 자체는 [`crate::editing`]에 있고 여기서는 버퍼에 적용만 한다.
 
 use std::cell::{Cell, RefCell};
@@ -25,7 +26,12 @@ pub struct EditState {
     pub list_continuation: Cell<bool>,
     /// 설정: Tab 들여쓰기 단위 (EDIT-6, SET-4). 열린 창에서도 바뀐다 (SET-7).
     pub indent: Cell<&'static str>,
+    /// 표 안 키 (TBL-7): 편집 영역 키 처리에서 들여쓰기보다 먼저 부른다. `Stop`이면 키를 먹는다.
+    pub table_keys: RefCell<Option<KeyHook>>,
 }
+
+/// 편집 영역 키를 먼저 보는 처리기 (키, 수식키 상태).
+pub type KeyHook = Box<dyn Fn(gdk::Key, gdk::ModifierType) -> glib::Propagation>;
 
 impl EditState {
     pub fn new(list_continuation: bool, indent: &'static str) -> Rc<Self> {
@@ -36,6 +42,7 @@ impl EditState {
             commits: Cell::new(0),
             list_continuation: Cell::new(list_continuation),
             indent: Cell::new(indent),
+            table_keys: RefCell::new(None),
         })
     }
     pub fn composing(&self) -> bool {
@@ -245,7 +252,16 @@ fn attach_tab(view: &gtk::TextView, state: &Rc<EditState>) {
         let Some(view) = view_weak.upgrade() else {
             return glib::Propagation::Proceed;
         };
-        if !view.is_editable() || state.composing() {
+        if !view.is_editable() {
+            return glib::Propagation::Proceed;
+        }
+        // 표 안 Tab·Shift+Tab·Enter (TBL-7). 조합 중이면 처리기가 먼저 확정한 뒤 처리한다.
+        if let Some(hook) = state.table_keys.borrow().as_ref()
+            && hook(keyval, mods) == glib::Propagation::Stop
+        {
+            return glib::Propagation::Stop;
+        }
+        if state.composing() {
             return glib::Propagation::Proceed;
         }
         let m = mods & MODS;

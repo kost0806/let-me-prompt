@@ -24,6 +24,7 @@ mod path_complete;
 mod platform;
 mod preview;
 pub mod settings;
+mod table_tools;
 mod textview;
 mod x11;
 
@@ -70,6 +71,8 @@ const IMAGE_NOTICE_TIME: Duration = Duration::from_secs(4);
 const PANEL_IMAGE_NOTICE: &str = "기록 패널에서는 이미지를 넣을 수 없어요. 패널을 닫고 넣으세요.";
 /// 기록 패널이 열린 동안 파일을 넣으려 할 때 (파일 넣기 버튼·단축키, [경로만 넣기]).
 const PANEL_FILE_NOTICE: &str = "기록 패널에서는 파일을 넣을 수 없어요. 패널을 닫고 넣으세요.";
+/// 기록 패널이 열린 동안 표 버튼을 눌렀을 때 (TBL-6).
+const PANEL_TABLE_NOTICE: &str = "기록 패널에서는 표를 넣을 수 없어요. 패널을 닫고 넣으세요.";
 /// 파일이 너무 커서 넣지 않았다는 안내(FILE-4)를 보이는 시간. [경로만 넣기]를 누를 수 있게 조금 길게.
 const TOO_BIG_NOTICE_TIME: Duration = Duration::from_secs(8);
 
@@ -210,6 +213,8 @@ struct Editor {
     /// `@` 파일 경로 자동 완성 (EDIT-10). 마크다운 문서가 아니면(git 커밋 메시지 모드 INT-11 등) 없음.
     /// 설정에서 끈 채 시작했으면 처음 켤 때 만든다. 켠 뒤 끄면 남겨 두고 멈춘다 (SET-7).
     path: RefCell<Option<Rc<path_complete::PathComplete>>>,
+    /// 표 넣기 창·표 안 키·표 도구 막대 (TBL-6~8).
+    table: Rc<table_tools::TableTools>,
     /// 기록 패널. 처음 열 때 만든다 (HIST-8: 시작 시간에 영향 없게 위젯도 미리 만들지 않음).
     panel: RefCell<Option<Rc<HistoryPanel>>>,
     panel_open: Cell<bool>,
@@ -420,6 +425,18 @@ impl Editor {
         );
         let find = find::FindBar::new(&view, &state, preview.clone());
         edit_area.add_overlay(&find.root);
+        // TBL-8: 표 도구 막대도 편집 영역 위에 겹쳐 뜬다 (경로 목록이 그 위에 그려지게 먼저 올린다).
+        let table = table_tools::TableTools::attach(
+            &view,
+            &edit_area,
+            &state,
+            preview.clone(),
+            image_input.clone(),
+            mode,
+            crlf,
+        );
+        table.attach_insert(&buttons.table);
+        table.set_palette(appearance.palette());
         // EDIT-10: 목록도 편집 영역 위에 겹쳐 뜬다 (포커스를 받지 않음).
         let path = (cfg.path_complete && mode == crate::markdown::FileMode::Markdown).then(|| {
             path_complete::PathComplete::attach(&view, &edit_area, &state, appearance.palette())
@@ -456,6 +473,7 @@ impl Editor {
             find,
             find_btn: buttons.find.clone(),
             path: RefCell::new(path),
+            table,
             panel: RefCell::new(None),
             panel_open: Cell::new(false),
             nav: RefCell::new(None),
@@ -483,6 +501,7 @@ impl Editor {
                     if let Some(p) = ed.path.borrow().as_ref() {
                         p.set_palette(ed.appearance.palette());
                     }
+                    ed.table.set_palette(ed.appearance.palette());
                     ed.window.queue_draw();
                     for b in queue_children(&ed.window) {
                         b.queue_draw();
@@ -566,6 +585,7 @@ impl Editor {
         // IMG-4: 이미지 버튼 = 파일 선택. 붙여넣기·끌어다 놓기는 ImageInput이 스스로 붙인다.
         ed.attach_images(&buttons.image, &buttons.file);
         ed.attach_find();
+        ed.attach_table(&buttons.table);
 
         // [명령 복사] (WIN-11).
         buttons_copy(&ed);
@@ -1506,6 +1526,7 @@ impl Editor {
             if open && let Some(p) = ed.path.borrow().as_ref() {
                 p.close(); // EDIT-10
             }
+            ed.table.set_suppressed(open); // TBL-8: 찾기 상자와 같은 자리를 다투지 않게
             let tip = find_tip(open);
             if open {
                 ed.find_btn.add_css_class("lmp-active");
@@ -1544,6 +1565,34 @@ impl Editor {
                 ed.find.open(mode);
             }
         });
+    }
+
+    /// 표 (TBL-6~8): 상단 바 표 버튼, 안내 줄 경고, 문서를 바꿔도 되는지.
+    fn attach_table(self: &Rc<Self>, button: &gtk::Button) {
+        let w = Rc::downgrade(self);
+        button.connect_clicked(move |_| {
+            let Some(ed) = w.upgrade() else { return };
+            if ed.panel_open.get() {
+                // 패널 뒤에 숨은 문서에 몰래 넣지 않는다.
+                ed.flash_warning(PANEL_TABLE_NOTICE);
+                return;
+            }
+            if ed.finished.get() || ed.busy.get() {
+                return;
+            }
+            ed.table.toggle_insert();
+        });
+        let w = Rc::downgrade(self);
+        self.table.set_on_warn(Box::new(move |msg| {
+            if let Some(ed) = w.upgrade() {
+                ed.flash_warning(msg);
+            }
+        }));
+        let w = Rc::downgrade(self);
+        self.table.set_can_edit(Box::new(move || {
+            w.upgrade()
+                .is_some_and(|ed| !ed.finished.get() && !ed.busy.get() && !ed.panel_open.get())
+        }));
     }
 
     /// 안내 줄 잠깐 알림 (노란색, 몇 초 뒤 사라짐).
@@ -2009,6 +2058,7 @@ impl Editor {
 
 struct TopbarButtons {
     find: gtk::Button,
+    table: gtk::Button,
     close: gtk::Button,
     settings: gtk::Button,
     history: gtk::Button,
@@ -2102,8 +2152,9 @@ fn bar_button(icon: Icon, tooltip: &str) -> gtk::Button {
     b
 }
 
-/// 상단 바 (WIN-7): 앱 아이콘 · "Let Me Prompt" · 파일 이름 · 찾기/파일/이미지/기록/설정 · ✕.
-/// 파일 넣기 버튼(FILE-1)은 이미지 버튼 왼쪽에, 찾기 버튼(EDIT-9)은 그 왼쪽에 둔다 (오른쪽 버튼들의 자리가 그대로).
+/// 상단 바 (WIN-7): 앱 아이콘 · "Let Me Prompt" · 파일 이름 · 찾기/표/파일/이미지/기록/설정 · ✕.
+/// 파일 넣기 버튼(FILE-1)은 이미지 버튼 왼쪽에, 표 넣기 버튼(TBL-6)은 그 왼쪽에, 찾기 버튼(EDIT-9)은 맨 왼쪽에 둔다
+/// (오른쪽 버튼들의 자리가 그대로).
 /// `GtkWindowHandle`로 감싸 드래그 이동을 GTK에 맡긴다 (WIN-6).
 fn build_topbar(
     file_name: &str,
@@ -2127,6 +2178,8 @@ fn build_topbar(
 
     let find = bar_button(Icon::Find, find_tip(false));
     bar.append(&find);
+    let table = bar_button(Icon::Table, "표 삽입 (열·행 수를 골라 빈 표)");
+    bar.append(&table);
     let file = bar_button(Icon::File, file_tip);
     bar.append(&file);
     let image = bar_button(Icon::Image, "이미지 삽입 (붙여넣기·끌어다 놓기도 됩니다)");
@@ -2148,6 +2201,7 @@ fn build_topbar(
         handle,
         TopbarButtons {
             find,
+            table,
             close,
             settings,
             history,

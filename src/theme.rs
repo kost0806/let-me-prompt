@@ -460,6 +460,7 @@ pub fn css(p: &Palette) -> String {
     out.push_str(&history_css(p, &f));
     out.push_str(&find_css(p));
     out.push_str(&path_css(p));
+    out.push_str(&table_css(p));
     out.push_str(&settings_css(p, &f));
     out
 }
@@ -791,6 +792,76 @@ button.lmp-find-act:disabled {{
     )
 }
 
+/// 표 도구 막대·표 넣기 창 CSS (TBL-6·8): 경로 목록과 같은 떠 있는 상자, 버튼은 찾기 상자 버튼 모양.
+fn table_css(p: &Palette) -> String {
+    format!(
+        r#"
+.lmp-tablebar {{
+  padding: 2px;
+  background-color: {bar_bg};
+  border: 1px solid {find_border};
+  border-radius: 8px;
+  box-shadow: {find_shadow};
+}}
+button.lmp-tablebar-btn {{
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+}}
+/* 단축 속성 `background`로 GTK 테마가 눌림·올림 상태에 까는 배경 그림까지 지운다 (설정 창 ✕ 버튼과 같은 까닭). */
+button.lmp-tablebar-btn:hover {{
+  background: alpha({bar_fg}, 0.08);
+}}
+button.lmp-tablebar-btn:active {{
+  background: alpha({bar_fg}, 0.16);
+}}
+button.lmp-tablebar-btn:disabled .lmp-icon {{
+  color: {hint_sep};
+}}
+separator.lmp-tablebar-sep {{
+  min-width: 1px;
+  margin: 5px 2px;
+  background-color: {control_border};
+}}
+popover.lmp-tablepop > contents {{
+  padding: 10px 12px;
+  background-color: {bar_bg};
+  color: {text};
+  font-size: 13px;
+}}
+.lmp-tablepop-title {{
+  font-weight: 600;
+}}
+.lmp-tablepop-size {{
+  color: {accent};
+  font-weight: 500;
+}}
+.lmp-tablepop-hint {{
+  color: {muted};
+  font-size: 11.5px;
+}}
+popover.lmp-tablepop.lmp-flat > contents {{
+  box-shadow: none;
+  border-radius: 0;
+  border: 1px solid {control_border};
+}}
+"#,
+        bar_bg = p.bar_bg,
+        find_border = p.find_border,
+        find_shadow = p.find_shadow,
+        bar_fg = p.bar_fg,
+        hint_sep = p.hint_sep,
+        control_border = p.control_border,
+        text = p.text,
+        accent = p.accent,
+        muted = p.muted,
+    )
+}
+
 /// `@` 경로 자동 완성 목록 CSS (EDIT-10): 커서 아래(또는 위)에 뜨는 작은 목록. 고른 줄은 편집 영역 선택 색.
 fn path_css(p: &Palette) -> String {
     format!(
@@ -912,6 +983,13 @@ textview.lmp-editor > text {{
 textview.lmp-editor > text > selection {{
   background-color: alpha({accent}, 0.25);
   color: {text};
+}}
+textview.lmp-editor.lmp-grid-edit,
+textview.lmp-editor.lmp-grid-edit > text {{
+  caret-color: transparent;
+}}
+textview.lmp-editor.lmp-grid-edit > text > selection {{
+  background-color: transparent;
 }}
 textview.lmp-editor:disabled > text {{
   color: {muted};
