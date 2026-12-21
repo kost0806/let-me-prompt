@@ -7,9 +7,9 @@
 <meta name="referrer" content="no-referrer">
 <title data-ko="Let Me Prompt (lmp) · 터미널 에이전트를 위한 팝업 마크다운 에디터" data-en="Let Me Prompt (lmp) · A pop-up Markdown editor for terminal agents">Let Me Prompt (lmp) · 터미널 에이전트를 위한 팝업 마크다운 에디터</title>
 <meta name="description" data-i18n="content"
-  data-ko-content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 GTK4 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 삽입, @ 경로 자동 완성, 찾기·바꾸기, 한글 입력, 프롬프트 기록. 리눅스 전용."
-  data-en-content="A lightweight GTK4 Markdown editor that pops up when you press Ctrl+G in Claude Code or Codex CLI. Live preview, syntax highlighting, file insert, @ path completion, find and replace, Korean input, prompt history. Linux only."
-  content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 GTK4 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 삽입, @ 경로 자동 완성, 찾기·바꾸기, 한글 입력, 프롬프트 기록. 리눅스 전용.">
+  data-ko-content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 GTK4 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 삽입, @ 경로 자동 완성, 찾기·바꾸기, 프롬프트 기록. 리눅스 전용."
+  data-en-content="A lightweight GTK4 Markdown editor that pops up when you press Ctrl+G in Claude Code or Codex CLI. Live preview, syntax highlighting, file insert, @ path completion, find and replace, prompt history. Linux only."
+  content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 GTK4 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 삽입, @ 경로 자동 완성, 찾기·바꾸기, 프롬프트 기록. 리눅스 전용.">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1e1e22" media="(prefers-color-scheme: dark)">
@@ -19,7 +19,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Let Me Prompt">
 <meta property="og:title" content="Let Me Prompt (lmp)">
-<meta property="og:description" content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 삽입, @ 경로 자동 완성, 찾기·바꾸기, 한글 입력, 프롬프트 기록. 리눅스 전용.">
+<meta property="og:description" content="Claude Code·Codex CLI에서 Ctrl+G를 누르면 뜨는 가벼운 마크다운 편집 창. 라이브 프리뷰, 코드 강조, 파일 삽입, @ 경로 자동 완성, 찾기·바꾸기, 프롬프트 기록. 리눅스 전용.">
 <meta property="og:url" content="https://kost0806.github.io/let-me-prompt/">
 <meta property="og:image" content="https://kost0806.github.io/let-me-prompt/img/og.png">
 <meta property="og:image:width" content="1200">
@@ -126,8 +126,8 @@
         </div>
       </div>
       <figcaption class="caption" id="demo-caption">
-        <span class="ko">실제 lmp 창에서 녹화했습니다. 빈 문서에 한글 마크다운을 입력하면, 커서가 다음 줄로 넘어갈 때마다 방금 쓴 줄이 제목·굵게·체크박스·표로 렌더링됩니다.</span>
-        <span class="en">Recorded from the real lmp window: Korean Markdown is typed into an empty document, and each line turns into a heading, bold text, checkboxes or a table once the cursor moves on.</span>
+        <span class="ko">실제 lmp 창에서 녹화했습니다. 빈 문서에 마크다운을 입력하면, 커서가 다음 줄로 넘어갈 때마다 방금 쓴 줄이 제목·굵게·체크박스·표로 렌더링됩니다.</span>
+        <span class="en">Recorded from the real lmp window: Markdown is typed into an empty document, and each line turns into a heading, bold text, checkboxes or a table once the cursor moves on.</span>
       </figcaption>
     </figure>
   </div>
@@ -139,8 +139,8 @@
     <p class="eyebrow"><span class="ko">왜 필요한가</span><span class="en">Why</span></p>
     <h2><span class="ko">터미널 안 vi 대신, 따로 뜨는 편집 창</span><span class="en">A separate window instead of vi inside the terminal</span></h2>
     <p class="section-lead">
-      <span class="ko">에이전트 입력창에서 <kbd>Ctrl+G</kbd>를 누르면 <code>$VISUAL</code>(없으면 <code>$EDITOR</code>)에 등록한 에디터가 열립니다. 보통은 터미널 안에서 실행되는 vi나 nano라서, 한글로 길게 쓰고 고치기가 번거롭습니다.</span>
-      <span class="en">Pressing <kbd>Ctrl+G</kbd> in the agent prompt opens the editor set in <code>$VISUAL</code> (or <code>$EDITOR</code>). Usually that is vi or nano running inside the terminal, which makes writing and revising long prompts awkward — especially in Korean.</span>
+      <span class="ko">에이전트 입력창에서 <kbd>Ctrl+G</kbd>를 누르면 <code>$VISUAL</code>(없으면 <code>$EDITOR</code>)에 등록한 에디터가 열립니다. 보통은 터미널 안에서 실행되는 vi나 nano라서, 프롬프트를 길게 쓰고 고치기가 번거롭습니다.</span>
+      <span class="en">Pressing <kbd>Ctrl+G</kbd> in the agent prompt opens the editor set in <code>$VISUAL</code> (or <code>$EDITOR</code>). Usually that is vi or nano running inside the terminal, which makes writing and revising long prompts awkward.</span>
     </p>
     <div class="compare">
       <div class="card before">
@@ -149,7 +149,7 @@
 <span class="dim">~</span>
 <span class="dim">"/tmp/claude-prompt-8f3a.md" 0L, 0B</span></div>
         <ul>
-          <li><span class="ko">모드 전환과 한글 입력기 전환을 번갈아 해야 합니다.</span><span class="en">You juggle editor modes and input-method switching.</span></li>
+          <li><span class="ko">모드 전환과 입력기 전환을 번갈아 해야 합니다.</span><span class="en">You juggle editor modes and input-method switching.</span></li>
           <li><span class="ko">마크다운은 기호 그대로 보여서 표나 목록 모양을 머릿속으로 그려야 합니다.</span><span class="en">Markdown stays as raw symbols; you picture tables and lists in your head.</span></li>
           <li><span class="ko">지난번에 쓴 프롬프트를 재사용하려면 직접 찾아야 합니다.</span><span class="en">Reusing an earlier prompt means digging it up yourself.</span></li>
         </ul>
@@ -160,7 +160,7 @@
 <span class="dim">$</span> claude
 <span class="dim">&gt;</span> <span class="hl">Ctrl+G</span> <span class="dim"><span class="ko"># 편집 창이 뜸</span><span class="en"># the editor pops up</span></span></div>
         <ul>
-          <li><span class="ko">GTK 4 창이라 시스템 한글 입력기(ibus-hangul)를 그대로 씁니다.</span><span class="en">It is a GTK 4 window, so your system input method (e.g. ibus-hangul) just works.</span></li>
+          <li><span class="ko">GTK 4 창이라 시스템에 설정한 입력기를 그대로 씁니다.</span><span class="en">It is a GTK 4 window, so the input method you already use just works.</span></li>
           <li><span class="ko">옵시디언처럼 커서가 있는 줄만 원문, 나머지는 렌더링된 모양으로 보입니다.</span><span class="en">Like Obsidian, only the cursor line is raw; everything else is rendered.</span></li>
           <li><span class="ko">닫을 때마다 기록에 남아 <kbd>Ctrl+R</kbd>로 찾아 다시 넣을 수 있습니다.</span><span class="en">Every close is saved to history; find and reuse it with <kbd>Ctrl+R</kbd>.</span></li>
         </ul>
@@ -215,7 +215,7 @@
         <p><span class="ko">저장하고 닫았든 버리고 닫았든, 닫을 때마다 마지막 내용을 기록에 남깁니다. 에이전트가 넘긴 임시 파일이 사라져도 쓴 글을 잃지 않습니다.</span>
           <span class="en">Whether you save or discard, the last content is kept in history each time the window closes — so nothing is lost even if the agent's temporary file disappears.</span></p>
         <ul>
-          <li><span class="ko">제목과 내용으로 검색 (한글 입력 가능)</span><span class="en">Search titles and content (Korean input works)</span></li>
+          <li><span class="ko">제목과 내용으로 검색</span><span class="en">Search titles and content</span></li>
           <li><span class="ko">[커서 위치에 넣기]·[전체 바꾸기], 실행 취소 한 번으로 되돌리기</span><span class="en">[Insert at cursor] or [Replace all], undoable in one step</span></li>
           <li><span class="ko">★ 고정한 항목은 정리할 때 지우지 않음 (기본 200개 보관)</span><span class="en">★ Pinned entries survive cleanup (200 kept by default)</span></li>
         </ul>
@@ -330,7 +330,7 @@
           <li><span class="ko">굵은 글, 목록, 표 셀 안의 결과도 노란 배경으로 강조. 현재 결과는 선택 상태로 표시되고, 검색창에 가려지면 보이도록 스크롤</span><span class="en">Matches in bold text, lists and table grids all get a yellow background; the current one is selected and moved out from under the box</span></li>
           <li><span class="ko"><kbd>Enter</kbd> 다음 · <kbd>Shift+Enter</kbd> 이전, 기본은 대소문자 무시(<code>Aa</code>로 구분), 한 줄을 선택한 채 열면 그 글로 찾기</span><span class="en"><kbd>Enter</kbd> next, <kbd>Shift+Enter</kbd> previous; case-insensitive by default (<code>Aa</code> to match case); open it with a one-line selection to search for that text</span></li>
           <li><span class="ko"><kbd>Tab</kbd>으로 바꿀 내용 칸, <kbd>Enter</kbd>는 바꾸고 다음. [모두 바꾸기]는 <kbd>Ctrl+Z</kbd> 한 번에 되돌림</span><span class="en"><kbd>Tab</kbd> to the replacement field, where <kbd>Enter</kbd> replaces and moves on; one <kbd>Ctrl+Z</kbd> undoes [Replace all]</span></li>
-          <li><span class="ko">한글을 조합하는 중의 <kbd>Enter</kbd>는 확정만, <kbd>Esc</kbd>로는 닫히지 않음 (같은 단축키를 한 번 더)</span><span class="en">While composing Hangul, <kbd>Enter</kbd> only commits the syllable; <kbd>Esc</kbd> never closes it (press the shortcut again)</span></li>
+          <li><span class="ko">입력기로 조합하는 중의 <kbd>Enter</kbd>는 확정만, <kbd>Esc</kbd>로는 닫히지 않음 (같은 단축키를 한 번 더)</span><span class="en">While an input method is composing, <kbd>Enter</kbd> only commits the text; <kbd>Esc</kbd> never closes it (press the shortcut again)</span></li>
         </ul>
       </div>
       <figure class="shot">
@@ -409,9 +409,9 @@
     <div class="grid3">
       <div class="card">
         <div class="ico"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4" width="15" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6 8h1M9.5 8h1M13 8h1M6 11.5h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></div>
-        <h3><span class="ko">한글 입력 우선</span><span class="en">Korean input first</span></h3>
-        <p><span class="ko">GNOME + ibus-hangul을 기준으로 만들었습니다. 조합 중인 글자가 커서 위치에 바로 보이고, 조합 중에 저장하고 닫아도 마지막 글자가 빠지지 않습니다.</span>
-          <span class="en">Built around GNOME with ibus-hangul. Composing syllables show right at the cursor, and saving mid-composition keeps the last character.</span></p>
+        <h3><span class="ko">쓰던 입력기 그대로</span><span class="en">Works with your input method</span></h3>
+        <p><span class="ko">한국어, 일본어, 중국어 등 시스템 입력기로 바로 입력합니다. 조합 중인 글자가 커서 위치에 보이고, 조합 중에 저장하고 닫아도 마지막 글자가 빠지지 않습니다.</span>
+          <span class="en">Type Korean, Japanese, Chinese and more with your system input method. Text being composed shows right at the cursor, and saving mid-composition keeps it.</span></p>
       </div>
       <div class="card">
         <div class="ico"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M11 2.5L4.5 11h5l-1 6.5L15.5 9h-5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
@@ -623,7 +623,7 @@ alias codex='VISUAL="$HOME/.local/bin/lmp" codex'</pre>
       <div class="card">
         <h3><span class="ko">운영 체제</span><span class="en">Operating system</span></h3>
         <ul>
-          <li><span class="ko">1순위: GNOME Wayland (ibus-hangul)</span><span class="en">First: GNOME Wayland (ibus-hangul)</span></li>
+          <li><span class="ko">1순위: GNOME Wayland</span><span class="en">First: GNOME Wayland</span></li>
           <li><span class="ko">2순위: 리눅스 X11</span><span class="en">Second: Linux X11</span></li>
           <li><span class="ko">Windows·macOS는 지원하지 않습니다</span><span class="en">Windows and macOS are not supported</span></li>
         </ul>
@@ -633,7 +633,7 @@ alias codex='VISUAL="$HOME/.local/bin/lmp" codex'</pre>
         <ul>
           <li><span class="ko">Ubuntu 24.04, Fedora 40, Debian 13 이상</span><span class="en">Ubuntu 24.04, Fedora 40, Debian 13 or newer</span></li>
           <li><span class="ko">libadwaita는 쓰지 않습니다</span><span class="en">No libadwaita</span></li>
-          <li><span class="ko">한글 글꼴(예: Noto Sans CJK)</span><span class="en">A Korean font (e.g. Noto Sans CJK)</span></li>
+          <li><span class="ko">메뉴와 안내가 한국어라 한글 글꼴이 필요합니다 (예: Noto Sans CJK)</span><span class="en">A font with Korean glyphs (e.g. Noto Sans CJK): menus and messages are in Korean</span></li>
           <li><span class="ko"><code>lmp update</code>: <code>curl</code> 또는 <code>wget</code> (<code>gh</code>가 있으면 출처 증명도 확인)</span><span class="en"><code>lmp update</code>: <code>curl</code> or <code>wget</code> (plus <code>gh</code> to verify attestations)</span></li>
         </ul>
       </div>
