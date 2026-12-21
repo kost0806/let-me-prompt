@@ -6,7 +6,7 @@ Let Me Prompt(`lmp`) {{tag}}: macOS와 Windows에서도 쓸 수 있고, 한국�
 - **Windows 지원** (Windows 10 이상, x86_64): GTK가 함께 든 zip을 풀고 `lmp.exe --install`을 실행하면 됩니다. 관리자 권한이 필요 없고,
   시작 메뉴 항목을 만들고, 물어본 뒤 사용자 환경 변수 `VISUAL`과 `PATH`를 바꿉니다. 창은 마우스가 있는 모니터 가운데에 뜹니다.
 - **사용자 언어에 맞는 글꼴**: 본문 글꼴을 사용자 언어로 고릅니다. 전에는 늘 한국어 글꼴이 먼저라 일본어·중국어 한자가 한국어 모양으로 보였습니다.
-- **라틴 글자가 없는 자판의 단축키**: 러시아어처럼 라틴 글자가 없는 자판에서도 `Ctrl+B` 같은 단축키가 같은 자리 글쇠로 동작합니다.
+- **라틴 글자가 없는 자판의 단축키**: 러시아어처럼 라틴 글자가 없는 자판에서도 `Ctrl+F` 같은 단축키가 같은 자리 글쇠로 동작합니다.
 
 ## 고친 것
 - **조합하는 입력기에서 글자가 빠지거나 두 번 들어가던 것**: 일본어·중국어·베트남어 입력기로 표 칸, 찾기 상자, 기록 검색에서 치거나 조합한 채로
@@ -56,7 +56,7 @@ Let Me Prompt (`lmp`) {{tag}} runs on macOS and Windows too, and no longer trips
   Start menu entry and, after asking, sets your `VISUAL` and `PATH` user variables. The window opens in the middle of the monitor your mouse is on.
 - **Fonts that match your language**: the text font now follows your locale. Korean fonts used to come first for everyone, so Japanese and Chinese
   characters appeared in their Korean forms.
-- **Shortcuts on non-Latin layouts**: on layouts without Latin letters, such as Russian, `Ctrl+B` and the like work from the same physical key.
+- **Shortcuts on non-Latin layouts**: on layouts without Latin letters, such as Russian, `Ctrl+F` and the like work from the same physical key.
 
 ## Fixed
 - **Lost or doubled characters with composing input methods**: with Japanese, Chinese or Vietnamese input methods, text could go wrong when typing in
