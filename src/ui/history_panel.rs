@@ -236,10 +236,7 @@ impl HistoryPanel {
             v.set_right_margin(VIEW_MARGIN);
             v.set_top_margin(0);
             v.set_bottom_margin(4);
-            let (a, w) = crate::theme::fonts().line_spacing();
-            v.set_pixels_above_lines(a);
-            v.set_pixels_below_lines(a);
-            v.set_pixels_inside_wrap(w);
+            super::set_line_spacing(v);
         }
         let pscroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -465,6 +462,13 @@ impl HistoryPanel {
 
     pub fn set_palette(&self, p: &Palette) {
         self.preview.set_palette(p);
+    }
+
+    /// 설정이 바뀌었다 (SET-7): 글꼴·글자 크기·문법 강조를 미리 보기에 반영한다.
+    pub fn reconfigure(&self, syntax: bool) {
+        let v: &gtk::TextView = self.pview.upcast_ref();
+        super::set_line_spacing(v);
+        self.preview.reconfigure(syntax, 0);
     }
 
     /// 패널을 연다: 기록을 읽어 목록을 채운다 (HIST-8: 여기서 처음 읽는다).

@@ -130,10 +130,28 @@ impl Session {
     }
 
     /// 설정 "기록 남기기"를 끈다/켠다 (HIST-7). 꺼져 있으면 복구 초안도 쓰지 않는다 (D30).
+    /// 열린 편집 창에서 다시 켜면(SET-7) 복구 초안을 다시 쓰기 시작한다 (다음 편집 뒤 2초 무입력부터).
     pub fn set_history_enabled(&mut self, on: bool) {
         self.history_enabled = on;
         if !on && let Some(mut d) = self.draft.take() {
             d.remove();
+        }
+        if on && self.draft.is_none() && !self.closed && self.target.is_ok() {
+            self.draft = self.history.as_ref().map(|h| DraftWriter::new(h.dir()));
+        }
+    }
+
+    /// 보관 개수를 바꾼다 (설정, 열린 편집 창 SET-7).
+    pub fn set_history_limit(&mut self, limit: usize) {
+        if let Some(h) = self.history.as_mut() {
+            h.set_limit(limit);
+        }
+    }
+
+    /// 기록 메타데이터에 남길 이미지 폴더를 더한다 (이미지 저장 위치를 바꿨을 때, SET-7).
+    pub fn add_history_image_dir(&mut self, dir: Option<PathBuf>) {
+        if let Some(h) = self.history.as_mut() {
+            h.add_image_dir(dir);
         }
     }
 
@@ -786,6 +804,33 @@ mod tests {
             s.update_draft("late");
             assert_eq!(fs::read_dir(&drafts).unwrap().count(), 0);
         }
+    }
+
+    #[test]
+    fn history_settings_change_while_open() {
+        // SET-7: 열린 편집 창에서 기록 남기기를 끄면 초안을 지우고, 다시 켜면 다음 갱신부터 다시 쓴다. 보관 개수도 바뀐다.
+        let env = Env::new("toggle");
+        let p = env.dir.join("p.md");
+        let drafts = env.dir.join("history").join(crate::draft::DIR);
+        let count = || fs::read_dir(&drafts).map(|d| d.count()).unwrap_or(0);
+        let mut s = Session::open(Some(&p), None, Some(env.store()));
+        s.update_draft("a");
+        assert_eq!(count(), 1);
+        s.set_history_enabled(false);
+        assert_eq!(count(), 0);
+        s.update_draft("b");
+        assert_eq!(count(), 0);
+        s.set_history_enabled(true);
+        s.update_draft("c");
+        assert_eq!(count(), 1);
+        s.set_history_limit(10);
+        assert_eq!(s.history().map(HistoryStore::limit), Some(10));
+        assert_eq!(s.close(CloseRequest::Save, "c"), CloseOutcome::Exit(0));
+        assert_eq!(count(), 0);
+        // 닫은 뒤에는 다시 켜도 초안을 쓰지 않는다.
+        s.set_history_enabled(true);
+        s.update_draft("late");
+        assert_eq!(count(), 0);
     }
 
     /// 기록 쓰기가 실패하는 저장소로 바꾼다 (초안 폴더는 그대로): 기록 폴더 자리의 상위가 일반 파일.

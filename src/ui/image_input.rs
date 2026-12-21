@@ -375,10 +375,10 @@ pub enum Chooser {
 
 pub struct ImageInput {
     view: gtk::TextView,
-    /// 이미지를 저장할 곳 (IMG-1·9).
-    target: images::SaveTarget,
+    /// 이미지를 저장할 곳 (IMG-1·9). 열린 창에서도 설정을 따라 바뀐다 (SET-7).
+    target: RefCell<images::SaveTarget>,
     state: Rc<EditState>,
-    opts: FileOptions,
+    opts: Cell<FileOptions>,
     notify: RefCell<Option<NotifyFn>>,
     /// 진행 중인 작업 수 (요청 ~ 결과 처리 전).
     pending: Cell<usize>,
@@ -430,9 +430,9 @@ impl ImageInput {
         crate::logging::log(&format!("이미지 저장 위치: {}", target.describe()));
         let this = Rc::new_cyclic(|me| Self {
             view: view.clone(),
-            target,
+            target: RefCell::new(target),
             state: state.clone(),
-            opts,
+            opts: Cell::new(opts),
             notify: RefCell::new(None),
             pending: Cell::new(0),
             generation: Cell::new(0),
@@ -457,6 +457,14 @@ impl ImageInput {
         }
         this.attach_drop();
         this
+    }
+
+    /// 설정이 바뀌었다 (SET-7): 이미지 저장 위치(IMG-9), 파일 넣기 방식·한도(FILE-3·4). 진행 중인 작업은 시작할 때의 값을 쓴다.
+    pub fn set_options(&self, target: images::SaveTarget, mode: InsertMode, limits: Limits) {
+        crate::logging::log(&format!("이미지 저장 위치: {}", target.describe()));
+        *self.target.borrow_mut() = target;
+        let o = self.opts.get();
+        self.opts.set(FileOptions { mode, limits, ..o });
     }
 
     pub fn set_notify(&self, f: NotifyFn) {
@@ -569,7 +577,7 @@ impl ImageInput {
             skipped: Vec::new(),
             generation: self.generation.get(),
             counted: count,
-            mode: self.opts.mode.flipped(flip),
+            mode: self.opts.get().mode.flipped(flip),
             images_only: false,
         }
     }
@@ -839,9 +847,10 @@ impl ImageInput {
 
     /// 무거운 일을 메인 스레드 밖에서 하고, 끝나면 자리표 자리에 넣는다.
     fn run(&self, job: Job, mut t: Ticket) {
+        let target = self.target.borrow().clone();
         if matches!(job, Job::Texture(_))
-            && self.target.cache.is_none()
-            && self.target.project_dir().is_none()
+            && target.cache.is_none()
+            && target.project_dir().is_none()
         {
             self.abandon(t);
             self.notify(Notice::Failed(
@@ -853,10 +862,9 @@ impl ImageInput {
             t.counted = true;
             self.pending.set(self.pending.get() + 1);
         }
-        let target = self.target.clone();
         let opts = FileOptions {
             mode: t.mode,
-            ..self.opts
+            ..self.opts.get()
         };
         let w = self.me.clone();
         glib::MainContext::default().spawn_local(async move {
@@ -899,7 +907,7 @@ impl ImageInput {
     }
 
     fn apply(&self, mut r: JobResult, t: Ticket) {
-        let limits = self.opts.limits;
+        let limits = self.opts.get().limits;
         if r.items.is_empty() {
             let images_only = t.images_only;
             self.abandon(t);
@@ -1052,7 +1060,7 @@ impl ImageInput {
         if summary.images != 1 || !summary.texts.is_empty() || !summary.paths.is_empty() {
             summary.image_size = None;
         }
-        let eol = if self.opts.crlf { "\r\n" } else { "\n" };
+        let eol = if self.opts.get().crlf { "\r\n" } else { "\n" };
         let (text, cursor) = files::compose(&before, &after, &pieces, eol);
         let start_off = at.offset();
         b.insert(&mut at, &format!("{text} "));
