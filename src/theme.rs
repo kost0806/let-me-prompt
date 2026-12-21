@@ -812,11 +812,12 @@ button.lmp-tablebar-btn {{
   background: transparent;
   box-shadow: none;
 }}
+/* 단축 속성 `background`로 GTK 테마가 눌림·올림 상태에 까는 배경 그림까지 지운다 (설정 창 ✕ 버튼과 같은 까닭). */
 button.lmp-tablebar-btn:hover {{
-  background-color: alpha({bar_fg}, 0.08);
+  background: alpha({bar_fg}, 0.08);
 }}
 button.lmp-tablebar-btn:active {{
-  background-color: alpha({bar_fg}, 0.16);
+  background: alpha({bar_fg}, 0.16);
 }}
 button.lmp-tablebar-btn:disabled .lmp-icon {{
   color: {hint_sep};
