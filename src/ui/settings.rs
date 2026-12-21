@@ -3,7 +3,7 @@
 //! - 시안 SettingsGeneral/Edit/Storage: 600×580, 상단 바 46px 가운데에 [일반|편집|보관] 전환 버튼,
 //!   목록 상자(모서리 10px, 행 50px 이상), 하단에 설정 파일 경로 + [파일 열기] + "바꾼 내용은 바로 저장됩니다".
 //! - 값을 바꾸면 바로 `config::write_field`로 그 키 하나만 쓴다 (SET-3: 주석·순서 보존, 적용 버튼 없음).
-//! - 열린 편집 창은 다음 실행부터 반영된다 (SET-7). 이 창의 테마는 바로 바뀐다.
+//! - 이 창의 테마는 바로 바뀐다. 열린 편집 창은 설정 파일을 지켜보다 다시 읽어 바로 반영한다 (SET-7, `ui::Editor::watch_config`).
 //! - 위치는 편집 창과 같은 규칙 (SET-8, X11이면 포인터가 있는 모니터 가운데).
 
 use std::cell::{Cell, RefCell};
@@ -1265,7 +1265,7 @@ impl SettingsWindow {
         let hist_row = row("기록 폴더", Some(&sub_code(&hist_path)), &open_hist);
         page.append(&section("기록", &[enabled_row, limit_row, hist_row]));
 
-        // 이미지 저장 위치 (IMG-9). 다음 편집 창부터 (SET-7).
+        // 이미지 저장 위치 (IMG-9). 열린 편집 창에도 바로 (SET-7).
         let loc_row = self.image_location_row(&cfg);
         // 이미지 보관 기간 (IMG-7)
         let mut days: Vec<u32> = KEEP_DAYS_CHOICES.to_vec();

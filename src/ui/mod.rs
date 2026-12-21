@@ -30,6 +30,7 @@ mod x11;
 
 use std::cell::{Cell, RefCell};
 use std::fs::File;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -62,6 +63,8 @@ const DRAFT_IDLE: Duration = Duration::from_secs(2);
 const KOREAN_FONT_WARNING: &str = "No Korean font found. Set [appearance] font in config.toml · 한글 글꼴을 찾지 못했어요. 설정 파일에서 글꼴을 지정하세요.";
 /// 시스템 테마(포털) 응답을 기다려 창 표시를 미루는 최대 시간.
 const THEME_WAIT: Duration = Duration::from_millis(50);
+/// 설정 파일 변경 신호를 받고 이만큼 더 신호가 없으면 다시 읽는다 (SET-7: 한 번 저장에 신호가 여럿 온다).
+const CONFIG_RELOAD_DELAY: Duration = Duration::from_millis(100);
 /// 이미지 저장 안내(IMG-6)를 보이는 시간.
 const IMAGE_NOTICE_TIME: Duration = Duration::from_secs(4);
 /// 기록 패널이 열린 동안 이미지를 넣으려 할 때 (Ctrl+V 그림, 이미지 버튼).
@@ -76,6 +79,7 @@ const TOO_BIG_NOTICE_TIME: Duration = Duration::from_secs(8);
 pub fn run(
     args: Args,
     loaded: config::Loaded,
+    config_path: Option<PathBuf>,
     saved_stdout: Option<File>,
     started: Instant,
 ) -> i32 {
@@ -137,9 +141,13 @@ pub fn run(
                 app,
                 session.clone(),
                 exit.clone(),
-                theme,
-                portal.clone(),
-                started,
+                Startup {
+                    theme,
+                    theme_override: args.theme,
+                    portal: portal.clone(),
+                    started,
+                    config_path: config_path.clone(),
+                },
                 cfg.clone(),
                 notice.clone(),
             );
@@ -176,17 +184,35 @@ struct Editor {
     too_big: RefCell<Vec<std::path::PathBuf>>,
     /// 성능 측정 (로그를 켰을 때만): 마지막 키 입력 시각. 다음 프레임을 그린 뒤 지연을 로그에 남긴다 (NFR-3).
     key_at: Cell<Option<Instant>>,
-    config: Config,
+    /// 지금 설정. 설정 파일이 바뀌면 다시 읽어 바꾼다 (SET-7, [`Editor::reload_config`]).
+    config: RefCell<Config>,
+    /// 설정 파일 (없으면 `HOME`을 못 정함: 지켜보지 않는다).
+    config_path: Option<PathBuf>,
+    /// 명령줄 `--theme`. 있으면 설정 파일의 테마보다 우선한다 (바뀌어도 따르지 않음).
+    theme_override: Option<ThemeChoice>,
+    /// 설정 파일 감시 (SET-7). 살려 두어야 신호가 온다.
+    config_watch: RefCell<Vec<gio::FileMonitor>>,
+    /// 설정 파일 변경 신호를 짧게 몰아서 한 번 읽는다.
+    reload_timer: RefCell<Option<glib::SourceId>>,
+    /// 시작할 때 시스템 테마를 따르지 않았다가 설정에서 "시스템"으로 바꾸면 그때 띄우는 포털 감시 (살려 둔다).
+    portal: RefCell<Option<Rc<appearance::PortalWatch>>>,
+    /// 경로 자동 완성 목록을 띄울 자리 (설정에서 나중에 켜면 그때 붙인다, EDIT-10).
+    edit_area: gtk::Overlay,
+    /// 문서 종류 (경로 자동 완성은 마크다운 문서에서만).
+    mode: crate::markdown::FileMode,
     /// 창을 연 크기. 닫을 때 바뀌었으면 기억한다 (WIN-9).
     opened_size: (i32, i32),
     /// 편집 영역 / 기록 패널을 바꿔 끼우는 자리 (HIST-3).
     stack: gtk::Stack,
     history_btn: gtk::Button,
+    /// 파일 넣기 버튼 (툴팁에 단축키가 들어 있다).
+    file_btn: gtk::Button,
     /// 찾기·바꾸기 상자 (EDIT-9, D55): 편집 영역 오른쪽 위에 뜬다.
     find: Rc<find::FindBar>,
     find_btn: gtk::Button,
-    /// `@` 파일 경로 자동 완성 (EDIT-10). 설정에서 껐거나 git 커밋 메시지 모드(INT-11)면 없음.
-    path: Option<Rc<path_complete::PathComplete>>,
+    /// `@` 파일 경로 자동 완성 (EDIT-10). 마크다운 문서가 아니면(git 커밋 메시지 모드 INT-11 등) 없음.
+    /// 설정에서 끈 채 시작했으면 처음 켤 때 만든다. 켠 뒤 끄면 남겨 두고 멈춘다 (SET-7).
+    path: RefCell<Option<Rc<path_complete::PathComplete>>>,
     /// 표 넣기 창·표 안 키·표 도구 막대 (TBL-6~8).
     table: Rc<table_tools::TableTools>,
     /// 기록 패널. 처음 열 때 만든다 (HIST-8: 시작 시간에 영향 없게 위젯도 미리 만들지 않음).
@@ -211,6 +237,10 @@ struct Editor {
     signal_pending: Cell<bool>,
     /// 시작할 때 비정상 종료된 글을 복구했다는 안내 (기록 패널을 열면 내린다).
     recovered_notice: RefCell<Option<String>>,
+    /// 설정 파일 경고 (CFG-1). 첫 프레임 뒤 안내 줄에 걸고, 설정을 다시 읽으면 바꾸거나 내린다 (SET-7).
+    config_notice: RefCell<Option<String>>,
+    /// `config_notice`를 안내 줄에 걸었다 (첫 프레임 뒤 확인이 끝남).
+    config_notice_shown: Cell<bool>,
 }
 
 /// 문서의 줄바꿈 글자 수.
@@ -248,22 +278,30 @@ thread_local! {
     static EDITOR: RefCell<Option<Rc<Editor>>> = const { RefCell::new(None) };
 }
 
+/// 시작할 때 정한 것들 ([`Editor::build`]).
+struct Startup {
+    /// 처음 테마 (명령줄 `--theme`이 있으면 그것, 없으면 설정 파일).
+    theme: ThemeChoice,
+    /// 명령줄 `--theme`.
+    theme_override: Option<ThemeChoice>,
+    portal: Option<Rc<appearance::PortalWatch>>,
+    started: Instant,
+    config_path: Option<PathBuf>,
+}
+
 impl Editor {
-    // 시작 때 한 번만 부르는 조립 함수라 인자를 묶을 구조체를 따로 두지 않는다.
-    #[allow(clippy::too_many_arguments)]
     fn build(
         app: &gtk::Application,
         session: Rc<RefCell<Session>>,
         exit: Rc<Cell<i32>>,
-        theme: ThemeChoice,
-        portal: Option<Rc<appearance::PortalWatch>>,
-        started: Instant,
+        start: Startup,
         cfg: Config,
         notice: Option<String>,
     ) -> Rc<Self> {
+        let started = start.started;
         let display = gdk::Display::default().expect("디스플레이 없음");
         let appearance = appearance::Appearance::install(&display);
-        appearance.start(theme, portal);
+        appearance.start(start.theme, start.portal);
 
         let window = gtk::ApplicationWindow::builder()
             .application(app)
@@ -294,11 +332,7 @@ impl Editor {
         let (topbar, buttons) = build_topbar(
             &session.borrow().display_name(),
             &history_tip(false, &sc.open_history.to_string()),
-            &format!(
-                "파일 삽입 ({}, Shift: {}) · 끌어다 놓기·붙여넣기도 됩니다",
-                sc.insert_file,
-                cfg.file_insert.flipped(true).label()
-            ),
+            &file_tip(&cfg),
         );
         window.set_titlebar(Some(&topbar));
 
@@ -311,11 +345,7 @@ impl Editor {
         view.set_right_margin(20);
         view.set_top_margin(12);
         view.set_bottom_margin(12);
-        // 줄 높이 1.55 근사 (14px 글자에서 1/1/2px, 글자 크기 설정에 비례).
-        let (line_gap, wrap_gap) = theme::fonts().line_spacing();
-        view.set_pixels_above_lines(line_gap);
-        view.set_pixels_below_lines(line_gap);
-        view.set_pixels_inside_wrap(wrap_gap);
+        set_line_spacing(&view);
         view.set_accepts_tab(true);
         view.set_monospace(false);
 
@@ -411,6 +441,7 @@ impl Editor {
         let path = (cfg.path_complete && mode == crate::markdown::FileMode::Markdown).then(|| {
             path_complete::PathComplete::attach(&view, &edit_area, &state, appearance.palette())
         });
+        let config_path = start.config_path;
 
         let ed = Rc::new(Editor {
             app: app.clone(),
@@ -427,13 +458,21 @@ impl Editor {
             image_input,
             too_big: RefCell::new(Vec::new()),
             key_at: Cell::new(None),
-            config: cfg,
+            config: RefCell::new(cfg),
+            config_path,
+            theme_override: start.theme_override,
+            config_watch: RefCell::new(Vec::new()),
+            reload_timer: RefCell::new(None),
+            portal: RefCell::new(None),
+            edit_area: edit_area.clone(),
+            mode,
             opened_size: size,
             stack,
             history_btn: buttons.history.clone(),
+            file_btn: buttons.file.clone(),
             find,
             find_btn: buttons.find.clone(),
-            path,
+            path: RefCell::new(path),
             table,
             panel: RefCell::new(None),
             panel_open: Cell::new(false),
@@ -446,6 +485,8 @@ impl Editor {
             draft_timer: RefCell::new(None),
             signal_pending: Cell::new(false),
             recovered_notice: RefCell::new(None),
+            config_notice: RefCell::new(notice),
+            config_notice_shown: Cell::new(false),
         });
         {
             let w = Rc::downgrade(&ed);
@@ -457,7 +498,7 @@ impl Editor {
                     if let Some(p) = ed.panel.borrow().as_ref() {
                         p.set_palette(ed.appearance.palette());
                     }
-                    if let Some(p) = &ed.path {
+                    if let Some(p) = ed.path.borrow().as_ref() {
                         p.set_palette(ed.appearance.palette());
                     }
                     ed.table.set_palette(ed.appearance.palette());
@@ -575,7 +616,9 @@ impl Editor {
         ed.attach_signals();
         ed.attach_first_frame_timer(started);
         ed.attach_latency_probe();
-        ed.attach_after_first_frame_checks(notice);
+        ed.attach_after_first_frame_checks();
+
+        ed.watch_config();
 
         EDITOR.with(|e| *e.borrow_mut() = Some(ed.clone()));
         install_panic_hook();
@@ -762,7 +805,16 @@ impl Editor {
             let Ok(Some(pressed)) = keys::from_event(&display, keycode, keyval, mods) else {
                 return glib::Propagation::Proceed;
             };
-            match ed.config.shortcuts.action_for(&pressed) {
+            let (action, shifted_file) = {
+                let c = ed.config.borrow();
+                (
+                    c.shortcuts.action_for(&pressed),
+                    c.shortcuts.is_insert_file_shifted(&pressed),
+                )
+            };
+            // 경로 목록은 키를 처리하는 동안 빌려 두지 않는다 (넣기가 버퍼 신호를 부른다).
+            let path = ed.path.borrow().clone();
+            match action {
                 Some(Action::SaveClose) => {
                     ed.request_close(CloseRequest::Save);
                     glib::Propagation::Stop
@@ -779,7 +831,7 @@ impl Editor {
                     ed.insert_file(false);
                     glib::Propagation::Stop
                 }
-                None if ed.config.shortcuts.is_insert_file_shifted(&pressed) => {
+                None if shifted_file => {
                     // FILE-3: 파일 넣기 단축키 + Shift = 반대 방식.
                     ed.insert_file(true);
                     glib::Propagation::Stop
@@ -799,8 +851,7 @@ impl Editor {
                     glib::Propagation::Stop
                 }
                 None if !ed.panel_open.get()
-                    && ed
-                        .path
+                    && path
                         .as_ref()
                         .is_some_and(|p| p.key(keyval, mods) == glib::Propagation::Stop) =>
                 {
@@ -941,7 +992,7 @@ impl Editor {
         };
         // EDIT-9: 찾기 상자는 닫는다 (패널이 편집 영역 자리를 덮는다). 경로 목록도 (EDIT-10).
         self.find.close();
-        if let Some(p) = &self.path {
+        if let Some(p) = self.path.borrow().as_ref() {
             p.close();
         }
         self.panel_open.set(true);
@@ -950,13 +1001,8 @@ impl Editor {
         let panel = self.panel();
         panel.open(store, enabled, self.view.is_editable());
         self.stack.set_visible_child_name("history");
-        let sc = self.config.shortcuts.open_history.to_string();
         self.history_btn.add_css_class("lmp-active");
-        let tip = history_tip(true, &sc);
-        self.history_btn.set_tooltip_text(Some(&tip));
-        self.history_btn
-            .update_property(&[gtk::accessible::Property::Label(&tip)]);
-        self.hint.set_panel(Some(self.config.history_limit), &sc);
+        self.show_history_state();
         if let Some(n) = self.recovered_notice.borrow_mut().take() {
             self.hint.remove_warning(&n);
         }
@@ -969,13 +1015,8 @@ impl Editor {
         }
         self.panel().close();
         self.stack.set_visible_child_name("edit");
-        let sc = self.config.shortcuts.open_history.to_string();
         self.history_btn.remove_css_class("lmp-active");
-        let tip = history_tip(false, &sc);
-        self.history_btn.set_tooltip_text(Some(&tip));
-        self.history_btn
-            .update_property(&[gtk::accessible::Property::Label(&tip)]);
-        self.hint.set_panel(None, &sc);
+        self.show_history_state();
         self.view.grab_focus();
         crate::logging::log("기록 패널 닫기");
         self.image_input.set_hold(false);
@@ -1092,11 +1133,252 @@ impl Editor {
         crate::logging::log(&format!("기록 바로 불러오기: {p:?}"));
     }
 
+    /// 기록 버튼 툴팁과 안내 줄의 기록 패널 상태를 지금 설정(단축키·보관 개수)으로 맞춘다 (WIN-7, HIST-5, SET-7).
+    fn show_history_state(&self) {
+        let (sc, limit) = {
+            let c = self.config.borrow();
+            (c.shortcuts.open_history.to_string(), c.history_limit)
+        };
+        let open = self.panel_open.get();
+        let tip = history_tip(open, &sc);
+        self.history_btn.set_tooltip_text(Some(&tip));
+        self.history_btn
+            .update_property(&[gtk::accessible::Property::Label(&tip)]);
+        self.hint.set_panel(open.then_some(limit), &sc);
+    }
+
+    /// 설정 파일을 지켜본다 (SET-7): 설정 창(따로 뜬 프로세스, D12)이나 사용자가 파일을 고치면 다시 읽어 열린 창에 바로
+    /// 반영한다. 설정 창은 임시 파일을 쓴 뒤 이름을 바꿔 넣으므로(심볼릭 링크면 링크 대상 자리에) 파일 자리와 링크 대상
+    /// 자리를 함께 본다. 폴더가 아직 없으면 GLib이 몇 초마다 다시 확인한다. 그래서 창이 다시 활성화될 때(설정 창을 닫고
+    /// 돌아올 때)도 한 번 읽는다.
+    fn watch_config(self: &Rc<Self>) {
+        let Some(path) = self.config_path.clone() else {
+            return;
+        };
+        let mut targets = vec![path.clone()];
+        if let Ok(real) = std::fs::canonicalize(&path)
+            && real != path
+        {
+            targets.push(real);
+        }
+        for t in targets {
+            match gio::File::for_path(&t)
+                .monitor_file(gio::FileMonitorFlags::NONE, None::<&gio::Cancellable>)
+            {
+                Ok(m) => {
+                    m.set_rate_limit(100);
+                    let w = Rc::downgrade(self);
+                    m.connect_changed(move |_, _, _, ev| {
+                        if let Some(ed) = w.upgrade() {
+                            crate::logging::log(&format!("설정 파일 신호: {ev:?}"));
+                            ed.schedule_reload();
+                        }
+                    });
+                    self.config_watch.borrow_mut().push(m);
+                }
+                Err(e) => crate::logging::log(&format!(
+                    "설정 파일을 지켜보지 못함 ({}): {e}",
+                    t.display()
+                )),
+            }
+        }
+        let w = Rc::downgrade(self);
+        self.window.connect_is_active_notify(move |win| {
+            if win.is_active()
+                && let Some(ed) = w.upgrade()
+            {
+                ed.schedule_reload();
+            }
+        });
+    }
+
+    /// 설정을 곧 다시 읽는다 ([`CONFIG_RELOAD_DELAY`] 안에 온 신호는 한 번으로 몰아서).
+    fn schedule_reload(self: &Rc<Self>) {
+        if self.finished.get() {
+            return;
+        }
+        if let Some(id) = self.reload_timer.borrow_mut().take() {
+            id.remove();
+        }
+        let w = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(CONFIG_RELOAD_DELAY, move || {
+            if let Some(ed) = w.upgrade() {
+                ed.reload_timer.borrow_mut().take();
+                ed.reload_config();
+            }
+        });
+        *self.reload_timer.borrow_mut() = Some(id);
+    }
+
+    /// 설정 파일을 다시 읽어 달라진 값만 열린 창에 반영한다 (SET-7). 문법 오류 등으로 읽지 못하면 지금 설정을 그대로 두고
+    /// 안내 줄에 알린다 (고치는 중일 수 있다). 잘못된 값은 시작할 때처럼 기본값을 쓰고 경고한다 (CFG-1).
+    fn reload_config(self: &Rc<Self>) {
+        if self.finished.get() {
+            return;
+        }
+        let t = Instant::now();
+        let loaded = config::load(self.config_path.as_deref());
+        let notice = match &loaded.error {
+            Some(e) => Some(format!(
+                "설정 파일을 읽지 못해 바뀐 설정을 반영하지 않았어요 ({e})"
+            )),
+            None => loaded.notice(),
+        };
+        let prev = self.config_notice.replace(notice.clone());
+        if prev != notice {
+            if let Some(n) = &notice {
+                crate::logging::log(n);
+            }
+            // 첫 프레임 뒤 확인 전이면 그 확인이 지금 값을 건다.
+            if self.config_notice_shown.get() {
+                if let Some(p) = prev {
+                    self.hint.remove_warning(&p);
+                }
+                if let Some(n) = &notice {
+                    self.hint.add_warning(n);
+                }
+            }
+        }
+        if loaded.error.is_some() {
+            return;
+        }
+        let new = loaded.config;
+        let old = self.config.borrow().clone();
+        if new == old {
+            return;
+        }
+        *self.config.borrow_mut() = new.clone();
+        self.apply_config(&old, &new);
+        crate::logging::log(&format!(
+            "설정 다시 읽어 반영함 ({:.1}ms)",
+            t.elapsed().as_secs_f64() * 1000.0
+        ));
+    }
+
+    /// 바뀐 설정을 열린 창에 반영한다 (SET-7). 기본 창 크기·업데이트 확인·이미지 보관 기간은 시작할 때만 쓰므로 다음 실행부터.
+    fn apply_config(self: &Rc<Self>, old: &Config, new: &Config) {
+        // 테마 (CFG-3). 명령줄 `--theme`이 있으면 그것이 우선한다.
+        if new.theme != old.theme {
+            if let Some(t) = self.theme_override {
+                crate::logging::log(&format!("명령줄 --theme {t:?}이 있어 테마는 그대로"));
+            } else {
+                if new.theme == ThemeChoice::System
+                    && !self.appearance.portal_attached()
+                    && let Some(p) = appearance::PortalWatch::start()
+                {
+                    self.appearance.attach_portal(&p);
+                    *self.portal.borrow_mut() = Some(p);
+                }
+                self.appearance.set_choice(new.theme);
+            }
+        }
+        // 글꼴·글자 크기 (CFG-2), 문법 강조 (SYN-3), 긴 코드 블록 접기 (MD-14).
+        let fonts = new.font != old.font
+            || new.mono_font != old.mono_font
+            || new.font_size != old.font_size;
+        let syntax = new.syntax_highlight != old.syntax_highlight;
+        let fold = new.fold_code_lines != old.fold_code_lines;
+        if fonts {
+            theme::set_fonts(theme::Fonts::new(
+                new.font.as_deref(),
+                new.mono_font.as_deref(),
+                new.font_size,
+            ));
+            crate::logging::log(&format!("글꼴: {:?}", theme::fonts()));
+            self.appearance.refresh();
+            set_line_spacing(&self.view);
+            self.schedule_refit();
+        }
+        if syntax {
+            crate::syntax::set_enabled(new.syntax_highlight);
+        }
+        if (fonts || syntax || fold)
+            && let Some(p) = &self.preview
+        {
+            p.reconfigure(new.syntax_highlight, new.fold_code_lines as usize);
+        }
+        if (fonts || syntax)
+            && let Some(p) = self.panel.borrow().as_ref()
+        {
+            p.reconfigure(new.syntax_highlight);
+        }
+        // 편집 (EDIT-6·7·10).
+        self.state.list_continuation.set(new.list_continuation);
+        self.state.indent.set(new.indent.unit());
+        if new.path_complete != old.path_complete {
+            self.set_path_complete(new.path_complete);
+        }
+        // 단축키 (SET-5): 키 처리는 `config`를 바로 본다. 안내 줄·툴팁의 표기를 바꾼다.
+        if new.shortcuts != old.shortcuts || new.file_insert != old.file_insert {
+            self.hint.set_shortcuts(
+                &new.shortcuts.save_close.to_string(),
+                &new.shortcuts.discard_close.to_string(),
+            );
+            let tip = file_tip(new);
+            self.file_btn.set_tooltip_text(Some(&tip));
+            self.file_btn
+                .update_property(&[gtk::accessible::Property::Label(&tip)]);
+        }
+        if new.shortcuts != old.shortcuts || new.history_limit != old.history_limit {
+            self.show_history_state();
+        }
+        // 파일 넣기 (FILE-3·4), 이미지 저장 위치 (IMG-9).
+        if new.image_location != old.image_location
+            || new.file_insert != old.file_insert
+            || new.file_max_bytes != old.file_max_bytes
+            || new.file_max_lines != old.file_max_lines
+        {
+            let target = image_input::save_target(new.image_location);
+            if new.image_location != old.image_location {
+                let mut s = self.session.borrow_mut();
+                s.add_history_image_dir(target.cache.clone());
+                s.add_history_image_dir(target.project_dir());
+            }
+            self.image_input.set_options(
+                target,
+                new.file_insert,
+                crate::files::Limits {
+                    max_bytes: new.file_max_bytes,
+                    max_lines: new.file_max_lines,
+                },
+            );
+        }
+        // 기록 (HIST-7).
+        if new.history_enabled != old.history_enabled {
+            self.session
+                .borrow_mut()
+                .set_history_enabled(new.history_enabled);
+        }
+        if new.history_limit != old.history_limit {
+            self.session
+                .borrow_mut()
+                .set_history_limit(new.history_limit);
+        }
+    }
+
+    /// `@` 파일 경로 자동 완성을 켜거나 끈다 (EDIT-10, SET-7). 마크다운 문서가 아니면 아무 일도 없다.
+    fn set_path_complete(&self, on: bool) {
+        let existing = self.path.borrow().clone();
+        match existing {
+            Some(p) => p.set_enabled(on),
+            None if on && self.mode == crate::markdown::FileMode::Markdown => {
+                let p = path_complete::PathComplete::attach(
+                    &self.view,
+                    &self.edit_area,
+                    &self.state,
+                    self.appearance.palette(),
+                );
+                *self.path.borrow_mut() = Some(p);
+            }
+            None => {}
+        }
+        crate::logging::log(&format!("경로 자동 완성: {on}"));
+    }
+
     /// 첫 프레임을 그린 뒤 확인할 것들 (첫 프레임을 늦추지 않게, NFR-2):
     /// 설정 파일 값 오류(경고), 한글 글꼴(CFG-4 경고), GNOME 가운데 배치(WIN-11 정보).
-    fn attach_after_first_frame_checks(self: &Rc<Self>, notice: Option<String>) {
+    fn attach_after_first_frame_checks(self: &Rc<Self>) {
         let w = Rc::downgrade(self);
-        let notice = RefCell::new(notice);
         self.window.connect_map(move |win| {
             let Some(clock) = win.frame_clock() else {
                 return;
@@ -1105,17 +1387,14 @@ impl Editor {
             let id2 = id.clone();
             let clock2 = clock.clone();
             let w = w.clone();
-            let notice = notice.take();
-            let notice = RefCell::new(notice);
             *id.borrow_mut() = Some(clock.connect_after_paint(move |_| {
                 if let Some(h) = id2.borrow_mut().take() {
                     clock2.disconnect(h);
                 }
                 let w = w.clone();
-                let notice = notice.take();
                 glib::idle_add_local_full(glib::Priority::LOW, move || {
                     if let Some(ed) = w.upgrade() {
-                        ed.run_checks(notice.clone());
+                        ed.run_checks();
                         ed.start_update_check();
                     }
                     glib::ControlFlow::Break
@@ -1124,12 +1403,15 @@ impl Editor {
         });
     }
 
-    fn run_checks(&self, notice: Option<String>) {
+    fn run_checks(&self) {
         let t = Instant::now();
         if !checks::has_korean_font(&self.view) {
             self.hint.add_warning(KOREAN_FONT_WARNING);
         }
-        if let Some(n) = notice {
+        // 설정 파일 경고 (CFG-1). 그사이 설정을 다시 읽었으면 그 결과다 (SET-7).
+        if !self.config_notice_shown.replace(true)
+            && let Some(n) = self.config_notice.borrow().clone()
+        {
             self.hint.add_warning(&n);
         }
         // D30: 주인 없이 남은 복구 초안을 기록으로 옮긴다 (초안 폴더 하나 읽기, 보통 비어 있음).
@@ -1146,7 +1428,7 @@ impl Editor {
                 crate::logging::log(&format!("비정상 종료된 글 {n}개를 기록에 복구"));
                 let msg = format!(
                     "비정상 종료된 글을 기록에 복구했어요 ({})",
-                    self.config.shortcuts.open_history
+                    self.config.borrow().shortcuts.open_history
                 );
                 self.hint.add_warning(&msg);
                 *self.recovered_notice.borrow_mut() = Some(msg);
@@ -1174,7 +1456,7 @@ impl Editor {
     /// (프로세스가 끝나면 스레드도 끝나고, curl·wget은 `PR_SET_PDEATHSIG`로 함께 끝남, D42 ③).
     /// 시험용 `LMP_UPDATE_CHECK=0`이면 끈다.
     fn start_update_check(self: &Rc<Self>) {
-        if !self.config.update_check {
+        if !self.config.borrow().update_check {
             crate::logging::log("업데이트 확인: 설정에서 꺼짐");
             return;
         }
@@ -1241,7 +1523,7 @@ impl Editor {
         let w = Rc::downgrade(self);
         self.find.set_on_toggle(Box::new(move |open| {
             let Some(ed) = w.upgrade() else { return };
-            if open && let Some(p) = &ed.path {
+            if open && let Some(p) = ed.path.borrow().as_ref() {
                 p.close(); // EDIT-10
             }
             ed.table.set_suppressed(open); // TBL-8: 찾기 상자와 같은 자리를 다투지 않게
@@ -1461,15 +1743,17 @@ impl Editor {
     /// IMG-7: 첫 프레임 뒤, 작업 스레드에서 보관 기간이 지난 이미지를 지운다.
     /// 고정한 기록과 지금 문서, 복구 초안·방금 복구한 기록(`drafts`, D33)이 참조하는 이미지는 남긴다.
     fn start_image_cleanup(&self, drafts: Vec<(Option<std::path::PathBuf>, String)>) {
-        let target = image_input::save_target(self.config.image_location);
+        let (location, keep, limit) = {
+            let c = self.config.borrow();
+            (c.image_location, c.image_keep_days, c.history_limit)
+        };
+        let target = image_input::save_target(location);
         let cache = target.cache.clone();
         let dirs = crate::images::cleanup_dirs(&target);
         if dirs.is_empty() {
             return;
         }
-        let keep = self.config.image_keep_days;
-        let history = paths::history_dir(&paths::real_env)
-            .map(|d| HistoryStore::new(d, self.config.history_limit));
+        let history = paths::history_dir(&paths::real_env).map(|d| HistoryStore::new(d, limit));
         let text = self.text();
         let doc_dir = self
             .session
@@ -1529,7 +1813,10 @@ impl Editor {
 
     /// WIN-9: 닫을 때 창 크기를 기억한다 (설정에서 켰을 때, 최대화·전체 화면이 아닐 때, 바뀌었을 때만).
     fn remember_size(&self) {
-        if !self.config.remember_size || self.window.is_maximized() || self.window.is_fullscreen() {
+        if !self.config.borrow().remember_size
+            || self.window.is_maximized()
+            || self.window.is_fullscreen()
+        {
             return;
         }
         let (w, h) = self.window.default_size();
@@ -1798,6 +2085,23 @@ fn find_mode(pressed: &crate::shortcut::Shortcut) -> Option<find::Mode> {
     } else {
         None
     }
+}
+
+/// 파일 넣기 버튼 툴팁 (FILE-1·3): 단축키와 Shift로 바뀌는 방식.
+fn file_tip(cfg: &Config) -> String {
+    format!(
+        "파일 삽입 ({}, Shift: {}) · 끌어다 놓기·붙여넣기도 됩니다",
+        cfg.shortcuts.insert_file,
+        cfg.file_insert.flipped(true).label()
+    )
+}
+
+/// 줄 높이 1.55 근사 (14px 글자에서 1/1/2px, 글자 크기 설정에 비례). 편집 영역과 기록 미리 보기가 쓴다.
+fn set_line_spacing(view: &gtk::TextView) {
+    let (line_gap, wrap_gap) = theme::fonts().line_spacing();
+    view.set_pixels_above_lines(line_gap);
+    view.set_pixels_below_lines(line_gap);
+    view.set_pixels_inside_wrap(wrap_gap);
 }
 
 /// 기록 버튼 툴팁 (WIN-7): 열려 있으면 "기록 닫기".

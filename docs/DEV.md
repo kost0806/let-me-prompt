@@ -40,7 +40,7 @@ M1 MVP 중 1a(창·종료·저장·기록)와 1b(라이브 프리뷰, 이미지 
   모두 바꾸기 알림. 18절.
 - 편의 기능 넷 (D57~D60): `@` 파일 경로 자동 완성(EDIT-10, 19절), 이미지를 프로젝트 폴더에 저장(IMG-9, 15절),
   긴 코드 블록 접기(MD-14, 20절), 안내 줄 글자 수(WIN-7, 12절).
-- 표 넣기·편집 (TBL-5~8, D64·D65): 표는 커서가 들어가도 격자 그대로 칸 안에서 편집(TBL-5, TBL-2 바꿈), 상단 바 표 버튼의 칸 격자 선택기로 빈 표,
+- 표 넣기·편집 (TBL-5~8, D65·D66): 표는 커서가 들어가도 격자 그대로 칸 안에서 편집(TBL-5, TBL-2 바꿈), 상단 바 표 버튼의 칸 격자 선택기로 빈 표,
   표 안 `Tab`·`Shift+Tab`·`Enter`, 행·열 넣기·지우기 막대. 21절.
 
 아직 없는 것: TBL-4(표 정렬 명령, P2), IMG-8(P2),
@@ -94,13 +94,13 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (375개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (377개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 python3 -I tests/release_version_test.py   # 릴리스 버전 계산(tools/release_version.py, D48·D51). cargo 빌드·시험 뒤에 (오프라인 cargo metadata, 리눅스 crate만: --filter-platform)
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (212개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개·찾기·바꾸기 7개·이미지 프로젝트 폴더 4개·글자 수 10개·경로 자동 완성 14개·긴 코드 블록 접기 9개·표 넣기·편집 8개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (215개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개·찾기·바꾸기 7개·이미지 프로젝트 폴더 4개·글자 수 10개·경로 자동 완성 14개·긴 코드 블록 접기 9개·설정 창 ✕ 테마 1개·설정 바로 반영 2개·표 넣기·편집 8개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -861,7 +861,7 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
     접은 코드 블록(20절)은 가운데 줄에 쓰되 마지막 줄(닫는 펜스)은 남겨 ↑가 거기로 간다.
   - 보이는 영역 맨 위가 받침 줄이 아닌 표 줄이면 그리기(`paint`)는 받침 줄부터 훑는다 (격자를 그리는 장식은 받침 줄에만 있다).
 - 원문 ↔ 격자 전환: 선택이 표 밖까지 걸치면 표 전체가 원문이다 (다른 여러 줄 단위와 같음). 커서·선택이 표 안에만 있으면 격자 그대로
-  칸을 편집한다 (21절 "격자 편집", D65). 리스트 항목 안 표는 커서가 들어가면 원문이다 (`table_edit::editable`).
+  칸을 편집한다 (21절 "격자 편집", D66). 리스트 항목 안 표는 커서가 들어가면 원문이다 (`table_edit::editable`).
 - **아주 큰 표 (D32)**: 200행(머리글 포함, 구분 줄 빼고) 또는 셀(행 × 열) 4,000개를 넘으면(`table::too_big`) 표 모델을 만들지 않는다.
   단위(`UnitKind::Table`)는 남고 `block`이 없어서 `resolve`가 커서 밖에서도 원문 모양(고정폭 + 파이프 기호 색)으로 칠하고,
   원문 칸 맞춤(TBL-3)도 재지 않는다 (셀마다 Pango 측정이라 표 크기에 비례해 느려지므로). 단위 테스트 `huge_table_stays_raw`, `too_big_limits`.
@@ -945,8 +945,37 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   (`translate_key`로 Shift 안 누른 keyval을 얻어 `Shift+Enter`와 `Shift+Return`을 같게 본다).
   수식키는 `keys::effective_mods`로 본다: X11에서 Alt 키에 함께 잡히는 Meta(`META_MASK`)는 Alt와 같이 오면 버리고, 혼자 오면 Super로 본다 (D32,
   그러지 않으면 `Alt+X`가 `Alt+Super+X`가 되어 `Alt+↑` 등이 듣지 않음). `Alt+↑↓`(HIST-9) 비교도 같은 함수. 단위 테스트 `alt_with_meta_is_not_super`.
-- 이미 떠 있는 편집 창은 설정을 다시 읽지 않는다 (SET-7: 다음 실행부터). 창 크기 기억은 `$XDG_STATE_HOME/lmp/window-size`(`WxH`)에 닫을 때 쓴다.
+- 창 크기 기억은 `$XDG_STATE_HOME/lmp/window-size`(`WxH`)에 닫을 때 쓴다.
   최대화·전체 화면이거나 처음 크기와 같으면 쓰지 않는다. 위치는 기억하지 않는다.
+
+#### 열린 편집 창에 바로 반영 (SET-7, D64)
+
+- 편집 창은 뜰 때 설정 파일을 `gio::File::monitor_file`로 지켜본다 (`Editor::watch_config`). `write_field`는 임시 파일 + `rename`이라
+  한 번 저장에 `Deleted`·`Created`·`ChangesDoneHint`처럼 신호가 여럿 온다: 100ms(`CONFIG_RELOAD_DELAY`) 안의 신호를 몰아 한 번 읽는다.
+  설정 파일이 심볼릭 링크면 링크 대상 자리도 지켜본다 (`write_atomic`은 링크 대상 폴더에 쓴다). 폴더가 아직 없으면 GLib이 몇 초마다
+  다시 확인하므로, 창이 다시 활성화될 때(`is-active`, 설정 창을 닫고 돌아올 때)도 한 번 읽는다. 로그 "설정 파일 신호: …".
+- `Editor::reload_config`: 다시 읽은 `Config`가 지금 값과 같으면 아무것도 하지 않는다. 다르면 `apply_config`가 달라진 값만 반영하고
+  "설정 다시 읽어 반영함 (Nms)"를 남긴다 (실측 약 25ms, 대부분 CSS 다시 만들기). 문법 오류 등 `Loaded::error`면 지금 설정을 그대로 두고
+  안내 줄 경고 "설정 파일을 읽지 못해 바뀐 설정을 반영하지 않았어요 (…)". 잘못된 값 경고(`Loaded::notice`)도 다시 읽을 때마다 바꾸거나 내린다
+  (`config_notice`, 첫 프레임 뒤 확인 전이면 그 확인이 지금 값을 건다). 편집 창은 설정 파일에 쓰지 않는다.
+- 반영 방법:
+  - 테마: `Appearance::set_choice` (명령줄 `--theme`이 있으면 그대로). 시작할 때 시스템 따라가기가 아니었으면 "시스템"으로 바꿀 때
+    포털 감시를 띄워 붙인다 (`Appearance::attach_portal`, `Editor::portal`이 살려 둔다).
+  - 글꼴·글자 크기: `theme::set_fonts` → `Appearance::refresh`(CSS 다시 만들기, `connect_changed` 처리기가 팔레트도 다시 줌) → 편집 영역 줄 간격
+    (`set_line_spacing`) → `Preview::reconfigure`. 본문 글꼴·크기는 CSS가 바꾸고, Pango 컨텍스트가 바뀐 프레임에 `remeasure`가 격자·접은 줄 높이를
+    다시 잰다 (9절). 고정폭 글꼴은 CSS가 아니라 태그(`set_family`)라 `reconfigure`가 고정폭 태그 6개를 바꾸고 글꼴에 매인 캐시(격자·접은 줄 높이·
+    원문 표 여백·이미지 자리·`font_base`)를 버린다. 기록 패널이 있으면 그 미리 보기도 (`HistoryPanel::reconfigure`).
+  - 문법 강조·긴 코드 블록 접기: `syntax::set_enabled`, `Preview::reconfigure`(토큰 캐시를 버리고 `syntax_on`·`fold_code`를 바꿈).
+    `reconfigure`는 글을 고친 것처럼 `text_dirty`로 다시 분석·칠한다: 결과가 달라진 줄만 태그를 다시 붙이고(9절 비교), 보이는 곳 밖은 유휴 시간에 훑는다.
+  - 리스트 이어쓰기·들여쓰기: `EditState`의 `Cell`. 리스트 이어쓰기 처리기는 늘 붙여 두고 처리기 안에서 본다.
+  - `@` 경로 자동 완성: 끄면 `PathComplete::set_enabled(false)`(목록을 닫고 더 열지 않음), 꺼진 채 시작했으면 처음 켤 때 붙인다 (마크다운 문서만).
+  - 단축키: 키 처리는 `Editor::config`를 바로 본다. 안내 줄 칩(`HintBar::set_shortcuts`)과 기록·파일 버튼 툴팁을 바꾼다.
+  - 파일 넣기 방식·한도, 이미지 저장 위치: `ImageInput::set_options` (진행 중인 작업은 시작할 때 값). 저장 위치가 바뀌면 기록 메타데이터에 남길 이미지 폴더를 더한다
+    (`Session::add_history_image_dir`, 예전 폴더도 남김).
+  - 기록 남기기·보관 개수: `Session::set_history_enabled`(다시 켜면 복구 초안을 다시 씀)·`set_history_limit`.
+  - 다음 실행부터: 기본 창 크기(열린 창 크기는 바꾸지 않음), 업데이트 확인(첫 화면 뒤 한 번), 이미지 보관 기간(시작할 때 정리). 마지막 크기 기억은 닫을 때 지금 값을 본다.
+- 통합 테스트: `settings_live`(설정 창으로 테마·글자 크기·리스트 이어쓰기 → 편집 창 로그·바탕 픽셀·입력), `settings_live_file`(파일을 `mv`로 바꿔 넣어
+  단축키·들여쓰기, 이어서 그 자리 덮어쓰기로 문법 오류 → 경고·설정 유지).
 
 ### 11. 설정 창 (SET-1~8)
 
@@ -954,7 +983,10 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   상단 바 `CenterBox`: 아이콘+"설정" | [일반|편집|보관] | ✕. 아래는 `GtkStack`(`vhomogeneous=false`)과 바닥줄(설정 파일 경로 + [파일 열기] + 저장 상태).
 - 일반 탭: 모양(테마·본문 글꼴·고정폭 글꼴·글자 크기·코드 블록 문법 강조) | 창. 문법 강조 스위치는 M4-A에서 모양의 마지막 줄로 넣었다
   (그래서 창 섹션 줄이 51px 내려감: 통합 테스트 `settings_window`의 "마지막 크기 기억" 좌표 475).
-- 바꾸는 즉시 `write_field`. 테마는 그 창에도 바로 적용 (`Appearance::set_choice`). 글꼴 목록은 창을 띄운 뒤 채운다 (한글 '가'를 가진 글꼴만, 약 30ms).
+- 바꾸는 즉시 `write_field`. 테마는 그 창에도 바로 적용 (`Appearance::set_choice`). 열린 편집 창은 파일 감시로 따라온다 (10절 "열린 편집 창에 바로 반영").
+- 상단 바 ✕(`button.lmp-set-close`)는 배경을 `background` 단축 속성으로 칠한다. `background-color`만 쓰면 GTK 테마가 버튼에 까는 배경 그림
+  (`background-image`)이 위를 덮어, 시스템 GTK 테마가 다크면 라이트 테마에서도 버튼이 어둡게 남았다 (통합 테스트 `settings_close_theme`:
+  `GTK_THEME=Adwaita:dark` + 라이트에서 ✕ 바탕 픽셀이 `nav_bg`). 글꼴 목록은 창을 띄운 뒤 채운다 (한글 '가'를 가진 글꼴만, 약 30ms).
   너비·높이 칸은 범위 안일 때만 저장하고, 포커스를 잃으면 저장된 값으로 되돌린다.
 - 단축키 캡처: [변경] → 창 캡처 단계 키 컨트롤러가 다음 조합을 받는다. 거부하면 이유를 그 줄에 빨갛게. [취소]는 원래 값.
 - `center-new-windows`: `gio::SettingsSchemaSource`로 `org.gnome.mutter` 스키마를 먼저 찾고(없으면 "확인할 수 없음", `Settings::new`는 스키마가 없으면 abort하므로),
@@ -1208,7 +1240,7 @@ examples/drag_source.rs  테스트용: 파일을 끌어 오는 창 (파일 관�
 #### 프로젝트 폴더에 저장 (IMG-9, D58)
 
 - 설정 `[images] location = "cache" | "project"` (`config::Config::image_location`, `images::Location`, 기본 `cache`). 잘못된 값은
-  다른 값처럼 경고 + 기본값. 설정 창 보관 › 이미지 맨 위 "저장 위치" 드롭다운 (캐시 폴더 / 프로젝트 폴더). 다음 편집 창부터 (SET-7).
+  다른 값처럼 경고 + 기본값. 설정 창 보관 › 이미지 맨 위 "저장 위치" 드롭다운 (캐시 폴더 / 프로젝트 폴더). 열린 편집 창에도 바로 (SET-7, 10절).
 - 저장할 곳은 `images::SaveTarget { cache, project }`. 편집 창이 뜰 때 `image_input::save_target(location)`이
   `current_dir()`과 홈(`canonicalize`)으로 만든다 (파일 시스템은 건드리지 않음). `images::project_problem`(순수)이 작업 폴더가
   `/`이거나 홈 그 자체이거나 상대 경로이거나 이름이 UTF-8이 아니면(링크에 U+FFFD가 들어가므로) 이유를 돌려주고, 그러면 `project = Some(Err(이유))` → 늘 캐시. 로그 "이미지 저장 위치: project /x/.lmp/images",
@@ -1352,7 +1384,7 @@ src/ui/preview.rs compute()가 resolve() 결과에 Syn 구간을 더한다 (캐�
   문서 전체를 훑은 뒤(맨 위부터 시작한 `sweep_step`의 끝, 또는 전체를 한 번에 칠했을 때) 그사이 쓰지 않은 블록을 버린다 (`Cache::prune`, 9절 "훑기 끝 캐시 정리").
 - **태그**: `Style::Syn(Tok)` 6개(`lmp-Syn(Keyword)` 등)를 `Style::Code` 다음에 만든다 (인용의 흐린 글자색보다 우선). 색은 `set_palette`가 바꾼다 (테마 전환 즉시).
 - **켜기/끄기 (SYN-3)**: `[appearance] syntax_highlight = true`(기본). 편집 창이 설정을 읽은 뒤 `syntax::set_enabled`로 정하고 `Preview`가 붙을 때 읽는다
-  (SET-7: 다음 실행부터). 설정 창 일반 › 모양의 마지막 줄에 스위치. 쓰기는 10절 `write_field`(주석 보존).
+  (열린 창에서 바꾸면 `Preview::reconfigure`, SET-7·10절). 설정 창 일반 › 모양의 마지막 줄에 스위치. 쓰기는 10절 `write_field`(주석 보존).
 
 #### 색 (SYN-3, §4.7 토큰 `syn_*`)
 
@@ -1876,7 +1908,7 @@ Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다.
 - 숨은 줄의 찾기 결과 위치는 막대의 개수로만 알 수 있다.
 - 접은 상태를 블록마다 기억하거나 손으로 접고 펴는 기능은 없다 (D59).
 
-### 21. 표 넣기·편집 (TBL-5~8, D64·D65)
+### 21. 표 넣기·편집 (TBL-5~8, D65·D66)
 
 원문 표를 손으로 치지 않고 넣고 고치게 한다. 규칙은 `src/table_edit.rs`(순수), 버퍼에 적용·위젯은 `src/ui/table_tools.rs`(`TableTools`),
 격자 편집 그리기는 `src/ui/preview.rs`·`src/ui/blocks.rs`. 버퍼는 늘 원문이고(1절) 바뀌는 바이트만 바꾼다 (INT-5).
@@ -1893,9 +1925,9 @@ Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다.
 - **열 넣기·지우기** (`insert_col`·`delete_col`): 줄마다 칸을 나눠(`parse_row`, `\|`만 글자, 인라인 코드 안 파이프도 칸 경계 = GFM) 그 칸
   자리만 바꾼다 (`diff_line`으로 앞뒤 같은 바이트를 뺀 `Edit`). 구분 줄 새 칸은 ` --- `. 칸이 모자란 본문 행은 그대로, 여닫는 파이프 없는
   줄은 맨 앞·맨 뒤에 넣을 때 파이프를 더하고, 지운 뒤 파이프가 없어지는 줄은 `| … |`로 감싼다.
-- **넣기** (`empty_table`·`insertion`): D64 ②. 넣는 기준 줄은 커서가 여러 줄 단위(표, 밑줄 제목) 안이면 그 단위 마지막 줄, 아니면 커서 줄.
+- **넣기** (`empty_table`·`insertion`): D65 ②. 넣는 기준 줄은 커서가 여러 줄 단위(표, 밑줄 제목) 안이면 그 단위 마지막 줄, 아니면 커서 줄.
   코드 블록 안 판정은 분석의 `UnitKind::CodeBlock`(펜스 줄 포함)이다.
-- **격자 편집** (TBL-5, D65): 커서가 표 안이어도 표를 원문으로 바꾸지 않고 칸 안에서 편집한다. 버퍼 커서는 숨긴 표 원문 줄 위에 있고,
+- **격자 편집** (TBL-5, D66): 커서가 표 안이어도 표를 원문으로 바꾸지 않고 칸 안에서 편집한다. 버퍼 커서는 숨긴 표 원문 줄 위에 있고,
   화면에만 칸 안 캐럿을 그린다.
   - 상태: `Preview::render`가 `grid_state(삽입 줄, 삽입 바이트, 선택 끝 줄)`로 `GridEdit { lines, active: Active, line, span, snap }`를 정한다.
     조건은 삽입·선택 끝이 같은 `UnitKind::Table` 단위 안, `table_edit::editable`, 표 모델이 있음(D32 큰 표가 아님). 그러면 원문 범위(`raw`)를
@@ -1927,7 +1959,7 @@ Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다.
   창 캡처 처리기(단축키·찾기·경로 목록)가 먼저 돌므로 경로 목록이 떠 있으면 그쪽 `Tab`·`Enter`가 이긴다. 조합 중(`state.composing()`)이면
   키를 멈추고 `image_input.settle_then("표 키", …)`로 확정한 뒤 같은 키를 처리한다. 확정 뒤 표 규칙이 없는 `Enter`(커서가 표 밖으로 나감 등)는
   `insert_interactive_at_cursor("\n")`로 줄바꿈을 넣는다 (키를 이미 먹었으므로). 표 안 `Tab`은 칸을 못 옮겨도(첫 칸 `Shift+Tab`) 늘 먹는다.
-- **넣기 창 (격자 선택기, D65 ⑤)**: `attach_insert`가 `gtk::Popover`(CSS `lmp-tablepop`)를 상단 바 상자에 붙이고 `set_pointing_to`로 버튼을
+- **넣기 창 (격자 선택기, D66 ⑤)**: `attach_insert`가 `gtk::Popover`(CSS `lmp-tablepop`)를 상단 바 상자에 붙이고 `set_pointing_to`로 버튼을
   가리킨다 (`halign(Start)`: 버튼 왼쪽 끝에서 오른쪽으로 자람). 버튼에 붙이면 `can-focus` 거짓인 버튼 아래라 창 안 위젯이 포커스를 받지 못했다.
   안은 제목 줄("표 삽입" + 강조색 크기 글), 포커스를 받는 `gtk::DrawingArea`(칸 20px, 간격 3px, `draw_pick`이 cairo로 둥근 칸), 안내 한 줄.
   크기 규칙은 `table_edit::pick_view`(보이는 격자: 고른 크기 + 1, 8×5 ~ 20×15), `pick_step`(화살표, 열 1~20 · 행 1~50), `pick_at`(마우스 칸 →
@@ -1940,11 +1972,11 @@ Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다.
 - **도구 막대**: 편집 영역 `gtk::Overlay`(찾기 상자·경로 목록과 같은 `edit_area`)에 얹은 `gtk::Box`(CSS `lmp-tablebar`), 버튼 여섯은
   `can-focus`·`focus-on-click` 거짓(EDIT-10처럼 조합이 편집 영역에 남음). 버퍼 `changed`·`mark-set`마다 `HIGH_IDLE`에 한 번 `update`:
   보일지(`want`: 숨김 / 조합 중이고 분석이 늦으면 그대로 / 늦으면 두 번까지 다시 / 보임) 정하고 버튼을 흐리게 한다. 자리는 틱 콜백(`ensure_tick`)이
-  `place`로 맞춘다: 스크롤·창 크기·줄 높이가 바뀌어도 따라가고, 바뀐 것이 없으면(`placed` 서명) 아무것도 하지 않는다. 자리 규칙은 D64 ④.
+  `place`로 맞춘다: 스크롤·창 크기·줄 높이가 바뀌어도 따라가고, 바뀐 것이 없으면(`placed` 서명) 아무것도 하지 않는다. 자리 규칙은 D65 ④.
   여백(`margin_start`·`margin_top`)으로 자리를 잡으므로 `measure` 값에서 여백을 뺀다. 찾기 상자가 열리면 `set_suppressed(true)`로 숨긴다.
 - **CSS** (`theme.rs` `table_css`): 막대는 찾기 상자와 같은 배경·테두리·그림자, 버튼 26×26, 흐린 버튼은 `hint_sep` 색. 아이콘은 `icons.rs`의
   `Icon::Table`(상단 바)과 `RowAbove`·`RowBelow`·`ColLeft`·`ColRight`·`RowDelete`·`ColDelete`(14px, 표 띠 + `+`/`×`).
-- **로그**: D64 ⑦, D65 ⑦. `표 도구 막대 버튼 위에_행=x,y …`는 막대 자리를 바꾼 뒤 레이아웃이 끝나(버튼 자리가 여백과 같아진 뒤) 한 번 남기는
+- **로그**: D65 ⑦, D66 ⑦. `표 도구 막대 버튼 위에_행=x,y …`는 막대 자리를 바꾼 뒤 레이아웃이 끝나(버튼 자리가 여백과 같아진 뒤) 한 번 남기는
   버튼 가운데 좌표로, `root.surface_transform()`을 더한 X 창 좌표다 (Xvfb에서 CSD 테두리 약 5px 차이). 통합 테스트가 이 값으로 누른다.
 
 #### 테스트
@@ -1967,7 +1999,7 @@ Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다.
 
 #### 알려진 한계
 
-- 리스트 항목 안 표는 격자 편집·키·막대가 다루지 않는다 (D64 ⑥, 커서가 들어가면 원문).
+- 리스트 항목 안 표는 격자 편집·키·막대가 다루지 않는다 (D65 ⑥, 커서가 들어가면 원문).
 - 격자 편집에서 `Delete`는 커서 뒤에 친 공백이 더 있어도 칸 글자 끝(`cell_span_at`의 끝)에서 멈춘다. 칸 앞에 친 공백은 활성 칸에 보이지 않는다
   (GFM이 버리는 공백이라 원문에는 남는다).
 - 열을 넣고 빼도 다른 칸의 간격은 맞추지 않는다 (원문 칸 맞춤 TBL-3이 화면에서만 맞춤, 실제 정렬 TBL-4는 아직 없음).

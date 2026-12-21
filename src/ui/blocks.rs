@@ -40,7 +40,7 @@ pub struct BlockColors {
 /// 블록에 칠할 찾기 결과 (EDIT-9): (단위 첫 줄부터 센 줄, 줄 안 원문 바이트 범위).
 pub type Marks = [(usize, std::ops::Range<u32>)];
 
-/// 격자 편집(TBL-5, D65)에서 원문으로 보이는 칸: 표 모델 행·열과 그 칸의 원문 글자(앞뒤 공백 뺀 것), 그 글자의 줄 기준 시작 바이트.
+/// 격자 편집(TBL-5, D66)에서 원문으로 보이는 칸: 표 모델 행·열과 그 칸의 원문 글자(앞뒤 공백 뺀 것), 그 글자의 줄 기준 시작 바이트.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Active {
     pub row: usize,

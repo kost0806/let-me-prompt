@@ -1,4 +1,4 @@
-//! 표 넣기·편집 (TBL-5~8, D64·D65). 규칙은 [`crate::table_edit`]에 있고 여기서는 버퍼에 적용만 한다.
+//! 표 넣기·편집 (TBL-5~8, D65·D66). 규칙은 [`crate::table_edit`]에 있고 여기서는 버퍼에 적용만 한다.
 //!
 //! - 표 넣기 (TBL-6): 상단 바 표 버튼 → 칸 격자에서 크기를 고르는 작은 창(`gtk::Popover`, 격자 선택기) → 커서 줄에 빈 표.
 //! - 표 안 키 (TBL-7): `Tab`·`Shift+Tab` 다음·이전 칸(마지막 칸에서 `Tab`은 새 행), `Enter` 아래에 새 행(마지막 행이 비었으면
@@ -31,7 +31,7 @@ use super::preview::Preview;
 const GAP: i32 = 4;
 /// 표 넣기 창의 처음 값: 열 3, 행 2.
 const DEFAULT_SIZE: (usize, usize) = (3, 2);
-/// 격자 선택기 칸 크기·칸 사이 px (D65 A안).
+/// 격자 선택기 칸 크기·칸 사이 px (D66 A안).
 const PICK_CELL: f64 = 20.0;
 const PICK_GAP: f64 = 3.0;
 /// 코드 블록 안에서 표 넣기를 눌렀을 때.
@@ -136,7 +136,7 @@ type Placed = (i32, i32, i32, i32, i32);
 /// 안내 줄 경고를 띄우는 함수 (편집 창이 건다).
 type WarnFn = Box<dyn Fn(&str)>;
 
-/// 표 넣기 창 (격자 선택기, TBL-6·D65).
+/// 표 넣기 창 (격자 선택기, TBL-6·D66).
 struct InsertPop {
     pop: gtk::Popover,
     /// 창이 가리키는 상단 바 표 버튼.
@@ -653,7 +653,7 @@ impl TableTools {
                 // 표 안에서는 Tab이 들여쓰기를 넣지 않는다 (첫 칸 Shift+Tab도 그대로).
                 true
             }
-            // 문서 맨 위 표의 첫 머리글 칸 맨 앞: 표 위에 빈 줄 (격자에서는 줄 맨 앞에 커서를 둘 수 없다, D65).
+            // 문서 맨 위 표의 첫 머리글 칸 맨 앞: 표 위에 빈 줄 (격자에서는 줄 맨 앞에 커서를 둘 수 없다, D66).
             TableKey::Enter
                 if first == 0
                     && table_edit::at_first_cell_start(&lines, rel, byte)
@@ -678,7 +678,7 @@ impl TableTools {
         }
     }
 
-    // ---- 격자 편집 (TBL-5, D65) ----
+    // ---- 격자 편집 (TBL-5, D66) ----
 
     /// 격자 안 커서 이동. 선택이 있는데 `Shift` 없이 `←`·`→`면 선택 처음·끝으로 접는다 (GTK와 같게).
     fn grid_move(&self, found: &Found, rel: usize, byte: usize, mv: Move, extend: bool) {

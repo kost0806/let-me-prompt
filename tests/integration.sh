@@ -1186,6 +1186,95 @@ EOF
   grep -q 'size: 15' "$T/log" || { echo "  글자 크기 15가 반영되지 않음"; return 1; }
 }
 
+# wait_in <파일> <문자열> [횟수]: 파일에 문자열이 나올 때까지 기다린다 (0.05초 × 횟수).
+wait_in() { local i; for i in $(seq "${3:-60}"); do grep -aqF -- "$2" "$1" 2>/dev/null && return 0; sleep 0.05; done; echo "  $(basename "$1")에 '$2' 없음"; return 1; }
+# px_of <창 id> <x> <y>: 그 창 안 한 점의 색 (rrggbb)
+px_of() {
+  import -window "$1" "$T/pxw.png" 2>/dev/null
+  python3 -c 'import sys; from PIL import Image; print("%02x%02x%02x" % Image.open(sys.argv[1]).convert("RGB").getpixel((int(sys.argv[2]), int(sys.argv[3]))))' "$T/pxw.png" "$2" "$3"
+}
+
+t_settings_live() {   # SET-7: 설정 창에서 바꾼 값이 열린 편집 창에 바로 반영된다 (테마·글자 크기·리스트 이어쓰기)
+  new_case settings_live
+  write_config <<'EOF'
+[appearance]
+theme = "light"
+EOF
+  printf '# 제목\n\n```rust\nfn main() {}\n```\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  local bg; bg=$(px_of "$WID" 300 200)
+  [[ "$bg" = ffffff ]] || { echo "  처음 편집 영역 바탕 $bg (라이트 ffffff 기대)"; return 1; }
+  shot live_before
+  start_settings || return 1
+  sclick 530 123                       # 테마: 다크
+  cfg_has 'theme = "dark"' || return 1
+  wait_in "$T/log" '테마 적용: Dark' || { echo "  편집 창에 다크가 바로 반영되지 않음"; return 1; }
+  sclick 540 276                       # 글자 크기 + (14 → 15)
+  cfg_has 'font_size = 15' || return 1
+  wait_in "$T/log" 'size: 15' || { echo "  편집 창에 글자 크기 15가 바로 반영되지 않음"; return 1; }
+  sclick 302 27                        # 편집 페이지
+  sclick 531 123                       # 리스트 자동 이어쓰기 끄기
+  cfg_has 'list_continuation = false' || return 1
+  wait_in "$T/log" '설정 다시 읽어 반영함' || return 1
+  sleep 0.3
+  bg=$(px_of "$WID" 300 200)
+  [[ "$bg" = 1e1e22 ]] || { echo "  설정 창이 떠 있는 동안 편집 영역 바탕 $bg (다크 1e1e22 기대)"; return 1; }
+  shot live_after
+  sclick 568 27                        # 설정 창 ✕
+  local i; for i in $(seq 40); do kill -0 "$SPID" 2>/dev/null || break; sleep 0.05; done
+  xdotool windowfocus --sync "$WID" 2>/dev/null; sleep 0.3
+  alive || { echo "  편집 창이 닫힘"; return 1; }
+  typ '- a'; key Return; typ 'b'
+  key ctrl+Return; wait_exit
+  expect_rc 0 || return 1
+  expect_bytes "$T/p.md" '# 제목\n\n```rust\nfn main() {}\n```\n- a\nb' || { echo "  (리스트 자동 이어쓰기를 껐으니 b 앞에 '- '가 없어야 함)"; return 1; }
+  expect_quiet
+}
+
+t_settings_live_file() {   # SET-7: 설정 파일을 직접 고쳐도 열린 편집 창에 반영된다 (단축키·들여쓰기). 문법 오류면 그대로 두고 경고
+  new_case settings_live_file
+  write_config <<'EOF'
+[editing]
+indent = "spaces-2"
+EOF
+  : >"$T/p.md"
+  start "$T/p.md" || return 1
+  # 편집기처럼 임시 파일에 쓰고 이름을 바꿔 넣는다 (설정 창과 같은 방식).
+  printf '[editing]\nindent = "tab"\n[shortcuts]\nsave_and_close = "Ctrl+S"\n' >"$T/home/.config/lmp/.config.toml.new"
+  mv "$T/home/.config/lmp/.config.toml.new" "$(config_file)"
+  wait_in "$T/log" '설정 다시 읽어 반영함' || return 1
+  typ 'a'; key Tab; typ 'b'
+  key ctrl+Return; sleep 0.3
+  alive || { echo "  Ctrl+Enter로 닫힘 (Ctrl+S로 바꿨는데)"; return 1; }
+  # 그 자리에 덮어쓰기 + 문법 오류: 지금 설정을 그대로 두고 안내 줄 경고.
+  printf '[editing\n' >"$(config_file)"
+  wait_in "$T/log" '바뀐 설정을 반영하지 않았어요' || return 1
+  wait_in "$T/log" '안내 줄 상태: warning' || return 1
+  key ctrl+s
+  wait_exit
+  expect_rc 0 || return 1
+  # Ctrl+Enter가 줄바꿈을 넣었을 수 있다 (GtkTextView 기본 동작). 앞 3바이트만 비교한다.
+  cmp -s <(head -c 3 "$T/p.md") <(printf -- 'a\tb') || { echo "  내용: $(od -An -c "$T/p.md" | tr -s ' ') (탭 들여쓰기 기대)"; return 1; }
+  expect_quiet
+}
+
+t_settings_close_theme() {   # 설정 창 ✕ 버튼은 시스템 GTK 테마가 다크여도 lmp 테마(라이트)를 따른다
+  new_case settings_close_theme
+  write_config <<'EOF'
+[appearance]
+theme = "light"
+EOF
+  EXTRA_ENV="GTK_THEME=Adwaita:dark" start_settings || return 1
+  local c; c=$(px_of "$SWID" 558 27)
+  shot settings_close_light
+  [[ "$c" = e2e2e7 ]] || { echo "  ✕ 버튼 바탕 $c (라이트 nav_bg e2e2e7 기대)"; return 1; }
+  sclick 530 123                       # 테마: 다크
+  sleep 0.3
+  c=$(px_of "$SWID" 558 27)
+  [[ "$c" = 36363c ]] || { echo "  다크로 바꾼 뒤 ✕ 버튼 바탕 $c (다크 nav_bg 36363c 기대)"; return 1; }
+  kill "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null; true
+}
+
 CLEAR_Y=503   # 굴린 뒤 [모두 지우기] (창 기준)
 t_settings_clear_all() {   # SET-4: [모두 지우기]는 확인 대화상자를 거친다
   new_case clear_all
@@ -5514,7 +5603,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   preview_bytes_unchanged preview_click_position preview_type_after_move preview_raw_line
   preview_checkbox_toggle preview_checkbox_undo preview_typing_markdown preview_undo preview_preedit
   x11_center config_applied config_invalid config_syntax_error remember_size win2_fit_workarea
-  hint_no_korean_font hint_center_info hint_center_on hint_center_x11_skip settings_window settings_clear_all
+  hint_no_korean_font hint_center_info hint_center_on hint_center_x11_skip settings_window settings_live settings_live_file settings_close_theme settings_clear_all
   settings_button_detached settings_button_pipe
   table_grid_toggle table_click_cell table_bytes_unchanged table_wide_wraps strike_bold top_click_no_shift
   fence_deferred raw_task_marker settings_single settings_signals settings_button_once

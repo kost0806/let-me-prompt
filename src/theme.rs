@@ -1200,6 +1200,8 @@ window.solid-csd .lmp-set-bar, window.maximized .lmp-set-bar {{
   padding: 3px 12px;
   border-radius: 6px;
 }}
+/* `background`(단축 속성)으로 GTK 테마가 버튼에 까는 배경 그림(background-image)까지 지운다.
+   `background-color`만 쓰면 그 그림이 위를 덮어, 시스템 GTK 테마가 다크면 라이트 테마에서도 버튼이 어둡게 남았다. */
 button.lmp-set-close {{
   min-width: 28px;
   min-height: 28px;
@@ -1207,8 +1209,14 @@ button.lmp-set-close {{
   border: none;
   box-shadow: none;
   border-radius: 14px;
-  background-color: {nav_bg};
+  background: {nav_bg};
   color: {bar_fg};
+}}
+button.lmp-set-close:hover {{
+  background: shade({nav_bg}, 0.94);
+}}
+button.lmp-set-close:active {{
+  background: shade({nav_bg}, 0.88);
 }}
 .lmp-set-content {{
   padding: 18px 24px 14px 24px;

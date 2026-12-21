@@ -1,4 +1,4 @@
-Let Me Prompt(`lmp`) {{tag}}: 표를 원문 대신 격자에서 바로 고치고, 칸을 골라 넣는 버전입니다.
+Let Me Prompt(`lmp`) {{tag}}: 표를 원문 대신 격자에서 바로 고치고 칸을 골라 넣으며, 설정 창에서 바꾼 값이 열려 있는 편집 창에 바로 반영되는 버전입니다.
 
 ## 바뀐 것
 - **표를 격자에서 편집**: 커서가 표 안에 들어가도 표가 원문(`| a | b |`)으로 바뀌지 않습니다. 격자 그대로 칸 안에서 칩니다.
@@ -27,6 +27,16 @@ Let Me Prompt(`lmp`) {{tag}}: 표를 원문 대신 격자에서 바로 고치고
   - 머리글 줄에서는 위에 행 넣기·행 지우기가, 열이 하나뿐이면 열 지우기가 흐립니다. 찾기 상자가 열린 동안에는 숨습니다.
 - 표 넣기·키·막대·칸 편집은 모두 `Ctrl+Z`로 되돌아가고, 바뀐 칸 말고 다른 칸의 글자와 간격은 그대로 둡니다.
 - 상단 바 찾기 버튼이 표 버튼 자리만큼 왼쪽으로 옮겨졌습니다.
+
+## 고친 것
+- **설정이 열린 편집 창에 바로 반영**: 설정 창에서 테마나 글꼴을 바꿔도 열려 있는 편집 창은 그대로였고, 편집 창을 다시 띄워야 반영됐습니다.
+  이제 편집 창이 설정 파일(`~/.config/lmp/config.toml`)이 바뀌는 것을 보고 곧바로 다시 그립니다. 설정 파일을 직접 고쳐도 같습니다.
+  - 바로 바뀌는 것: 테마, 본문·고정폭 글꼴, 글자 크기, 코드 블록 문법 강조, 긴 코드 블록 접기, 리스트 자동 이어쓰기, Tab 키 들여쓰기,
+    `@` 파일 경로 자동 완성, 단축키, 파일 삽입 방식·한도, 이미지 저장 위치, 기록 남기기, 보관 개수.
+  - 다음에 여는 창부터 바뀌는 것: 기본 창 크기(열려 있는 창 크기는 그대로), 업데이트 확인, 이미지 보관 기간.
+  - `lmp --theme dark`처럼 명령줄로 테마를 정해 띄운 창은 설정의 테마를 바꿔도 그대로입니다.
+  - 설정 파일에 문법 오류가 생기면 지금 설정을 그대로 두고 상태 표시줄에 알립니다.
+- **설정 창 닫기 버튼 색**: 시스템 GTK 테마가 다크면 설정 창을 라이트 테마로 두어도 오른쪽 위 ✕ 버튼만 어둡게 남던 것을 고쳤습니다.
 
 ## 설치
 ```sh
@@ -60,7 +70,7 @@ v0.1.3 이상이면 `lmp update`로 올릴 수 있습니다.
 
 ---
 
-Let Me Prompt (`lmp`) {{tag}} lets you edit tables right in the grid and insert them by picking cells.
+Let Me Prompt (`lmp`) {{tag}} lets you edit tables right in the grid, insert them by picking cells, and applies settings changes to open editor windows right away.
 
 - **Edit tables in the grid**: moving the cursor into a table no longer turns it into raw `| a | b |` text. You type inside the cell;
   only that cell shows its raw text (`**bold**`), with the caret, selection and Korean composition drawn in it. Only the typed
@@ -78,3 +88,10 @@ Let Me Prompt (`lmp`) {{tag}} lets you edit tables right in the grid and insert 
 - **Table toolbar**: while the cursor is in a table, a small bar next to it adds rows above/below, columns left/right,
   and deletes the current row or column. Its buttons never take keyboard focus, so you can keep typing.
 - Every table action is undone with `Ctrl+Z`, and only the affected cells change in the file.
+
+- Changing the theme, fonts or other options in the settings window used to leave already-open editor windows unchanged
+  until they were reopened. Editor windows now watch `~/.config/lmp/config.toml` and redraw as soon as it changes,
+  including hand edits. The default window size, update checks and image retention still take effect from the next window.
+  A window started with `--theme` keeps that theme. If the file has a syntax error, the current settings stay and the status bar says so.
+- The close (✕) button in the settings window now follows the chosen theme. With a dark system GTK theme it stayed dark
+  even when the settings window was set to light.

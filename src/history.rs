@@ -134,6 +134,20 @@ impl HistoryStore {
         self.limit
     }
 
+    /// 보관 개수를 바꾼다 (설정, 열린 편집 창 SET-7). 다음 기록부터 이 개수로 정리한다.
+    pub fn set_limit(&mut self, limit: usize) {
+        self.limit = limit;
+    }
+
+    /// 이미지 폴더를 더한다 (이미지 저장 위치를 바꿨을 때, SET-7). 이미 있으면 그대로.
+    pub fn add_image_dir(&mut self, dir: Option<PathBuf>) {
+        if let Some(d) = dir
+            && !self.image_dirs.contains(&d)
+        {
+            self.image_dirs.push(d);
+        }
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -500,6 +514,18 @@ mod tests {
         let d = std::env::temp_dir().join(format!("lmp-hist-test-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         HistoryStore::new(d.join("lmp").join("history"), limit)
+    }
+
+    #[test]
+    fn limit_and_image_dirs_change() {
+        // SET-7: 열린 편집 창에서 보관 개수·이미지 저장 위치가 바뀐다. 같은 폴더는 한 번만.
+        let mut s = store("reconf", 200).with_image_dir(Some(PathBuf::from("/c")));
+        s.set_limit(20);
+        assert_eq!(s.limit(), 20);
+        s.add_image_dir(Some(PathBuf::from("/p")));
+        s.add_image_dir(Some(PathBuf::from("/c")));
+        s.add_image_dir(None);
+        assert_eq!(s.image_dirs, vec![PathBuf::from("/c"), PathBuf::from("/p")]);
     }
 
     fn entry<'a>(content: &'a str, ms: i64, by: ClosedBy) -> NewEntry<'a> {
