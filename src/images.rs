@@ -1543,8 +1543,10 @@ mod tests {
     #[test]
     fn extra_protected_texts() {
         // 복구 초안·방금 복구한 기록이 참조하는 이미지는 지우지 않는다 (D33, L1).
+        // 폴더 이름이 `_`로 시작하면 윈도우 경로의 `\_`가 마크다운 이스케이프로 읽힌다: 링크에는 `paths::text`로 넣어야 한다.
         let root = tmpdir("extra");
-        let dir = root.join("images");
+        let base = root.join("_c");
+        let dir = base.join("images");
         ensure_dir(&dir).unwrap();
         let old = SystemTime::now() - Duration::from_secs(10 * 86_400);
         for n in [
@@ -1563,13 +1565,16 @@ mod tests {
         }
         let extra = vec![
             ProtectedText {
-                text: format!("초안 ![a]({}/20261101-000000-0001.png)", dir.display()),
+                text: format!(
+                    "초안 ![a]({}/20261101-000000-0001.png)",
+                    crate::paths::text(&dir)
+                ),
                 base: None,
             },
             // 상대 경로는 초안의 원본 파일 폴더 기준.
             ProtectedText {
                 text: "![b](images/20261101-000000-0002.png)".into(),
-                base: Some(root.clone()),
+                base: Some(base.clone()),
             },
         ];
         let r = cleanup_with_protection(&dir, 7, None, "", None, None, &extra).unwrap();
@@ -1758,7 +1763,10 @@ mod tests {
         let dirs = cleanup_dirs(&t);
         let protected = protected_paths(
             None,
-            &format!("![a]({}/20261101-000000-0003.png)", pdir.display()),
+            &format!(
+                "![a]({}/20261101-000000-0003.png)",
+                crate::paths::text(&pdir)
+            ),
             None,
             None,
             &[],
