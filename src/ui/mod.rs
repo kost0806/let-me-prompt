@@ -58,9 +58,15 @@ const IMAGE_SAVE_WAIT: Duration = Duration::from_secs(2);
 const IMAGE_SAVING_NOTICE: &str = "이미지·파일을 넣는 중이에요. 잠시 뒤 다시 닫아 주세요.";
 /// 편집 뒤 이만큼 입력이 없으면 복구 초안을 갱신한다 (D30).
 const DRAFT_IDLE: Duration = Duration::from_secs(2);
-/// CFG-4 경고 문장. 이 경고가 뜨는 상황에서는 한글이 네모(□)로 보이므로 읽을 수 있는 영어를 앞에 둔다.
+/// CFG-4 경고 문장. 이 경고가 뜨는 상황에서는 한글이 네모(□)로 보일 수 있으므로 읽을 수 있는 영어를 앞에 둔다.
 /// 뒤의 한글은 시안 문장 그대로.
-const KOREAN_FONT_WARNING: &str = "No Korean font found. Set [appearance] font in config.toml · 한글 글꼴을 찾지 못했어요. 설정 파일에서 글꼴을 지정하세요.";
+fn font_warning(script: crate::locale::Script) -> String {
+    format!(
+        "No {} font found. Set [appearance] font in config.toml · {} 글꼴을 찾지 못했어요. 설정 파일에서 글꼴을 지정하세요.",
+        script.english_name(),
+        script.name()
+    )
+}
 /// 시스템 테마(포털) 응답을 기다려 창 표시를 미루는 최대 시간.
 const THEME_WAIT: Duration = Duration::from_millis(50);
 /// 설정 파일 변경 신호를 받고 이만큼 더 신호가 없으면 다시 읽는다 (SET-7: 한 번 저장에 신호가 여럿 온다).
@@ -1406,8 +1412,8 @@ impl Editor {
 
     fn run_checks(&self) {
         let t = Instant::now();
-        if !checks::has_korean_font(&self.view) {
-            self.hint.add_warning(KOREAN_FONT_WARNING);
+        for script in checks::missing_fonts(&self.view) {
+            self.hint.add_warning(&font_warning(script));
         }
         // 설정 파일 경고 (CFG-1). 그사이 설정을 다시 읽었으면 그 결과다 (SET-7).
         if !self.config_notice_shown.replace(true)

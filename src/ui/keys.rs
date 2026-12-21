@@ -12,7 +12,23 @@ pub const MODS: gdk::ModifierType = gdk::ModifierType::SHIFT_MASK
     .union(gdk::ModifierType::META_MASK);
 
 /// 눌린 키의 글쇠 이름: 수식키 없이 번역한 값 (`Shift+1`이면 `1`, `Ctrl+Shift+r`이면 `r`).
+/// 첫 자판이 라틴 글자가 아니면(러시아어·그리스어 등) 함께 켜 둔 라틴 자판의 같은 글쇠를 쓴다: `Ctrl+ы` = `Ctrl+S` (D68).
 fn base_key_name(display: &gdk::Display, keycode: u32, keyval: gdk::Key) -> Option<String> {
+    let name = first_layout_name(display, keycode, keyval)?;
+    if shortcut::is_modifier_key(&name) || shortcut::canonical_key(&name).is_some() {
+        return Some(name);
+    }
+    let latin = display
+        .map_keycode(keycode)
+        .into_iter()
+        .flatten()
+        .filter(|(k, key)| k.level() == 0 && key.to_unicode().is_some_and(|c| c.is_ascii_graphic()))
+        .min_by_key(|(k, _)| k.group())
+        .and_then(|(_, key)| key.name());
+    Some(latin.map_or(name, |n| n.to_string()))
+}
+
+fn first_layout_name(display: &gdk::Display, keycode: u32, keyval: gdk::Key) -> Option<String> {
     let base = display
         .translate_key(keycode, gdk::ModifierType::empty(), 0)
         .map(|(k, ..)| k)

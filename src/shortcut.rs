@@ -127,8 +127,31 @@ pub fn is_modifier_key(name: &str) -> bool {
         || n == "num_lock"
         || n == "mode_switch"
         || n == "multi_key"
-        || n == "hangul"
-        || n == "hangul_hanja"
+        || is_input_method_key(&n)
+}
+
+/// 입력기를 켜고 끄거나 바꾸는 글쇠 (한/영·한자, 일본어 자판의 변환·무변환·반각/전각 등). GDK 이름, 소문자.
+fn is_input_method_key(n: &str) -> bool {
+    n.starts_with("hangul")
+        || n.starts_with("hiragana")
+        || n.starts_with("katakana")
+        || n.starts_with("eisu_")
+        || n.starts_with("kana_")
+        || matches!(
+            n,
+            "henkan"
+                | "henkan_mode"
+                | "muhenkan"
+                | "zenkaku"
+                | "hankaku"
+                | "zenkaku_hankaku"
+                | "romaji"
+                | "kanji"
+                | "codeinput"
+                | "singlecandidate"
+                | "multiplecandidate"
+                | "previouscandidate"
+        )
 }
 
 /// 글쇠 이름을 정규화한다. 모르는 이름이면 `None`.
@@ -247,7 +270,7 @@ impl Shortcut {
         let k = self.key.as_str();
         let name = self.to_string();
         if k == "Esc" && !self.any_command_mod() && !self.shift {
-            return Some("Esc 단독은 한글 입력기와 겹쳐서 지정할 수 없어요".into());
+            return Some("Esc 단독은 입력기(조합 취소)와 겹쳐서 지정할 수 없어요".into());
         }
         let is_char = k.chars().count() == 1 || k == "Space";
         if is_char && !self.any_command_mod() {
@@ -543,6 +566,19 @@ mod tests {
         assert!(is_modifier_key("Shift_L"));
         assert!(is_modifier_key("Control_R"));
         assert!(is_modifier_key("ISO_Level3_Shift"));
+        for k in [
+            "Hangul",
+            "Hangul_Hanja",
+            "Henkan_Mode",
+            "Muhenkan",
+            "Zenkaku_Hankaku",
+            "Hiragana_Katakana",
+            "Eisu_toggle",
+            "Kana_Lock",
+            "Kanji",
+        ] {
+            assert!(is_modifier_key(k), "{k}");
+        }
         assert!(!is_modifier_key("Return"));
     }
 }

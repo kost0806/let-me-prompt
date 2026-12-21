@@ -266,6 +266,19 @@ fn segmented(labels: &[&str], class: &str) -> (gtk::Box, Vec<gtk::ToggleButton>)
     (b, buttons)
 }
 
+/// 글꼴 고르기: 목록이 길어서 이름으로 찾을 수 있다.
+fn font_dropdown() -> (gtk::DropDown, gtk::StringList) {
+    let (d, model) = dropdown(&[]);
+    d.set_expression(Some(&gtk::PropertyExpression::new(
+        gtk::StringObject::static_type(),
+        None::<&gtk::Expression>,
+        "string",
+    )));
+    d.set_search_match_mode(gtk::StringFilterMatchMode::Substring);
+    d.set_enable_search(true);
+    (d, model)
+}
+
 fn dropdown(items: &[&str]) -> (gtk::DropDown, gtk::StringList) {
     let model = gtk::StringList::new(items);
     let d = gtk::DropDown::new(Some(model.clone()), None::<gtk::Expression>);
@@ -332,8 +345,8 @@ impl SettingsWindow {
         let usage_label = label("", "lmp-row-sub");
         usage_label.set_ellipsize(pango::EllipsizeMode::End);
 
-        let (body_drop, body_fonts) = dropdown(&[]);
-        let (mono_drop, mono_fonts) = dropdown(&[]);
+        let (body_drop, body_fonts) = font_dropdown();
+        let (mono_drop, mono_fonts) = font_dropdown();
 
         let s = Rc::new(SettingsWindow {
             window: window.clone(),
@@ -531,7 +544,7 @@ impl SettingsWindow {
         // 글꼴 (목록은 창을 띄운 뒤 fill_font_lists가 채운다)
         let body_row = row(
             "본문 글꼴",
-            Some(&sub("한글이 들어 있는 글꼴만 목록에 나옵니다")),
+            Some(&sub("쓰는 언어의 글자가 들어 있는 글꼴만 목록에 나옵니다")),
             &self.body_drop,
         );
         let mono_row = row(
@@ -858,11 +871,13 @@ impl SettingsWindow {
         self.loading.set(was);
     }
 
-    /// 본문 글꼴 목록: 한글(`가`, `한`)이 들어 있는 글꼴만 (SET-4). 고정폭 목록: 고정폭 글꼴 전부.
+    /// 본문 글꼴 목록: 사용자 언어의 글자가 들어 있는 글꼴만 (한국어면 `가`·`한`. 그 밖의 언어는 라틴 글자, SET-4·D68).
+    /// 고정폭 목록: 고정폭 글꼴 전부.
     fn fill_font_lists(&self) {
         let t = std::time::Instant::now();
         let ctx = self.window.pango_context();
         let Some(map) = ctx.font_map() else { return };
+        let samples = crate::locale::user_script().map_or(['a', 'R'], |s| s.samples());
         let mut body = Vec::new();
         let mut mono = Vec::new();
         for fam in map.list_families() {
@@ -879,8 +894,7 @@ impl SettingsWindow {
             let mut desc = face.describe();
             desc.set_size(12 * pango::SCALE);
             if let Some(font) = ctx.load_font(&desc)
-                && font.has_char('가')
-                && font.has_char('한')
+                && samples.iter().all(|&c| font.has_char(c))
                 && font
                     .describe()
                     .family()
@@ -894,7 +908,7 @@ impl SettingsWindow {
         mono.sort_by_key(|a| a.to_lowercase());
         mono.dedup();
         crate::logging::log(&format!(
-            "글꼴 목록: 한글 {}개, 고정폭 {}개 ({:.1}ms)",
+            "글꼴 목록: 본문 {}개, 고정폭 {}개 ({:.1}ms)",
             body.len(),
             mono.len(),
             t.elapsed().as_secs_f64() * 1000.0
@@ -1021,7 +1035,7 @@ impl SettingsWindow {
         let esc = gtk::Label::new(Some("Esc"));
         esc.add_css_class("lmp-kbd");
         let n2 = label(
-            " 단독은 한글 입력기와 겹쳐서 지정할 수 없습니다.",
+            " 단독은 입력기(조합 취소)와 겹쳐서 지정할 수 없습니다.",
             "lmp-note",
         );
         note.append(&n1);
@@ -1472,9 +1486,11 @@ fn checks_default_body() -> Option<String> {
     let mut desc = pango::FontDescription::new();
     desc.set_family(&theme::Fonts::default().body_pango());
     desc.set_size(14 * pango::SCALE);
-    let fs = ctx.load_fontset(&desc, &pango::Language::from_string("ko"))?;
-    let font = fs.font('가' as u32);
-    font.has_char('가')
+    let script = crate::locale::user_script().unwrap_or(crate::locale::Script::Korean);
+    let fs = ctx.load_fontset(&desc, &pango::Language::from_string(script.pango_tag()))?;
+    let c = script.samples()[0];
+    let font = fs.font(c as u32);
+    font.has_char(c)
         .then(|| font.describe().family().map(|f| f.to_string()))
         .flatten()
 }

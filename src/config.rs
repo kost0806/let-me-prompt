@@ -10,7 +10,7 @@
 //! ```toml
 //! [appearance]
 //! theme = "system"        # system | light | dark
-//! font = ""               # 본문 글꼴 (비우면 시스템 기본 한글 글꼴)
+//! font = ""               # 본문 글꼴 (비우면 시스템 언어에 맞는 기본 글꼴)
 //! mono_font = ""          # 고정폭 글꼴 (비우면 monospace)
 //! font_size = 14          # 본문 px (제목·코드는 비율대로)
 //! syntax_highlight = true # 코드 블록 문법 강조 (SYN-3)
@@ -143,7 +143,7 @@ impl Indent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub theme: ThemeChoice,
-    /// 본문 글꼴 이름. `None` = 시스템 기본 한글 글꼴 목록 (CFG-4).
+    /// 본문 글꼴 이름. `None` = 시스템 언어에 맞는 기본 글꼴 목록 (CFG-4).
     pub font: Option<String>,
     pub mono_font: Option<String>,
     /// 본문 글자 크기 (px).

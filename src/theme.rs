@@ -1,5 +1,7 @@
 //! 색 토큰과 GTK CSS 생성 (§4.7).
 
+use crate::locale::Script;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeChoice {
     System,
@@ -352,15 +354,47 @@ fn translucent(bg: [u8; 3], target: [u8; 3]) -> ([u8; 3], f64) {
     (c, a)
 }
 
-/// 본문 글꼴 후보 (CFG-4). fontconfig가 앞에서부터 있는 것을 고르고, 없으면 대체 글꼴을 쓴다.
-pub const BODY_FONTS: &[&str] = &[
+/// 한글 본문 글꼴 후보 (CFG-4). fontconfig가 앞에서부터 있는 것을 고르고, 없으면 대체 글꼴을 쓴다.
+/// 화면 문구가 한국어라 어느 언어에서든 목록에 들어 있다.
+const KOREAN_FONTS: &[&str] = &[
     "Noto Sans CJK KR",
     "Noto Sans KR",
     "Source Han Sans KR",
     "NanumGothic",
     "Nanum Gothic",
-    "sans-serif",
 ];
+const JAPANESE_FONTS: &[&str] = &[
+    "Noto Sans CJK JP",
+    "Noto Sans JP",
+    "Source Han Sans JP",
+    "IPAexGothic",
+    "IPAGothic",
+    "TakaoPGothic",
+];
+const CHINESE_SIMPLIFIED_FONTS: &[&str] = &[
+    "Noto Sans CJK SC",
+    "Noto Sans SC",
+    "Source Han Sans SC",
+    "WenQuanYi Micro Hei",
+    "WenQuanYi Zen Hei",
+];
+const CHINESE_TRADITIONAL_FONTS: &[&str] = &[
+    "Noto Sans CJK TC",
+    "Noto Sans TC",
+    "Source Han Sans TC",
+    "WenQuanYi Micro Hei",
+];
+
+/// 본문 글꼴 후보: 사용자 언어의 글꼴, 한글 글꼴, `sans-serif` 순서 (CFG-4, D68).
+fn body_fonts(script: Option<Script>) -> Vec<&'static str> {
+    let own = match script {
+        Some(Script::Japanese) => JAPANESE_FONTS,
+        Some(Script::ChineseSimplified) => CHINESE_SIMPLIFIED_FONTS,
+        Some(Script::ChineseTraditional) => CHINESE_TRADITIONAL_FONTS,
+        Some(Script::Korean) | None => &[],
+    };
+    [own, KOREAN_FONTS, &["sans-serif"]].concat()
+}
 pub const MONO_FONTS: &[&str] = &["monospace"];
 
 /// 글꼴 설정 (CFG-2, CFG-4). 설정의 글꼴을 기본 후보 목록 앞에 붙인다.
@@ -402,8 +436,16 @@ fn css_quote(name: &str) -> String {
 
 impl Fonts {
     pub fn new(body: Option<&str>, mono: Option<&str>, size: u32) -> Self {
+        Self::for_script(crate::locale::user_script(), body, mono, size)
+    }
+    fn for_script(
+        script: Option<Script>,
+        body: Option<&str>,
+        mono: Option<&str>,
+        size: u32,
+    ) -> Self {
         Self {
-            body: family_list(body, BODY_FONTS),
+            body: family_list(body, &body_fonts(script)),
             mono: family_list(mono, MONO_FONTS),
             size,
         }
@@ -1573,8 +1615,28 @@ mod tests {
     }
 
     #[test]
+    fn default_fonts_follow_user_language() {
+        let first = |s| body_fonts(s)[0];
+        assert_eq!(first(None), KOREAN_FONTS[0]);
+        assert_eq!(first(Some(Script::Korean)), KOREAN_FONTS[0]);
+        assert_eq!(first(Some(Script::Japanese)), JAPANESE_FONTS[0]);
+        for s in [
+            None,
+            Some(Script::Korean),
+            Some(Script::Japanese),
+            Some(Script::ChineseSimplified),
+            Some(Script::ChineseTraditional),
+        ] {
+            // 화면 문구가 한국어라 한글 글꼴은 언제나 있다.
+            let f = body_fonts(s);
+            assert!(KOREAN_FONTS.iter().all(|k| f.contains(k)));
+            assert_eq!(f.last(), Some(&"sans-serif"));
+        }
+    }
+
+    #[test]
     fn fonts_from_config() {
-        let f = Fonts::new(Some("NanumGothic"), None, 16);
+        let f = Fonts::for_script(None, Some("NanumGothic"), None, 16);
         assert_eq!(f.body[0], "NanumGothic");
         assert_eq!(
             f.body
