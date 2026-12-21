@@ -64,6 +64,20 @@ pub enum Icon {
     ArrowUp,
     /// 아래 화살표 `⌄`, 14px. 다음 결과.
     ArrowDown,
+    /// 표 (칸 넷), 14px. 상단 바 표 넣기 버튼 (TBL-6). 시안에 없어 이미지 아이콘과 같은 선 굵기로 그림.
+    Table,
+    /// 표 도구 막대 (TBL-8): 위에 행 넣기 (아래 행 + 위 `+`), 14px.
+    RowAbove,
+    /// 아래에 행 넣기 (위 행 + 아래 `+`), 14px.
+    RowBelow,
+    /// 왼쪽에 열 넣기 (오른쪽 열 + 왼쪽 `+`), 14px.
+    ColLeft,
+    /// 오른쪽에 열 넣기 (왼쪽 열 + 오른쪽 `+`), 14px.
+    ColRight,
+    /// 행 지우기 (행 + 아래 `×`), 14px.
+    RowDelete,
+    /// 열 지우기 (열 + 오른쪽 `×`), 14px.
+    ColDelete,
 }
 
 impl Icon {
@@ -124,6 +138,13 @@ fn draw(icon: Icon, fg: &gdk::RGBA, cr: &cairo::Context) {
         Icon::ChevronDown => draw_chevron(cr, true),
         Icon::ArrowUp => draw_arrow(cr, true),
         Icon::ArrowDown => draw_arrow(cr, false),
+        Icon::Table => draw_table(cr),
+        Icon::RowAbove => draw_table_op(cr, Part::Row, Mark::Plus, false),
+        Icon::RowBelow => draw_table_op(cr, Part::Row, Mark::Plus, true),
+        Icon::ColLeft => draw_table_op(cr, Part::Col, Mark::Plus, false),
+        Icon::ColRight => draw_table_op(cr, Part::Col, Mark::Plus, true),
+        Icon::RowDelete => draw_table_op(cr, Part::Row, Mark::Cross, true),
+        Icon::ColDelete => draw_table_op(cr, Part::Col, Mark::Cross, true),
     };
 }
 
@@ -419,4 +440,72 @@ fn draw_star(cr: &cairo::Context, size: f64, filled: bool) -> Result<(), cairo::
     };
     cr.restore()?;
     r
+}
+
+/// 표: 둥근 사각형 + 머리글 아래 줄·가운데 줄 + 가운데 세로줄.
+fn draw_table(cr: &cairo::Context) -> Result<(), cairo::Error> {
+    cr.set_line_width(1.4);
+    rounded_rect(cr, 1.5, 2.5, 11.0, 9.0, 1.5);
+    cr.stroke()?;
+    cr.set_line_width(1.2);
+    cr.move_to(1.5, 5.6);
+    cr.line_to(12.5, 5.6);
+    cr.move_to(1.5, 8.6);
+    cr.line_to(12.5, 8.6);
+    cr.move_to(7.0, 2.5);
+    cr.line_to(7.0, 11.5);
+    cr.stroke()
+}
+
+#[derive(Clone, Copy)]
+enum Part {
+    Row,
+    Col,
+}
+
+#[derive(Clone, Copy)]
+enum Mark {
+    Plus,
+    Cross,
+}
+
+/// 표 도구 막대 아이콘: 칸 둘로 나뉜 행(또는 열) 하나와 그 옆의 `+`(넣기)·`×`(지우기).
+/// `after`면 표시가 행 아래(열 오른쪽), 아니면 위(왼쪽)에 있고 행·열은 반대쪽에 붙는다.
+fn draw_table_op(
+    cr: &cairo::Context,
+    part: Part,
+    mark: Mark,
+    after: bool,
+) -> Result<(), cairo::Error> {
+    // 행: 너비 11 × 높이 5. 표시는 남은 쪽 가운데.
+    let (band, sign) = if after { (1.5, 10.3) } else { (7.5, 3.7) };
+    cr.save()?;
+    if let Part::Col = part {
+        // 열은 행을 대각선(y = x)으로 뒤집은 모양.
+        cr.transform(cairo::Matrix::new(0.0, 1.0, 1.0, 0.0, 0.0, 0.0));
+    }
+    cr.set_line_width(1.4);
+    rounded_rect(cr, 1.5, band, 11.0, 5.0, 1.2);
+    cr.stroke()?;
+    cr.set_line_width(1.2);
+    cr.move_to(7.0, band);
+    cr.line_to(7.0, band + 5.0);
+    cr.stroke()?;
+    cr.set_line_width(1.5);
+    match mark {
+        Mark::Plus => {
+            cr.move_to(7.0 - 2.3, sign);
+            cr.line_to(7.0 + 2.3, sign);
+            cr.move_to(7.0, sign - 2.3);
+            cr.line_to(7.0, sign + 2.3);
+        }
+        Mark::Cross => {
+            cr.move_to(7.0 - 1.8, sign - 1.8);
+            cr.line_to(7.0 + 1.8, sign + 1.8);
+            cr.move_to(7.0 + 1.8, sign - 1.8);
+            cr.line_to(7.0 - 1.8, sign + 1.8);
+        }
+    }
+    cr.stroke()?;
+    cr.restore()
 }

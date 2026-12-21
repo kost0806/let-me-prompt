@@ -2464,6 +2464,21 @@ impl Preview {
         self.view.queue_draw();
     }
 
+    /// 줄 `line`이 든 블록 단위 (표 편집 TBL-7·8): (줄 범위, 종류). 분석이 지금 버퍼보다 늦으면(편집 뒤 다시 칠하기 전,
+    /// 조합 중) `None`이고, 분석은 지금 것이지만 그 줄이 여러 줄 단위가 아니면 `Some(None)`.
+    pub fn unit_at(&self, line: usize) -> Option<Option<(Range<usize>, UnitKind)>> {
+        let inner = self.inner.try_borrow().ok()?;
+        if inner.text_dirty {
+            return None;
+        }
+        Some(
+            inner
+                .analysis
+                .unit_of(line)
+                .map(|u| (u.lines.clone(), u.kind)),
+        )
+    }
+
     /// 프로그램이 선택을 옮겼다 (찾기의 다음·이전 결과, EDIT-9): 커서 이동 키처럼 다룬다. 선택이 화면 밖으로 가며 표가 원문이
     /// 되면 다시 칠한 뒤 그 사이를 재며 커서(선택 끝)를 보이게 한다 ([`Self::render`]의 `keyed`). 스크롤은 부르는 쪽이 한다.
     pub fn follow_selection(&self) {

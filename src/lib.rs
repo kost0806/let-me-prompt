@@ -31,6 +31,7 @@ pub mod single;
 pub mod storage;
 pub mod syntax;
 pub mod table;
+pub mod table_edit;
 pub mod theme;
 pub mod timeutil;
 pub mod ui;
