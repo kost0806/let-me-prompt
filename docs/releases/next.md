@@ -1,5 +1,8 @@
 Let Me Prompt(`lmp`) {{tag}}: macOS와 Windows에서도 쓸 수 있고(베타), 한국어 말고 다른 언어의 입력기와 자판에서도 글자와 단축키가 어긋나지 않는 버전입니다.
 
+큰 버전 번호가 올라갔지만 리눅스에서 쓰던 분이 바꿀 것은 없습니다. 설정, 기록, 명령줄 옵션, 셸 설정 줄은 그대로입니다.
+본문 글꼴을 직접 고르지 않았고 시스템 언어가 한국어가 아니면 기본 글꼴이 그 언어에 맞게 바뀝니다.
+
 ## 새 기능
 - **macOS 지원, 베타** (Apple Silicon): `brew install gtk4` 뒤에 아래처럼 설치합니다. 단축키는 `Ctrl` 대신 `⌘`로 누르고 화면에도 `⌘`로 보입니다
   (`⌘+Enter`로 저장하고 닫기). Intel 맥은 소스로 설치할 수 있습니다.
@@ -56,6 +59,9 @@ Expand-Archive lmp-x86_64-windows.zip lmp-windows
 ---
 
 Let Me Prompt (`lmp`) {{tag}} runs on macOS and Windows too (beta), and no longer trips over input methods and keyboard layouts other than Korean.
+
+The major version goes up, but there is nothing to change if you already use it on Linux: settings, history, command-line options and shell setup stay
+the same. If you never picked a text font and your system language is not Korean, the default font now follows your language.
 
 ## New
 - **macOS, beta** (Apple Silicon): run `brew install gtk4`, then install as below. Shortcuts use `⌘` instead of `Ctrl` and are shown that way
