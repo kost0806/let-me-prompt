@@ -25,7 +25,7 @@ pub mod time;
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     /// 이 모듈 밖 제품 코드에 있으면 안 되는 OS 호출.
     const FORBIDDEN: &[&str] = &[
@@ -46,40 +46,14 @@ mod tests {
             || (rel == Path::new("ui/x11.rs") && matches!(pattern, "gdk4_x11" | "GdkX11Display"))
     }
 
-    fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
-        for e in std::fs::read_dir(dir).unwrap().flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                rs_files(&p, out);
-            } else if p.extension().is_some_and(|x| x == "rs") {
-                out.push(p);
-            }
-        }
-    }
-
     /// 제품 코드(파일 끝 `#[cfg(test)] mod tests` 앞, 주석 줄 빼고)에서 OS 호출은 플랫폼 모듈에만 있다.
     #[test]
     fn os_calls_stay_in_platform() {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        rs_files(&src, &mut files);
-        assert!(files.len() > 30, "src 아래 파일을 찾지 못함");
         let mut bad = Vec::new();
-        for f in files {
-            let rel = f.strip_prefix(&src).unwrap();
-            let text = std::fs::read_to_string(&f).unwrap();
-            let product = text
-                .find("#[cfg(test)]\nmod tests")
-                .map_or(text.as_str(), |i| &text[..i]);
-            for (n, line) in product.lines().enumerate() {
-                let code = line.trim_start();
-                if code.starts_with("//") {
-                    continue;
-                }
-                for p in FORBIDDEN {
-                    if code.contains(p) && !allowed(rel, p) {
-                        bad.push(format!("{}:{}: {p}", rel.display(), n + 1));
-                    }
+        for (rel, n, code) in crate::testutil::product_lines() {
+            for p in FORBIDDEN {
+                if code.contains(p) && !allowed(&rel, p) {
+                    bad.push(format!("{}:{n}: {p}", rel.display()));
                 }
             }
         }

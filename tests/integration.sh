@@ -5,7 +5,8 @@
 #   LMP_BIN=target/debug/lmp tests/integration.sh             # 다른 빌드
 #   tests/integration.sh save_basic crlf                       # 일부만
 #
-# 필요한 것: Xvfb, xdotool, (root로 돌릴 때) setpriv. GNOME·Wayland·ibus는 필요 없다.
+# 필요한 것: Xvfb, xdotool, (root로 돌릴 때) setpriv. GNOME·Wayland·ibus는 필요 없다
+# (ibus·fcitx5와 한글 엔진이 있으면 실제 입력기 시험 ime_*도 돈다. 없으면 건너뜀).
 # GTK는 GDK_BACKEND=x11로 Xvfb에 띄운다. 창 관리자가 없으므로 xdotool이 직접 포커스를 준다.
 set -u
 # 바깥 XDG 설정(GitHub 러너는 XDG_CONFIG_HOME 등을 미리 정해 둠)이 테스트의 HOME 대신 쓰이지 않게 비운다.
@@ -48,6 +49,9 @@ xvfb_start "$WORK" 1024x768x24
 
 export LC_ALL=C.UTF-8
 export DISPLAY="$DISP" GDK_BACKEND=x11 GSK_RENDERER="${GSK_RENDERER:-cairo}" NO_AT_BRIDGE=1
+# 조합 시험은 GTK 기본 입력기(데드 키·Ctrl+Shift+U)를 쓴다. ibus·fcitx5 GTK 모듈이 깔린 기계에서는 GTK가 그 모듈을
+# 먼저 고르므로 고정한다. 실제 입력기 시험(ime_*)만 자기 모듈을 준다 (EXTRA_ENV).
+export GTK_IM_MODULE=gtk-im-context-simple
 unset DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY
 
 PASS=0
@@ -4316,7 +4320,7 @@ EOF2
 
 t_file_preedit_insert() {   # D43 ③: 조합 중 Ctrl+O·파일 버튼·이미지 버튼·Ctrl+Shift+V → 조합을 먼저 확정하고 그 뒤에 넣는다
   # ibus가 없어 GTK 기본 입력기의 데드 키(´) 조합을 쓴다. 이 입력기는 reset 때 확정하지 않고 지우므로
-  # 조합 문자열을 직접 넣는 경로(insert_if_not_committed)가 돈다. 확정하는 입력기(ibus-hangul)는 reset 때 버퍼에 넣는다.
+  # 조합 문자열을 직접 넣는 경로(ime::Settle::finish)가 돈다. 확정하는 입력기(ibus-hangul)는 reset 때 버퍼에 넣는다.
   # 보통 Ctrl+V는 이 입력기가 조합 중에 키를 먹어 붙여넣기까지 오지 않으므로 여기서 못 본다 (창 단축키인 Ctrl+Shift+V로 같은 경로를 본다).
   new_case file_preedit
   printf 'x\n' >"$T/x.txt"
@@ -5680,6 +5684,177 @@ t_code_fold_find() {   # MD-14 + EDIT-9: 숨은 줄의 결과로 가면 커서�
   expect_rc 0 && cmp -s "$T/p.md" <(fold_doc 100) || { echo "  바이트가 바뀜"; return 1; }
 }
 
+# --- 실제 입력기 (ibus-hangul, fcitx5-hangul, 5a절) ------------------------------
+# 입력기 프로그램과 한글 엔진, GTK 4 입력기 모듈이 깔려 있을 때만 돈다 (없으면 77 = 건너뜀).
+# 테스트마다 따로 세션 버스(dbus-daemon)와 입력기 프로그램을 띄우고 끝나면 끈다. lmp는 EXTRA_ENV로 그 버스와 GTK 모듈을 받는다.
+# 한글 모드로 시작하게 설정한다: ibus는 GSettings(dconf. off-keys=''로 Esc가 영문 전환을 하지 않게)와 `ibus engine hangul`,
+# fcitx5는 profile의 DefaultIM과 ShareInputState=All(찾기 칸도 같은 한/영 상태), 창이 뜬 뒤 `fcitx5-remote -o`.
+# 두벌식에서 g k s = ㅎ ㅏ ㄴ → 조합 중 "한". ibus·fcitx5 GTK 모듈은 reset 안에서 확정하고 Ctrl을 누르는 순간 확정한다 (Xvfb에서 잼).
+IME_BUS=""
+IME_PIDS=()
+
+ime_has_module() { compgen -G "/usr/lib*/gtk-4.0/*/immodules/libim-$1.so" >/dev/null || compgen -G "/usr/lib*/*/gtk-4.0/*/immodules/libim-$1.so" >/dev/null; }
+
+# ime_up <ibus|fcitx>: 입력기를 띄우고 EXTRA_ENV를 정한다. 깔려 있지 않으면 77.
+ime_up() {
+  local im="$1" i
+  case "$im" in
+    ibus)
+      command -v ibus-daemon >/dev/null && command -v ibus >/dev/null && command -v gsettings >/dev/null &&
+        [[ -e /usr/share/ibus/component/hangul.xml ]] || { echo "  ibus·ibus-hangul 없음"; return 77; }
+      ime_has_module ibus || { echo "  GTK 4 ibus 모듈 없음 (ibus-gtk4)"; return 77; } ;;
+    fcitx)
+      command -v fcitx5 >/dev/null && command -v fcitx5-remote >/dev/null &&
+        [[ -e /usr/share/fcitx5/addon/hangul.conf ]] || { echo "  fcitx5·fcitx5-hangul 없음"; return 77; }
+      ime_has_module fcitx5 || { echo "  GTK 4 fcitx5 모듈 없음 (fcitx5-frontend-gtk4)"; return 77; } ;;
+  esac
+  command -v dbus-daemon >/dev/null || { echo "  dbus-daemon 없음"; return 77; }
+  mkdir -p "$T/home/.config"
+  # --fork한 버스는 주소·pid를 파일로 받는다 (명령 치환으로 받으면 버스가 그 출력을 쥐고 있어 끝나지 않는다).
+  HOME="$T/home" XDG_RUNTIME_DIR="$T" dbus-daemon --session --fork --print-address=3 --print-pid=4 \
+    3>"$T/bus.addr" 4>"$T/bus.pid" </dev/null >/dev/null 2>&1 || { echo "  dbus-daemon 실패"; return 1; }
+  for i in $(seq 40); do [[ -s "$T/bus.addr" && -s "$T/bus.pid" ]] && break; sleep 0.05; done
+  IME_BUS=$(head -1 "$T/bus.addr"); IME_PIDS+=("$(head -1 "$T/bus.pid")")
+  [[ -n "$IME_BUS" ]] || { echo "  세션 버스 주소를 못 받음"; return 1; }
+  local envs=(HOME="$T/home" XDG_RUNTIME_DIR="$T" DBUS_SESSION_BUS_ADDRESS="$IME_BUS")
+  case "$im" in
+    ibus)
+      local gset=(env "${envs[@]}" GSETTINGS_BACKEND=dconf gsettings set)
+      "${gset[@]}" org.freedesktop.ibus.general preload-engines "['hangul']" &&
+        "${gset[@]}" org.freedesktop.ibus.engine.hangul initial-input-mode hangul &&
+        "${gset[@]}" org.freedesktop.ibus.engine.hangul off-keys "''" || { echo "  gsettings 실패"; return 1; }
+      env "${envs[@]}" ibus-daemon -r -n x11 --panel=disable --emoji-extension=disable </dev/null >"$T/im.log" 2>&1 &
+      IME_PIDS+=("$!")
+      for i in $(seq 60); do env "${envs[@]}" ibus engine hangul >/dev/null 2>&1 && break; sleep 0.1; done
+      [[ "$(env "${envs[@]}" ibus engine 2>/dev/null)" = hangul ]] || { echo "  ibus 엔진을 hangul로 못 바꿈"; return 1; }
+      EXTRA_ENV="DBUS_SESSION_BUS_ADDRESS=$IME_BUS GTK_IM_MODULE=ibus GTK_A11Y=none" ;;
+    fcitx)
+      mkdir -p "$T/home/.config/fcitx5"
+      printf '%s\n' '[Groups/0]' 'Name=Default' 'Default Layout=us' 'DefaultIM=hangul' '' \
+        '[Groups/0/Items/0]' 'Name=keyboard-us' 'Layout=' '' '[Groups/0/Items/1]' 'Name=hangul' 'Layout=' '' \
+        '[GroupOrder]' '0=Default' >"$T/home/.config/fcitx5/profile"
+      printf '[Behavior]\nShareInputState=All\n' >"$T/home/.config/fcitx5/config"
+      env "${envs[@]}" fcitx5 --disable=wayland,waylandim,xim,ibusfrontend,fcitx4,kimpanel,notificationitem,classicui,virtualkeyboard \
+        </dev/null >"$T/im.log" 2>&1 &
+      IME_PIDS+=("$!")
+      for i in $(seq 60); do [[ "$(env "${envs[@]}" fcitx5-remote 2>/dev/null)" = [12] ]] && break; sleep 0.1; done
+      [[ "$(env "${envs[@]}" fcitx5-remote 2>/dev/null)" = [12] ]] || { echo "  fcitx5가 뜨지 않음"; return 1; }
+      EXTRA_ENV="DBUS_SESSION_BUS_ADDRESS=$IME_BUS GTK_IM_MODULE=fcitx GTK_A11Y=none" ;;
+  esac
+}
+
+ime_down() {
+  [[ -n "$PID" ]] && kill_case
+  local p
+  for p in "${IME_PIDS[@]}"; do kill "$p" 2>/dev/null; done
+  for p in "${IME_PIDS[@]}"; do for _ in $(seq 40); do kill -0 "$p" 2>/dev/null || break; sleep 0.05; done; done
+  IME_PIDS=(); EXTRA_ENV=""
+}
+
+# ime_start <ibus|fcitx> <파일>: 창을 띄우고 한글 모드로 둔다.
+ime_start() {
+  start "$2" || return 1
+  if [[ "$1" = fcitx ]]; then
+    env DBUS_SESSION_BUS_ADDRESS="$IME_BUS" HOME="$T/home" fcitx5-remote -o; sleep 0.3
+  fi
+}
+
+# ime_type_han: 두벌식 g k s → 조합 중 "한". 처음 조합이 시작되면 lmp가 고른 입력기를 로그에 남긴다.
+ime_type_han() {   # ime_type_han <ibus|fcitx>
+  xdotool key --delay 80 g k s; sleep 0.4
+  local want; [[ "$1" = ibus ]] && want='입력기: ibus (GTK 모듈 ibus)' || want='입력기: fcitx5 (GTK 모듈 fcitx)'
+  wait_log "$want" || { echo "  입력기 로그: $(grep -a '입력기:' "$T/log")"; return 1; }
+}
+
+ime_no_direct() {   # 입력기가 확정했으므로 조합 문자열을 직접 넣지 않았다
+  ! grep -aq '직접 넣음' "$T/log" || { echo "  확정이 오지 않아 직접 넣음: $(grep -a '직접 넣음' "$T/log")"; return 1; }
+}
+
+# ime_case <ibus|fcitx> <시나리오 함수>: 입력기를 띄워 시나리오를 돌리고, 결과와 상관없이 끈다.
+ime_case() {
+  local rc
+  new_case "ime_$1_$2"
+  ime_up "$1"; rc=$?
+  [[ $rc -eq 0 ]] && { "ime_sc_$2" "$1"; rc=$?; }
+  [[ $rc -eq 0 ]] || { echo "  입력기 로그 끝:"; tail -3 "$T/im.log" 2>/dev/null | sed 's/^/    | /'; }
+  ime_down
+  return $rc
+}
+
+ime_sc_close_button() {   # EXIT-9: 조합 중 ✕ → reset 안에서 확정된 "한"까지 저장 (직접 넣지 않음)
+  : >"$T/p.md"
+  ime_start "$1" "$T/p.md" || return 1
+  ime_type_han "$1" || return 1
+  click_at "$CLOSE_BTN_X" "$BAR_Y"
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '한' || return 1
+  wait_log '조합 중 닫기: "한" 확정 시도' || return 1
+  ime_no_direct
+}
+
+ime_sc_ctrl_enter() {   # EXIT-9: Ctrl을 누르는 순간 입력기가 확정하므로 Ctrl+Enter는 조합 없이 저장
+  : >"$T/p.md"
+  ime_start "$1" "$T/p.md" || return 1
+  ime_type_han "$1" || return 1
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '한' || return 1
+  ime_no_direct
+}
+
+ime_sc_history_button() {   # D43 ⑪: 조합 중 기록 버튼 → 확정이 reset 안에서 들어온 뒤 패널을 연다
+  : >"$T/p.md"
+  ime_start "$1" "$T/p.md" || return 1
+  ime_type_han "$1" || return 1
+  click_at "$HIST_BTN_X" "$BAR_Y"
+  wait_log '조합 중 기록 열기: "한" 먼저 확정' || return 1
+  wait_log '조합 확정: reset 안에서 들어옴' || return 1
+  wait_log '기록 패널 열기' || return 1
+  click_at "$HIST_BTN_X" "$BAR_Y"; wait_log '기록 패널 닫기' || return 1   # Esc는 패널을 닫지 않는다 (HIST-5)
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '한' || return 1
+  ime_no_direct
+}
+
+ime_sc_find_field() {   # EDIT-9: 찾기 칸에서 조합 중 기록 버튼 → 칸에 확정(select_region reset), 문서에는 새지 않음
+  printf '한글\n' >"$T/p.md"
+  ime_start "$1" "$T/p.md" || return 1
+  key ctrl+f; wait_log '찾기 열기: 찾기' || return 1
+  if [[ "$1" = fcitx ]]; then env DBUS_SESSION_BUS_ADDRESS="$IME_BUS" HOME="$T/home" fcitx5-remote -o; sleep 0.3; fi
+  ime_type_han "$1" || return 1
+  click_at "$HIST_BTN_X" "$BAR_Y"
+  wait_log '찾기: 조합 중 기록 열기: "한" 먼저 확정' || return 1
+  wait_log '찾기: 조합 확정: reset 안에서 들어옴' || return 1
+  wait_log '기록 패널 열기' || return 1
+  click_at "$HIST_BTN_X" "$BAR_Y"; wait_log '기록 패널 닫기' || return 1   # Esc는 패널을 닫지 않는다 (HIST-5)
+  key ctrl+Return
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" '한글\n' || return 1
+  ime_no_direct
+}
+
+ime_sc_unicode() {   # D71: fcitx5 유니코드 입력 중(U+ac00) ✕ → 그 문자열은 글자가 아니라 넣지 않는다
+  printf 'a' >"$T/p.md"
+  ime_start "$1" "$T/p.md" || return 1
+  xdotool key --delay 80 ctrl+shift+u a c 0 0; sleep 0.4
+  wait_log '입력기: fcitx5' || return 1
+  click_at "$CLOSE_BTN_X" "$BAR_Y"
+  wait_exit
+  expect_rc 0 && expect_bytes "$T/p.md" 'a' || return 1
+  wait_log '유니코드 입력 중 문자열 "U+ac00"은 넣지 않음' || return 1
+}
+
+t_ime_ibus_close_button() { ime_case ibus close_button; }
+t_ime_ibus_ctrl_enter() { ime_case ibus ctrl_enter; }
+t_ime_ibus_history_button() { ime_case ibus history_button; }
+t_ime_ibus_find_field() { ime_case ibus find_field; }
+t_ime_fcitx_close_button() { ime_case fcitx close_button; }
+t_ime_fcitx_ctrl_enter() { ime_case fcitx ctrl_enter; }
+t_ime_fcitx_history_button() { ime_case fcitx history_button; }
+t_ime_fcitx_find_field() { ime_case fcitx find_field; }
+t_ime_fcitx_unicode() { ime_case fcitx unicode; }
+
 ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline unchanged_not_rewritten
   new_file discard escape_noop close_button sigterm sighup sigint save_failure save_failure_discard
   load_failure load_failure_signal undo list_continue list_in_code_block tab_indent stdout_mode
@@ -5718,7 +5893,9 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   find_basic find_replace find_covered find_panel find_preedit_enter find_preedit_open find_preedit_close
   path_complete_git path_complete_noopen path_complete_dir path_complete_code path_complete_preedit path_complete_click_preedit
   path_complete_paste path_complete_join path_complete_rest path_complete_undo_empty path_complete_click_dir path_complete_git_hang path_complete_scrolled path_complete_off
-  code_fold_basic code_fold_up_down code_fold_limits code_fold_big_insert code_fold_find code_fold_quote code_fold_undo code_fold_word code_fold_copy)
+  code_fold_basic code_fold_up_down code_fold_limits code_fold_big_insert code_fold_find code_fold_quote code_fold_undo code_fold_word code_fold_copy
+  ime_ibus_close_button ime_ibus_ctrl_enter ime_ibus_history_button ime_ibus_find_field
+  ime_fcitx_close_button ime_fcitx_ctrl_enter ime_fcitx_history_button ime_fcitx_find_field ime_fcitx_unicode)
 
 CASES=("$@")
 [[ ${#CASES[@]} -eq 0 ]] && CASES=("${ALL[@]}")

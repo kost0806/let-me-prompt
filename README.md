@@ -13,6 +13,8 @@ Claude Code, Codex CLI 같은 터미널 에이전트의 외부 에디터(`$VISUA
 
 - **1순위: GNOME Wayland** (Mutter + ibus-hangul)
 - 2순위: Linux X11
+- 한글 입력기: ibus-hangul. X11에서는 fcitx5-hangul도 확인했습니다. 그 밖의 입력기도 GTK 4 입력기 모듈이 있으면
+  GTK가 이어 주지만 확인하지는 않았습니다.
 - **GTK 4.14 이상**: Ubuntu 24.04, Fedora 40, Debian 13 이상. libadwaita는 쓰지 않습니다.
 - Linux 전용입니다. Windows·macOS는 지원하지 않습니다.
 - 화면이 없는 곳(SSH 등)에서는 편집 창 대신 다른 에디터로 넘깁니다 (아래 "화면이 없을 때").

@@ -55,6 +55,9 @@ sudo apt-get install -y libgtk-4-dev          # GTK 4.14
 # 통합 테스트용
 sudo apt-get install -y xvfb xdotool imagemagick fonts-noto-cjk x11-utils
 sudo apt-get install -y xsettingsd             # 있으면: 창이 뜬 뒤 화면 배율 바꾸기 (table_grid_scale_live, 없으면 건너뜀)
+# 있으면: 실제 입력기 시험 ime_* (없으면 건너뜀). dbus-x11은 넣지 않는다 (GLib이 세션 버스를 스스로 띄워 모든 시험에 GTK 경고가 남)
+sudo apt-get install -y --no-install-recommends ibus ibus-hangul ibus-gtk4 fcitx5 fcitx5-hangul fcitx5-frontend-gtk4 \
+  dbus-daemon dconf-service dconf-gsettings-backend libglib2.0-bin
 ```
 
 - Rust edition 2024 (rustc 1.85 이상; 개발은 1.97에서 했다).
@@ -94,13 +97,13 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (381개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (386개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 python3 -I tests/release_version_test.py   # 릴리스 버전 계산(tools/release_version.py, D48·D51). cargo 빌드·시험 뒤에 (오프라인 cargo metadata, 리눅스 crate만: --filter-platform)
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (217개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개·찾기·바꾸기 7개·이미지 프로젝트 폴더 4개·글자 수 10개·경로 자동 완성 14개·긴 코드 블록 접기 9개·설정 창 ✕ 테마 1개·설정 바로 반영 2개·표 넣기·편집 8개·표 안 인라인 코드 1개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (226개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개·찾기·바꾸기 7개·이미지 프로젝트 폴더 4개·글자 수 10개·경로 자동 완성 14개·긴 코드 블록 접기 9개·설정 창 ✕ 테마 1개·설정 바로 반영 2개·표 넣기·편집 8개·표 안 인라인 코드 1개·실제 입력기 9개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -137,7 +140,12 @@ cargo test --release -- --ignored --nocapture bench   # 분석 모듈만 (순수
   (root가 아님·tmpfs 마운트 실패·xclip 없음 등: `diskfull_untouched`, `signal_diskfull_draft`. `tests/install.sh`의 `interactive`는 `script`가 없을 때).
   `std_fds_closed`는 `0<&- 1>&- 2>&-`로 띄우고 `/proc/<pid>/fd/0~2`가 `/dev/null`(또는 로그)인지 본다.
   `preedit_signal_during_wait`는 쓰기 권한 없는 파일에서 조합 중 `Ctrl+Enter` 직후 SIGTERM → 종료 코드 2.
-- IME(ibus-hangul)는 이 테스트로 검증되지 않는다. 조합 상태는 GTK 기본 입력기의 유니코드 입력(`Ctrl+Shift+U`)으로만 흉내 낸다 (아래 "조합 중 닫기").
+- **입력기**: 다른 테스트는 GTK 기본 입력기로 고정하고(`GTK_IM_MODULE=gtk-im-context-simple`) 조합 상태를 데드 키·유니코드 입력(`Ctrl+Shift+U`)으로
+  흉내 낸다 (아래 "조합 중 닫기"). 실제 입력기 테스트 `ime_ibus_*`·`ime_fcitx_*`(5a절)는 ibus + ibus-hangul + ibus-gtk4, fcitx5 + fcitx5-hangul +
+  fcitx5-frontend-gtk4, dbus-daemon(ibus는 dconf도)이 깔려 있을 때만 돌고 없으면 건너뛴다. 테스트마다 따로 세션 버스와 입력기 프로그램을 띄워
+  한글 모드로 두고(ibus `off-keys=''`, fcitx5 `ShareInputState=All`), 두벌식 `g k s`로 "한"을 조합한 채 ✕·`Ctrl+Enter`·기록 버튼·찾기 칸을 지나
+  확정이 reset 안에서 들어와 직접 넣지 않는지 본다. `ime_fcitx_unicode`는 `U+ac00`을 넣지 않는지 본다 (D71, 고치기 전 빌드에서 실패).
+  GNOME Wayland text-input은 여기서 돌릴 수 없다 (CHECKLIST).
 - **통합 테스트 좌표** (라이브 프리뷰 클릭 테스트): 창 기준(`xdotool mousemove --window`)으로 본문 글자는 x=26부터,
   14px 줄의 세로 가운데는 y ≈ 65 + 23.5 × 줄 번호 (Xvfb, 창 관리자 없음, Noto Sans CJK KR). 글꼴·여백·줄 높이를 바꾸면 다시 잴 것.
 - 디버그 스위치: `LMP_LOG_TAGS=1`(로그를 켰을 때 다시 칠할 때마다 버퍼 태그 상태를 남김, `preview_raw_line` 테스트가 씀.
@@ -188,6 +196,7 @@ src/
                  격자 칸 편집(칸 안 범위·커서 맞추기·화살표·지우기 경계·`|` 이스케이프·마우스 고르기) (TBL-5~8, 21절)
   single.rs      설정 창 하나만: 잠금 파일 + unix 소켓 (SET-1)
   editing.rs     리스트 이어쓰기·내어쓰기 규칙 (EDIT-6/7)
+  ime.rs         입력기마다 다른 규칙 InputMethod: 확정 대기 시간, 입력 과정인 조합 문자열(D32). GTK 모듈 이름 → 구현 (5a절)
   lang.rs        코드 언어 목록과 이름 매핑: 펜스 정보 문자열·파일 경로 → Lang, 펜스 이름 (SYN-2, FILE-2)
   syntax.rs      코드 블록 문법 강조 토크나이저(줄 단위, 줄을 넘는 상태)와 블록 캐시 (MD-11, SYN-1~4, 16절)
   theme.rs       색 토큰(§4.7), 글꼴(설정값), GTK CSS 생성 (편집 창 + 설정 창)
@@ -216,7 +225,8 @@ src/
   ui/keys.rs       키 이벤트 → Shortcut
   ui/x11.rs        X11 배치 (포인터 모니터 작업 영역 가운데, 최소 Xlib)
   ui/platform.rs   메인 루프에 붙는 OS 기능: 종료 신호(SIGTERM·SIGINT·SIGHUP), 소켓 지켜보기, Wayland인지
-  ui/behavior.rs   TextView 보조 동작 (리스트 이어쓰기, Tab), 조합 문자열 추적
+  ui/behavior.rs   TextView 보조 동작 (리스트 이어쓰기, Tab), 편집 상태(EditState)
+  ui/ime.rs        입력기 연동: GTK가 고른 모듈 읽기, 위젯마다 조합 상태(Composition), 확정 요청(Settle·settle_then) (5a절)
   ui/history_panel.rs 기록 패널 (HIST-3~6): 검색 창·목록(GtkListView)·읽기 전용 미리 보기·버튼
   ui/path_complete.rs `@` 경로 자동 완성 목록 (EDIT-10): 겹친 상자, 키·클릭으로 넣기, 작업 스레드 모으기 (19절)
   ui/find.rs       찾기·바꾸기 상자 (EDIT-9): 칸·버튼·키, 지금 결과 고르기, 바꾸기, 가린 결과 밀기 (18절)
@@ -247,6 +257,10 @@ data/lmp.desktop, data/lmp.svg   WIN-8
 단위 시험 `platform::tests::os_calls_stay_in_platform`이 `src/` 전체를 훑어 지킨다 (시험 코드 `mod tests`와 주석은 뺌).
 권한은 유닉스 모드 숫자로 주고받고(`create_mode(0o600)`, `platform::fs::mode`), 호출하는 쪽의 규칙(0700·0600, 원래 권한 유지)은 그대로 둔다.
 macOS·Windows를 지원하게 되면 이 두 곳에 그 OS의 구현을 더한다. 지금은 리눅스(GNOME Wayland, X11)만 되고 그 밖에서는 컴파일되지 않는다.
+
+원칙 3: **입력기에 닿는 코드는 `ime.rs`(규칙, GTK 없음)와 `ui/ime.rs`(위젯)에만 둔다.** `preedit-changed`, `reset_im_context`,
+`IMContext`·`IMMulticontext`, `GTK_IM_MODULE`을 다른 제품 코드에서 쓰지 않고 `ui::ime::Composition`을 거친다.
+단위 시험 `ui::ime::tests::ime_calls_stay_in_ime`가 지킨다 (두 경계 시험이 쓰는 소스 훑기는 `testutil.rs`, 시험에서만 컴파일). 5a절.
 
 ## 핵심 설계 결정
 
@@ -338,18 +352,20 @@ macOS·Windows를 지원하게 되면 이 두 곳에 그 OS의 구현을 더한�
   `Esc` 단독은 받지 않고 그대로 흘려보낸다 (입력기가 쓸 수 있게, EXIT-3).
 - 창 닫기(Alt+F4·창 관리자)와 ✕는 `close-request` → 저장 후 종료. 종료가 정해진 뒤에만 실제로 닫힌다.
 - 신호: `glib_unix::unix_signal_add_local`로 SIGTERM/SIGINT/SIGHUP을 메인 루프에서 받아 저장 후 종료한다.
-- **조합 중 닫기 (EXIT-9)**: `TextView::preedit-changed`로 지금 조합 문자열을 추적한다. 조합 중에 저장 종료하면
-  `reset_im_context()`로 입력기에 확정을 요청하고, 최대 150ms 동안 버퍼에 확정이 들어오기를 기다린다. 입력기가 확정하지 않고 조합을 지우면
+- **조합 중 닫기 (EXIT-9)**: `ui::ime::Composition`이 `preedit-changed`로 지금 조합 문자열을 추적한다 (5a절). 조합 중에 저장 종료하면
+  `Composition::begin_settle`이 `reset_im_context()`로 입력기에 확정을 요청하고, 최대 150ms(`InputMethod::commit_wait`) 동안 버퍼에 확정이 들어오기를 기다린다. 입력기가 확정하지 않고 조합을 지우면
   (GTK 기본 입력기가 그렇다) 추적해 둔 조합 문자열을 커서 자리에 직접 넣는다. 신호 종료는 기다리지 않고 바로 같은 처리를 한다.
   `Shift+Esc`는 조합 중에도 바로 버리고 종료한다.
-  ibus-hangul(GNOME Wayland는 text-input-v3)에서 reset이 확정인지 버림인지, 확정이 비동기로 늦게 오는지는 **이 컨테이너에서 확인하지 못했다.**
-  확정이 150ms 안에 버퍼에 들어오면 직접 넣지 않는다. 150ms 뒤에 오는 확정은 이미 종료했으므로 반영되지 않는다.
-  확정 판정은 글 전체 비교가 아니라 **입력기가 확정해 넣은 횟수**(`EditState::commits`)로 한다 (G2, L6): GtkTextView는 입력기 commit 신호를 받으면
+  X11의 ibus·fcitx5 GTK 모듈(한글 엔진)은 reset 안에서 확정한다 (Xvfb에서 확인, 5a절). GNOME Wayland(text-input-v3)에서 확정이 비동기로
+  늦게 오는지는 **이 컨테이너에서 확인하지 못했다.** 확정이 150ms 안에 버퍼에 들어오면 직접 넣지 않는다. 150ms 뒤에 오는 확정은 이미 종료했으므로 반영되지 않는다.
+  확정 판정은 글 전체 비교가 아니라 **입력기가 확정해 넣은 횟수**(`Composition`의 확정 횟수, `Settle::committed`)로 한다 (G2, L6): GtkTextView는 입력기 commit 신호를 받으면
   커서 자리에 넣으므로 버퍼 `insert-text` 중 프로그램이 넣은 것(`suppress` — 기록 넣기·처음 내용·보조 동작, `programmatic` — 이미지 링크)을 뺀 것을 센다.
   예전에는 `글 != 전` 비교라 기다리는 동안 이미지 링크가 들어오면 확정으로 잘못 보고 조합 글자를 잃을 수 있었다.
   실제 기계에서 §6.2 시나리오 4로 확인할 것.
-- **유니코드 입력 문자열 (D32)**: GTK 기본 입력기(GtkIMContextSimple)의 `Ctrl+Shift+U` 중 조합 문자열 `u` + 16진수(`^u[0-9a-fA-F]*$`)는
-  글자가 아니라 입력 과정이라 닫을 때(기록 패널을 열 때도) 직접 넣지 않는다 (`is_unicode_entry_preedit`, 로그 "유니코드 입력 중 문자열 …은 넣지 않음").
+- **유니코드 입력 문자열 (D32, D71)**: GTK 기본 입력기(GtkIMContextSimple)의 `Ctrl+Shift+U` 중 조합 문자열 `u` + 16진수(`^u[0-9a-fA-F]*$`)와
+  fcitx5의 `U+` + 16진수(`^U\+[0-9a-fA-F]*$`)는 글자가 아니라 입력 과정이라 닫을 때(기록 패널을 열 때도) 직접 넣지 않는다
+  (`InputMethod::is_entry_sequence`, 로그 "유니코드 입력 중 문자열 …은 넣지 않음"). fcitx5는 reset 때 이 문자열을 확정하지 않고 지우므로,
+  고치기 전에는 `U+ac00`이 문서에 들어갔다.
   그래서 통합 테스트로는 "조합 문자열을 직접 넣는" 대체 경로를 더 확인할 수 없다 (`preedit_on_close`는 이제 넣지 않음을 확인). 다른 입력기가
   `u`+16진수 모양의 조합 문자열을 보이는 경우(로마자 그대로 보이는 입력기에서 `ua`, `u1` 등)도 넣지 않게 되는 것이 남은 위험이다.
 - **확정 대기 중 신호 (INT-3 ②)**: 150ms 기다리는 동안(`busy`) 온 SIGTERM/SIGINT/SIGHUP은 버리지 않고 `signal_pending`에 표시한다.
@@ -371,6 +387,52 @@ macOS·Windows를 지원하게 되면 이 두 곳에 그 OS의 구현을 더한�
   통합 테스트 `panic_save`(0, 저장 + 기록 trigger `panic`), `panic_save_failed`(2), `panic_key_off`.
 - C 수준 abort(예: GTK에 글자 가운데 바이트 위치를 넘김)는 패닉 훅이 돌지 않아 아무것도 남지 않는다. 그래서 GTK에 줄 안
   바이트를 넘기는 곳은 모두 안전장치를 거친다 (9절 "줄 경계와 GTK 위치 안전장치").
+
+### 5a. 입력기 연동 (EDIT-1, EXIT-9, D43 ⑪)
+
+앱은 입력기를 직접 부르지 않는다. GTK가 고른 입력기 모듈(`GtkIMMulticontext`)이 키를 받아 위젯에 조합 문자열(`preedit-changed`)과
+확정(commit: GtkTextView·GtkText가 커서 자리에 넣는다)을 보낸다. GNOME Wayland는 `wayland` 모듈(text-input-v3. 그 뒤의 ibus는 Mutter가 잇는다),
+X11은 `ibus`·`fcitx`(`fcitx5`) 모듈, 입력기 프로그램이 없으면 `gtk-im-context-simple`(GTK 기본 입력기)이다. GTK는 `GTK_IM_MODULE` →
+GTK 설정 `gtk-im-module` → 깔린 모듈 차례로 고른다 (ibus-gtk4가 깔린 X11 기계는 ibus 데몬이 없어도 `ibus`. 그래서 통합 시험은 모듈을 고정한다).
+
+두 층으로 나눈다.
+
+- `ime.rs` (GTK 없음, 단위 시험): 입력기마다 다른 규칙 `InputMethod`.
+  - `commit_wait()`: reset 뒤 확정을 기다리는 최대 시간 (기본 `COMMIT_WAIT` 150ms. 확정이 들어오면 그때 끝나므로 reset 안에서 확정하는 입력기는 기다리지 않는다).
+  - `is_entry_sequence()`: 글자가 아니라 입력 과정인 조합 문자열 (D32, D71). 확정되지 않고 지워져도 직접 넣지 않고, 찾기·기록 검색어에도 끼우지 않는다
+    (`Composition::typed_preedit`). GTK 기본 입력기·ibus는 `u` + 16진수, fcitx5는 그것과 `U+` + 16진수(unicode 애드온), Wayland·모르는 모듈은 둘 다.
+  - 구현 `GtkSimple`·`IBus`·`Fcitx`·`WaylandTextInput`·`Other`. `for_module(GTK 모듈 이름)`으로 고르고, 모르는 모듈(kime·uim 등)은 `Other`(아는 규칙을 모두 씀).
+- `ui/ime.rs` (GTK):
+  - `current()`: 처음 조합이 시작될 때 그 위젯의 키 컨트롤러에 붙은 입력기 문맥(`EventControllerKey::im_context`, GtkTextView·GtkText가 붙여 둔다)에서
+    GTK가 고른 모듈 이름을 한 번 읽어 규칙을 정한다. 로그 "입력기: fcitx5 (GTK 모듈 fcitx)". 그 전에는 `Other`.
+  - `Composition`: 위젯 하나(편집 영역, 찾기 칸 둘, 기록 검색 창)의 조합 문자열과 확정 횟수. 편집 영역은 버퍼 넣기 가운데 프로그램이 넣은 것
+    (`EditState::suppress`·`programmatic`)을 빼고, 칸은 칸에 들어온 글자(`insert-text`)를 센다. 다른 모듈은 `connect_changed(|바뀌기 전 조합 중, 지금 문자열|)`로 듣는다
+    (라이브 프리뷰의 조합 중 다시 칠하기 멈춤·조합 배경, 경로 자동 완성, 찾기·기록 검색어).
+  - `Settle`(`begin_settle` → `committed`·`expired` → `finish`)과 그것을 타이머로 돌리는 `settle_then`: reset → `commit_wait`까지 10ms마다 확정을 기다림 →
+    안 오면 조합 문자열을 직접 넣기. 편집 영역(넣기·기록 패널·경로 넣기 D43 ③·⑪), 찾기 칸(18절), 닫기(5절, 이미지 저장 기다리기와 같은 타이머)가 같은 절차를 쓴다.
+    편집 영역은 기다림이 끝나도 조합이 남아 있으면 그래도 넣고(EXIT-9), 칸은 넣지 않고 넘어간다. 시험용 장치 `LMP_TEST_LATE_COMMIT_MS`도 여기 있다 (편집 영역 reset 뒤 늦은 확정 흉내).
+
+입력기에 따라 다른 점은 `ime.rs`에 구현을 더하고 `for_module`에 잇는다. 입력기를 잇는 방식 자체를 바꾸려면(예: GTK 모듈 대신 D-Bus로 입력기와 직접 이야기하기)
+`ui/ime.rs`만 바꾼다. 원칙 3(모듈 구조)과 단위 시험 `ime_calls_stay_in_ime`가 경계를 지킨다.
+
+**실제 입력기에서 잰 것** (Xvfb + X11 + GTK 모듈, 2026-12. ibus 1.5.29 + ibus-hangul 1.5.5, fcitx5 5.1.7 + fcitx5-hangul 5.1.1):
+
+| | ibus-hangul | fcitx5-hangul | GTK 기본 입력기 |
+|---|---|---|---|
+| reset (✕·상단 바 버튼·목록 클릭으로 닫기·패널·넣기) | reset 안에서 확정 | reset 안에서 확정 | 조합을 지움 (확정 없음) |
+| 확정과 조합 지우기 차례 | 지우기 → 확정 | 확정 → 지우기 (다음 음절이면 바로 다음 조합) | 없음 |
+| `Ctrl`을 누르는 순간 | 확정 (단축키보다 먼저) | 확정 | 없음 |
+| `Enter`·`Space`·방향키·클릭 | 확정한 뒤 키 처리 | 같음 | 없음 |
+| 찾기 칸 reset (`select_region`) | 확정 | 확정 | 지움 |
+| 유니코드 입력 중 문자열 (`Ctrl+Shift+U`) | 조합 문자열로 오지 않음 (ibus 유니코드 입력은 패널·이모지 확장이 맡는데 끄고 재서 확인하지 못함) | `U+ac00` (reset 때 지움) | `uac00` |
+
+- 확정 판정(`Settle::committed`)은 "확정 횟수가 늘었고 조합 중이 아님"이라 차례에 기대지 않는다. 다만 찾기·기록 검색어는 그사이 잠깐 틀린 값으로 한 번 더 걸러진다
+  (ibus는 빈 조합 + 확정 전 칸 글, fcitx5는 확정한 칸 글 + 지우기 전 조합. 바로 다음 신호에서 맞는 값으로 다시 거른다).
+- ibus-hangul·fcitx5-hangul은 `Ctrl`을 누르는 순간 확정하므로 `Ctrl+Enter`·`Ctrl+R`·`Ctrl+O` 같은 단축키는 조합 중 상태를 보지 않는다.
+  확정 절차가 실제로 도는 것은 마우스(✕·상단 바 버튼·목록 클릭)와, 수식키에 확정하지 않는 입력기에서다.
+- ibus-hangul은 기본 설정에서 `Esc`로 영문 모드로 바뀐다 (`off-keys`). EXIT-3대로 `Esc`는 입력기 몫이다.
+- fcitx5는 입력 상태를 입력 칸(입력기 문맥)마다 따로 두는 것이 기본이라(`ShareInputState=No`) 찾기 칸·기록 검색 창은 영문으로 시작할 수 있다.
+- GNOME Wayland text-input의 늦은 확정(D43 ⑪)은 여기서 재지 못했다 (시험용 장치로 흉내, 실기기 CHECKLIST 4절).
 
 ### 6. 기록 형식 (HIST-1, HIST-2)
 
@@ -1544,11 +1606,11 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
   지우지 않고 시작 자리에 넣기만 한다 (로그 "선택했던 글이 바뀌어 선택을 지우지 않고 넣음"). 선택 끝에서 친 글자는 범위 밖이라 그대로 남는다.
   통합 `file_replace_selection`: 파일·이미지 각각 바꾸기·되돌리기 + `LMP_TEST_ATTACH_DELAY_MS=1500` 사이 선택 끝에서 `XYZ`(남음)·선택 안에서 `Q`(지우지 않음). 끌어다 놓기는 놓은 자리에 넣고 선택은 그대로 둔다 (GTK 글자 놓기와 같게. 결정).
   로컬 파일이 없는 클립보드의 글자 붙여넣기 경로는 선택을 다시 잡고 GTK 기본 붙여넣기로 선택을 바꾼다.
-- **한글 조합 중** (D43 ③·⑪): 자리를 정하기 전에 `ImageInput::settle_then` → `behavior::settle_preedit`로 조합을 확정하고, **자리표는 확정이 들어온 뒤에** 만든다:
+- **한글 조합 중** (D43 ③·⑪): 자리를 정하기 전에 `ImageInput::settle_then` → `ui::ime::settle_then`으로 조합을 확정하고, **자리표는 확정이 들어온 뒤에** 만든다:
   1. `reset_im_context()`. reset 안에서(동기로) 확정이 들어왔으면 바로 이어 간다 (로그 "조합 확정: reset 안에서 들어옴").
-  2. 아니면 `PREEDIT_COMMIT_WAIT`(150ms, 닫기와 같은 값)까지 10ms마다 확정(`commits`가 늘고 조합 중이 아님)을 기다린다.
+  2. 아니면 `InputMethod::commit_wait`(150ms, 닫기와 같은 값)까지 10ms마다 확정(확정 횟수가 늘고 조합 중이 아님)을 기다린다.
      GNOME Wayland text-input + ibus-hangul처럼 다음 메인 루프 이후에 확정하는 입력기가 이 경우다 (로그 "조합 확정: 늦게 들어옴 (Nms)").
-  3. 끝내 오지 않으면(확정하지 않고 지우는 입력기) 조합 문자열을 직접 넣는다 (`behavior::insert_if_not_committed`, 닫기와 같은 함수, `u…`는 빼기 D32).
+  3. 끝내 오지 않으면(확정하지 않고 지우는 입력기) 조합 문자열을 직접 넣는다 (`Settle::finish`, 닫기와 같은 함수, `u…`는 빼기 D32).
   넣을 자리는 그다음에 정하므로 늦게 온 확정도 넣을 자리 앞에 들어가고, 직접 넣기와 겹쳐 두 번 들어가지 않는다 (방식 (b): 자리 정하기를 미룸.
   (a) "직접 넣은 뒤 같은 확정을 삼키기"는 같은 음절을 곧바로 다시 친 입력까지 삼킬 수 있고 GtkTextView의 확정을 가로챌 공개 API가 없어 고르지 않음).
   기다리는 동안은 진행 중 작업으로 센다 (`pending`, 닫기가 기다림 D33). 그사이 문서가 통째로 바뀌면(세대) 직접 넣지 않는다.
@@ -1733,8 +1795,9 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
 - **붙여넣기**: 칸에 글자 없는 클립보드(그림·파일만)는 넣지 않고 경고 알림 "찾기 칸에는 글자만 붙여 넣을 수 있어요.".
 - **칸에서 조합 중 닫기·모드 바꾸기** (`FindBar::settle_then`): 포커스를 옮기기 전에 칸의 조합을 칸에 확정한다. GNOME Wayland text-input은
   늦게 온 확정을 그때 포커스가 있는 위젯에 넣으므로(D43 ⑪) 그냥 닫으면 선택된 지금 결과를 조합 글자로 덮어쓴다. GtkText는 공개 reset이 없어
-  커서 자리를 다시 고르는 것(`select_region(pos, pos)`)으로 입력기를 reset하고, `PREEDIT_COMMIT_WAIT`(150ms)까지 칸 글이 바뀌기를 기다린다.
-  안 바뀌면(확정하지 않고 지우는 입력기) 조합 문자열을 칸에 직접 넣는다(유니코드 입력 문자열은 빼기, D32). 기다리는 동안 다른 닫기·모드 요청은 버리고,
+  커서 자리를 다시 고르는 것(`select_region(pos, pos)`)으로 입력기를 reset하고(ibus·fcitx5 GTK 모듈에서 확정함을 확인, 5a절),
+  `commit_wait`(150ms)까지 칸에 확정이 들어오기를 기다린다 (편집 영역과 같은 `ui::ime::settle_then`, 칸의 `Composition`).
+  안 들어오면(확정하지 않고 지우는 입력기) 조합 문자열을 칸에 직접 넣는다(유니코드 입력 문자열은 빼기, D32). 기다리는 동안 다른 닫기·모드 요청은 버리고,
   기록 열기는 이것과 편집 영역 확정(`image_input.settle_then`)을 차례로 기다린다. 버튼([바꾸기]·[모두 바꾸기])은 포커스를 가져가지 않으므로
   바꿀 내용에 조합 중인 글자를 넣어 쓴다(찾을 내용도 같음). 문서를 바꿀 수 없을 때 칸의 `Ctrl+Z`는 아무 일도 하지 않는다.
 - **닫기**: 칠한 결과와 더한 위 여백을 거두고 편집 영역으로 포커스를 돌린다(선택은 지금 결과에 남음). 검색어는 다음에 열 때 그대로.
@@ -1809,7 +1872,7 @@ Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다.
   `begin_user_action`으로 묶어 실행 취소 한 번, 묶음 안은 늘 동작 둘 이상(`경로 ` 넣고 끝 공백 지우기, `image_input`과 같음)이라 빈 질의(지울 것 없음)여도
   GTK 실행 취소가 앞뒤에 친 글과 합치지 않는다, `suppress`로 리스트 이어쓰기·확정 횟수·`armed`에서 뺀다.
   파일이면 닫고, 폴더면 `armed`를 넣은 자리로 다시 두어(넣기는 `suppress`라 스스로 열지 않으므로) 바뀐 버퍼로 다시 `update`해서 `폴더/` 질의로 그 안을 거른다. 마우스는 단추를 뗀 뒤 유휴 시간에 넣는다
-  (누른 채 상자를 숨기면 "Broken accounting of active state" 경고). 그때 조합 중이면 `behavior::settle_preedit("경로 넣기")`로 먼저 확정하고
+  (누른 채 상자를 숨기면 "Broken accounting of active state" 경고). 그때 조합 중이면 `ui::ime::settle_then("경로 넣기")`로 먼저 확정하고
   누른 항목을 넣는다(확정 뒤 `update`를 따로 부르지 않는다. 폴더면 넣기가 다시 연다)(D43 ③: 커서 옮기기가 입력기를 reset해 조합 글자가 사라지거나 경로 뒤에 붙지 않게).
 - **닫기**: 기록 패널 열기(`open_history_now`), 찾기 상자 열기(`set_on_toggle`), 포커스 나감, 낱말이 깨짐(공백·커서 이동·`@` 지움), 맞는 것 없음.
 - **로그**: `경로 완성: 모음 git|walk N개 (Mms)`, `경로 완성: 열기 "질의" N개`(찾는 중이면 `(찾는 중)`), `경로 완성: 거르기 "질의" N개`, `경로 완성: 넣기 경로`,
