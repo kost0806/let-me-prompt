@@ -70,9 +70,7 @@ pub struct ImageThumbs {
 impl ImageThumbs {
     pub fn new(base: Option<PathBuf>) -> Rc<Self> {
         let base = base.or_else(|| std::env::current_dir().ok());
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute());
+        let home = crate::paths::home(&crate::paths::real_env);
         Rc::new_cyclic(|me| Self {
             base,
             home,

@@ -124,7 +124,7 @@ pub fn in_code(doc_before_line: &str, line_before_at: &str) -> bool {
 
 /// 기준 폴더로 쓸 만한가: `/`나 홈 폴더 그 자체는 너무 넓다.
 pub fn base_ok(dir: &Path, home: Option<&Path>) -> bool {
-    dir.is_absolute() && dir != Path::new("/") && home.is_none_or(|h| h != dir)
+    dir.is_absolute() && dir.parent().is_some() && home.is_none_or(|h| h != dir)
 }
 
 /// 파일이나 폴더 하나 (기준 폴더 기준 상대 경로).
@@ -450,6 +450,7 @@ mod tests {
         assert!(!in_code("# 제목\n", ""));
     }
 
+    #[cfg(unix)]
     #[test]
     fn base_dir() {
         let home = Path::new("/home/u");
@@ -645,7 +646,11 @@ mod tests {
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
             std::fs::write(&f, "x").unwrap();
         }
+        #[cfg(unix)]
         std::os::unix::fs::symlink(d.join("src"), d.join("link")).unwrap();
+        // 윈도우는 링크를 만들 권한이 없을 수 있다: 링크처럼 이름만 나오는 파일로 대신한다.
+        #[cfg(windows)]
+        std::fs::write(d.join("link"), "x").unwrap();
         let far = Instant::now() + Duration::from_secs(10);
         let (es, over) = walk(&d, 100, MAX_DEPTH, far);
         assert!(!over);

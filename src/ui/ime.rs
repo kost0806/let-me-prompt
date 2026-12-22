@@ -5,6 +5,7 @@
 //!
 //! - [`Composition`]: 위젯 하나의 조합 상태. `preedit-changed`로 조합 문자열을, 위젯에 들어온 글자로 확정 횟수를 센다.
 //!   다른 모듈은 조합이 바뀌는 것을 [`Composition::connect_changed`]로 듣는다.
+//!   확정한 글자가 두 번 들어가지 않게 막고, 입력기가 지우지 않은 조합 글자를 지운다 (D68).
 //! - [`Settle`]: 확정 요청 하나. 입력기를 reset하고, 확정이 들어오기를 기다리고, 끝내 안 들어오면 조합 문자열을 직접 넣는다.
 //!   [`settle_then`]이 이것을 타이머로 돌린다. 닫기 흐름은 이미지 저장 기다리기와 함께 직접 돌린다 (`Editor::request_close`).
 //!
@@ -15,8 +16,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gtk::glib;
 use gtk::prelude::*;
+use gtk::{gdk, glib};
 
 use crate::ime::{self as rules, InputMethod};
 
@@ -30,17 +31,19 @@ pub fn current() -> &'static dyn InputMethod {
     CURRENT.with(Cell::get).unwrap_or(&rules::OTHER)
 }
 
-/// GTK가 이 위젯에 고른 입력기 모듈 이름 (`GtkIMMulticontext`의 context id).
-/// GtkTextView·GtkText는 자기 키 컨트롤러에 입력기 문맥을 붙여 두므로 거기서 읽는다. `observe_controllers`의 목록을
-/// 쥐고 있는 동안은 GTK가 컨트롤러 변화를 따로 세므로 한 번 읽고 바로 놓는다.
-fn module_id(widget: &gtk::Widget) -> Option<glib::GString> {
+/// 확정한 조합 글자를 이만큼 기억한다 ([`Composition::inserting`]). 이만큼 지나도 화면에 남아 있으면 지운다.
+/// 지우는 입력기는 확정과 같은 때 지우고, 두 번 확정하는 입력기도 같은 때 두 번 확정한다.
+const PREEDIT_CLEAR_WAIT: Duration = Duration::from_millis(60);
+
+/// 이 위젯의 입력기 문맥. GtkTextView·GtkText는 자기 키 컨트롤러에 붙여 두므로 거기서 읽는다. `observe_controllers`의
+/// 목록을 쥐고 있는 동안은 GTK가 컨트롤러 변화를 따로 세므로 한 번 읽고 바로 놓는다.
+fn context(widget: &gtk::Widget) -> Option<gtk::IMMulticontext> {
     let list = widget.observe_controllers();
     (0..list.n_items()).find_map(|i| {
         list.item(i)
             .and_downcast::<gtk::EventControllerKey>()?
             .im_context()
             .and_downcast::<gtk::IMMulticontext>()
-            .map(|m| m.context_id())
     })
 }
 
@@ -48,7 +51,8 @@ fn detect(widget: &gtk::Widget) {
     if CURRENT.with(Cell::get).is_some() {
         return;
     }
-    let id = module_id(widget);
+    // GTK가 이 위젯에 고른 입력기 모듈 이름.
+    let id = context(widget).map(|c| c.context_id());
     let im = id.as_deref().map_or(&rules::OTHER as _, rules::for_module);
     crate::logging::log(&format!(
         "입력기: {} (GTK 모듈 {})",
@@ -79,6 +83,9 @@ pub struct Composition {
     /// 조합 중 닫을 때 입력기가 확정했는지(EXIT-9)를 글 전체 비교가 아니라 이것으로 본다
     /// (그사이 이미지 링크가 들어와도 헷갈리지 않게).
     commits: Cell<u64>,
+    /// 방금 확정되어 위젯에 들어간 조합 글자 ([`Self::inserting`]). 새 조합이 시작되거나 [`PREEDIT_CLEAR_WAIT`]가 지나면 비운다.
+    /// 앞의 수는 그 확정의 [`Self::commits`] (그사이 새로 확정했는지 본다).
+    committed: RefCell<Option<(u64, String)>>,
     listeners: RefCell<Vec<Listener>>,
 }
 
@@ -89,12 +96,14 @@ impl Composition {
             widget: RefCell::new(None),
             preedit: RefCell::new(String::new()),
             commits: Cell::new(0),
+            committed: RefCell::new(None),
             listeners: RefCell::new(Vec::new()),
         })
     }
 
     /// 편집 영역에 붙인다. GtkTextView는 입력기 확정을 받으면 커서 자리에 넣으므로 버퍼의 넣기를 확정으로 센다.
     /// `user_insert()`가 거짓일 때 넣은 것(프로그램이 넣은 것: 기록 넣기·처음 내용·보조 동작·이미지 링크)은 빼고 센다.
+    /// 두 번 온 확정을 막을 수 있게 다른 `insert-text` 처리기(프리뷰, 글자 수)보다 먼저 붙인다.
     pub fn attach_view(
         self: &Rc<Self>,
         view: &gtk::TextView,
@@ -108,14 +117,16 @@ impl Composition {
             }
         });
         let me = Rc::downgrade(self);
-        view.buffer().connect_local("insert-text", false, move |_| {
-            if let Some(c) = me.upgrade()
-                && user_insert()
-            {
-                c.commits.set(c.commits.get().wrapping_add(1));
-            }
-            None
-        });
+        view.buffer()
+            .connect_local("insert-text", false, move |args| {
+                let c = me.upgrade().filter(|_| user_insert())?;
+                let text = args.get(2)?.get::<&str>().ok()?;
+                if !c.inserting(text) {
+                    let buffer = args.first()?.get::<gtk::TextBuffer>().ok()?;
+                    buffer.stop_signal_emission_by_name("insert-text");
+                }
+                None
+            });
     }
 
     /// 한 줄 칸에 붙인다. 칸에 들어온 글자를 확정으로 센다 (칸은 프로그램이 조합 중에 넣지 않는다).
@@ -128,15 +139,98 @@ impl Composition {
             }
         });
         let me = Rc::downgrade(self);
-        text.connect_insert_text(move |_, _, _| {
-            if let Some(c) = me.upgrade() {
-                c.commits.set(c.commits.get().wrapping_add(1));
+        text.connect_insert_text(move |t, s, _| {
+            if let Some(c) = me.upgrade()
+                && !c.inserting(s)
+            {
+                t.stop_signal_emission_by_name("insert-text");
             }
         });
     }
 
+    /// 입력기가 확정한 `text`가 위젯에 들어가려 한다. 넣지 않아야 하면 거짓 (D68).
+    ///
+    /// 확정한 뒤 조합 글자를 지우라고 알리지 않는 입력기가 있다 (ibus의 중국어 libpinyin, 베트남어 Unikey). 그 조합 글자는
+    /// 화면에 남고, ibus의 GTK 모듈은 다음 reset 때(커서 옮기기, `Tab`, 닫기) 그것을 한 번 더 확정해 글자가 두 번 들어간다.
+    /// 그래서:
+    /// - 확정한 글자가 지금 조합 글자로 시작하면(`nâm`, 빈칸까지 `nâm `) 조합 글자는 이미 들어간 것이다: 닫을 때 다시 넣지 않는다.
+    /// - 새 조합 없이 바로 이어서 그 조합 글자만 또 확정하면 넣지 않는다.
+    /// - 화면에 남은 조합 글자는 잠시 뒤 지운다.
+    ///
+    /// 같은 글자를 이어 치는 것(`ㅋㅋㅋ`)은 그대로 들어간다: 확정할 때마다 새 조합이 `preedit-changed`로 온다.
+    fn inserting(self: &Rc<Self>, text: &str) -> bool {
+        if matches!(&*self.committed.borrow(), Some((_, c)) if c == text) {
+            crate::logging::log(&format!(
+                "{}입력기가 방금 확정한 조합 글자를 또 확정함: 넣지 않음",
+                self.label
+            ));
+            return false;
+        }
+        let at = self.commits.get().wrapping_add(1);
+        self.commits.set(at);
+        let preedit = self.preedit.borrow().clone();
+        if !preedit.is_empty() && text.starts_with(&preedit) {
+            *self.committed.borrow_mut() = Some((at, preedit));
+            let me = Rc::downgrade(self);
+            glib::timeout_add_local_once(PREEDIT_CLEAR_WAIT, move || {
+                // 그사이 다른 조합을 확정했으면 그 확정이 다시 센다.
+                if let Some(c) = me.upgrade()
+                    && matches!(&*c.committed.borrow(), Some((n, _)) if *n == at)
+                {
+                    c.clear_committed();
+                }
+            });
+        }
+        true
+    }
+
+    /// 확정한 조합 글자가 아직 화면에 남아 있으면 지우고, 그 글자를 잊는다 (없으면 아무 일도 없음).
+    fn clear_committed(&self) {
+        if self.committed.borrow().is_none() {
+            return;
+        }
+        if self.composing() {
+            crate::logging::log(&format!(
+                "{}입력기가 지우지 않은 조합 글자를 지움",
+                self.label
+            ));
+            self.reset();
+            if self.composing() && self.committed.borrow().is_some() {
+                // reset해도 알리지 않는 입력기: 듣는 쪽(프리뷰·경로 목록)에는 끝났다고 알린다.
+                self.set_preedit("");
+            }
+        }
+        *self.committed.borrow_mut() = None;
+    }
+
+    /// 입력기에 조합을 끝내라고 한다. 확정하는 입력기는 이 안에서, 또는 나중에 확정한다.
+    fn reset(&self) {
+        match self.widget.borrow().as_ref() {
+            Some(Widget::View(v)) => {
+                if let Some(v) = v.upgrade() {
+                    v.reset_im_context();
+                }
+            }
+            // GtkText는 공개 reset이 없다. 커서 자리를 다시 고르면 reset하지만, 앞 글자를 확정하며 새 조합을 시작한
+            // 키(한글 "한" 다음 "글"의 ㄱ) 뒤에는 할 것이 없다고 보고 건너뛰므로 입력기 문맥에 바로 한다.
+            Some(Widget::Field(t)) => {
+                if let Some(c) = t.upgrade().and_then(|t| context(t.upcast_ref())) {
+                    c.reset();
+                }
+            }
+            None => {}
+        }
+    }
+
     fn preedit_changed(&self, widget: &gtk::Widget, s: &str) {
         detect(widget);
+        if !s.is_empty() {
+            *self.committed.borrow_mut() = None; // 새 조합
+        }
+        self.set_preedit(s);
+    }
+
+    fn set_preedit(&self, s: &str) {
         let was = self.composing();
         *self.preedit.borrow_mut() = s.to_owned();
         for f in self.listeners.borrow().iter() {
@@ -145,42 +239,66 @@ impl Composition {
     }
 
     /// 조합이 바뀔 때마다 `f(바뀌기 전에 조합 중이었나, 지금 조합 문자열)`을 부른다 (빈 글이면 조합이 끝남).
-    /// 부를 때는 [`Self::composing`]·[`Self::preedit`]가 이미 새 값이다. 붙인 차례대로 부른다.
+    /// 부를 때는 [`Self::composing`]·[`Self::pending`]이 이미 새 값이다. 붙인 차례대로 부른다.
     pub fn connect_changed(&self, f: impl Fn(bool, &str) + 'static) {
         self.listeners.borrow_mut().push(Box::new(f));
     }
 
+    /// 조합 글자가 화면에 있다 (확정했지만 입력기가 아직 지우지 않은 것도: 줄을 다시 칠하지 않는 MD-R5 등).
     pub fn composing(&self) -> bool {
         !self.preedit.borrow().is_empty()
     }
 
-    /// 지금 조합 문자열 그대로.
-    pub fn preedit(&self) -> String {
-        self.preedit.borrow().clone()
+    /// 아직 확정하지 않은 조합 글자가 있다.
+    pub fn uncommitted(&self) -> bool {
+        self.composing() && self.committed.borrow().is_none()
+    }
+
+    /// 아직 확정하지 않은 조합 문자열 그대로.
+    pub fn pending(&self) -> Option<String> {
+        self.uncommitted().then(|| self.preedit.borrow().clone())
     }
 
     /// 칸의 글에 끼워 볼 조합 글자 (찾기·기록 검색어). 글자가 아니라 입력 과정인 문자열(D32)이면 빈 글.
     pub fn typed_preedit(&self) -> String {
-        let p = self.preedit.borrow();
-        if current().is_entry_sequence(&p) {
-            String::new()
-        } else {
-            p.clone()
+        self.pending()
+            .filter(|p| !current().is_entry_sequence(p))
+            .unwrap_or_default()
+    }
+
+    /// 조합 중이고 입력기가 `Tab`·↑·↓를 쓸 수 있는가 (일본어·중국어 후보 고르기, D68). 한글 음절을 조합하는 동안에는
+    /// 쓰지 않는다.
+    pub fn picking_candidate(&self) -> bool {
+        self.pending()
+            .is_some_and(|p| !p.chars().all(crate::locale::is_hangul))
+    }
+
+    /// 조합 중이면 앱이 쓰려는 키를 입력기에 먼저 보인다 (D68: 일본어 변환 확정 `Enter`, 중국어 후보 고르기 화살표).
+    /// 입력기가 썼으면 참. 쓰지 않은 키는 앱이 처리한다 (ibus는 받아 두었다가 쓰지 않은 키를 다시 보낸다).
+    pub fn offer_key(&self, event: &gdk::Event) -> bool {
+        if !self.pending().is_some_and(|p| current().takes_keys(&p)) {
+            return false;
+        }
+        match self.widget.borrow().as_ref() {
+            Some(Widget::View(v)) => v
+                .upgrade()
+                .is_some_and(|v| v.im_context_filter_keypress(event)),
+            _ => false,
         }
     }
 
     /// 추적해 둔 조합 문자열을 잊는다 (닫았다 다시 여는 패널의 검색 창).
     pub fn forget(&self) {
         self.preedit.borrow_mut().clear();
+        *self.committed.borrow_mut() = None;
     }
 
     /// 조합 중이면 입력기에 확정을 요청(reset)하고 기다림을 시작한다. 조합 중이 아니거나 위젯이 없거나
     /// 편집 영역을 편집할 수 없으면 `None`. `start(조합 문자열)`은 reset 전에 부른다 (로그).
     pub fn begin_settle(self: &Rc<Self>, start: impl FnOnce(&str)) -> Option<Settle> {
-        if !self.composing() {
-            return None;
-        }
-        let pending = self.preedit();
+        // 확정한 글자가 화면에 남아 있으면 먼저 지운다: 남겨 두면 다음에 커서나 포커스를 옮길 때 입력기가 그 자리에 또 확정한다.
+        self.clear_committed();
+        let pending = self.pending()?;
         let commits = self.commits.get();
         let mut at = 0;
         match self.widget.borrow().as_ref()? {
@@ -190,15 +308,14 @@ impl Composition {
                     return None;
                 }
                 start(&pending);
-                v.reset_im_context();
+                self.reset();
                 test_late_commit(&v, &pending);
             }
             Widget::Field(t) => {
                 let t = t.upgrade()?;
                 start(&pending);
-                // GtkText는 공개 reset이 없다: 커서 자리를 다시 고르면 입력기를 reset한다 (ibus·fcitx5 GTK 모듈에서 확인).
                 at = t.position();
-                t.select_region(at, at);
+                self.reset();
             }
         }
         Some(Settle {
@@ -234,10 +351,10 @@ pub struct Settle {
 }
 
 impl Settle {
-    /// 확정이 들어왔다: 요청 뒤로 확정이 들어왔고 지금 조합 중이 아니다.
+    /// 확정이 들어왔다: 요청 뒤로 확정이 들어왔고 확정하지 않은 조합 글자가 없다.
     /// 확정과 조합 지우기의 차례는 입력기마다 다르므로 둘 다 본다 (ibus: 지우기 → 확정, fcitx5: 확정 → 지우기).
     pub fn committed(&self) -> bool {
-        self.comp.commits.get() != self.commits && !self.comp.composing()
+        self.comp.commits.get() != self.commits && !self.comp.uncommitted()
     }
 
     /// 기다릴 만큼 기다렸다 ([`InputMethod::commit_wait`]).

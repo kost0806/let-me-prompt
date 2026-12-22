@@ -1,4 +1,4 @@
-# 실기기 확인 목록 (GNOME Wayland + ibus-hangul, 다음 X11)
+# 실기기 확인 목록 (GNOME Wayland + ibus-hangul, 다음 X11, macOS, Windows)
 
 자동 시험은 모두 Xvfb(X11, 창 관리자 없음, GPU 없음, GTK 기본 입력기)에서 돌았다. 아래는 그 환경으로는 볼 수 없어서
 진짜 GNOME 기계에서 직접 봐야 하는 것들이다. 근거는 [`REQUIREMENTS.md`](REQUIREMENTS.md) §6.2·§10과
@@ -518,6 +518,31 @@ L1~L3은 릴리스마다 하고, L4~L8은 첫 릴리스가 공개된 뒤에 한�
   `cargo install … --tag <최신 태그> --locked --force --quiet --root …`를 실행하고 `lmp.prev`를 남긴다. cargo의 `Compiling …` 줄은
   나오지 않고 `소스로 빌드 중 (cargo install, 몇 분 걸릴 수 있습니다)…` 한 줄 뒤 몇 분 걸린 다음 `업데이트 성공`이 나온다 (D62).
 - [ ] **L10 curl 없는 기계** (권장, D40): curl이 없는 Ubuntu에서 `lmp update --check`. wget으로 같은 결과.
+
+## 13. macOS (D69)
+
+자동 시험(CI의 "macOS" 잡, `tests/native.py`)이 저장·버리기·되돌리기·찾기·글과 그림 붙여넣기·표준 출력·설정 창·설치를 본다. 사람이 볼 것:
+
+- [ ] **필수** M1. README "macOS"대로 설치. 새 터미널에서 `echo $VISUAL`이 `…/lmp-notepad`. `lmp --uninstall` 뒤 셸 설정이 원래대로.
+- [ ] **필수** M2. Claude Code에서 `Ctrl+G` → 창이 앞에 뜨고 바로 칠 수 있음. `⌘+Enter`로 저장하면 글이 입력창에 들어오고 터미널이 다시 앞으로 옴.
+- [ ] **필수** M3. macOS 기본 한글 입력기(두벌식)로 `한글 입력`을 이어 치기, 조합 중 `⌘+Enter`, 표 칸에서 치기: 글자가 빠지거나 두 번 들어가지 않음.
+  일본어·중국어 병음 입력기도 변환·확정·후보 창 위치.
+- [ ] **권장** M4. Finder에서 파일을 끌어다 놓기, 화면 캡처(`⌘+⇧+Ctrl+4`)를 붙여넣기.
+- [ ] **권장** M5. Retina와 일반 모니터 사이에서 글자·아이콘이 또렷함. 어두운 모드 전환이 열린 창에 반영됨.
+- [ ] **권장** M6. 창이 뜨는 자리 (어느 모니터, 화면 어디쯤). 적어 보내면 된다.
+
+## 14. Windows (D69)
+
+자동 시험(CI의 "Windows" 잡)이 M1~M2와 같은 범위에 더해 창이 떠 있는 채로 다시 설치하기를 본다. 사람이 볼 것:
+
+- [ ] **필수** W1. 받은 zip을 풀어 `bin\lmp.exe --install`. 새 터미널에서 `$env:VISUAL`, `lmp --version`. 시작 메뉴의 Let Me Prompt가 설정 창을 열고 빈 콘솔 창이 남지 않음.
+- [ ] **필수** W2. Claude Code(Windows Terminal, PowerShell·Git Bash)에서 `Ctrl+G` → 마우스가 있는 모니터 가운데에 창. `Ctrl+Enter`로 저장하면 글이 입력창에 들어옴.
+- [ ] **필수** W3. 사용자 폴더 이름에 빈칸이나 한글이 있을 때 W2.
+- [ ] **필수** W4. 한글 입력기로 M3과 같은 것. 한자 키의 후보 창 위치.
+- [ ] **권장** W5. `git commit`에서 뜨고, 저장하면 커밋됨 (`VISUAL`을 `sh`가 읽는 길).
+- [ ] **권장** W6. 배율 125·150·200% 모니터에서 창 크기와 글자. 모니터마다 배율이 다를 때 가운데에 놓이는지.
+- [ ] **권장** W7. 탐색기에서 파일을 끌어다 놓기, `Win+Shift+S`로 캡처한 그림 붙여넣기.
+- [ ] **권장** W8. `lmp --uninstall` 뒤 `%LOCALAPPDATA%\Programs\lmp`와 환경 변수가 없어짐.
 
 ## 결과 보내는 법
 

@@ -35,9 +35,27 @@ pub const GIT_URL: &str = concat!("https://github.com/", repo!());
 pub const LATEST_URL: &str = concat!("https://api.github.com/repos/", repo!(), "/releases/latest");
 /// 사람에게 안내하는 최신 릴리스 페이지.
 pub const LATEST_PAGE_URL: &str = concat!("https://github.com/", repo!(), "/releases/latest");
-/// 릴리스 자산 이름 (D29, release.yml).
-pub const ASSET: &str = "lmp-x86_64-linux";
-pub const ASSET_SHA: &str = "lmp-x86_64-linux.sha256";
+/// 이 OS의 릴리스 자산 이름 (D29, D69, release.yml)과 그 자산이 도는 CPU. 윈도우 것은 GTK DLL까지 든 묶음이라
+/// `lmp update`가 바꾸지 않고 받는 방법만 알려 준다.
+pub const ASSET: &str = if cfg!(target_os = "macos") {
+    "lmp-aarch64-macos"
+} else if cfg!(windows) {
+    "lmp-x86_64-windows.zip"
+} else {
+    "lmp-x86_64-linux"
+};
+pub const ASSET_SHA: &str = if cfg!(target_os = "macos") {
+    "lmp-aarch64-macos.sha256"
+} else if cfg!(windows) {
+    "lmp-x86_64-windows.zip.sha256"
+} else {
+    "lmp-x86_64-linux.sha256"
+};
+pub const ASSET_ARCH: &str = if cfg!(target_os = "macos") {
+    "aarch64"
+} else {
+    "x86_64"
+};
 /// 받는 곳 (UPD-3). 리다이렉트도 이 안에서만 따라간다.
 pub const ALLOWED_HOSTS: [&str; 4] = [
     "api.github.com",
@@ -562,7 +580,7 @@ pub fn check_tag(tag: &str) -> Result<Version, String> {
     Version::parse(tag).ok_or_else(|| format!("태그가 버전 형식이 아닙니다: {tag}"))
 }
 
-/// `sha256sum` 형식(`<64자리 16진수>  lmp-x86_64-linux`)에서 값. 파일 이름이 있으면 자산 이름과 같아야 한다.
+/// `sha256sum` 형식(`<64자리 16진수>  <자산 이름>`)에서 값. 파일 이름이 있으면 자산 이름과 같아야 한다.
 pub fn parse_sha256_file(text: &str) -> Result<String, String> {
     for line in text.lines() {
         let line = line.trim();
@@ -607,8 +625,8 @@ pub fn find_in_path(env: EnvFn, name: &str) -> Option<PathBuf> {
     let path = env("PATH")?;
     std::env::split_paths(&path)
         .filter(|d| d.is_absolute())
-        .map(|d| d.join(name))
-        .find(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && platform::fs::mode(&m) & 0o111 != 0))
+        .map(|d| d.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
+        .find(|p| fs::metadata(p).is_ok_and(|m| platform::fs::is_executable(&m)))
 }
 
 pub fn find_tool(env: EnvFn) -> Option<Tool> {
@@ -758,7 +776,7 @@ pub fn clean_stale_all(env: EnvFn, bin: Option<&Path>) -> usize {
     let mut n = clean_stale(&std::env::temp_dir(), &[TMP_STALE]);
     if let Some(b) = bin {
         let mut dirs: Vec<PathBuf> = b.parent().map(Path::to_path_buf).into_iter().collect();
-        if let Some(r) = fs::canonicalize(b)
+        if let Some(r) = platform::fs::canonicalize(b)
             .ok()
             .and_then(|r| r.parent().map(Path::to_path_buf))
             && !dirs.contains(&r)
@@ -1552,6 +1570,7 @@ pub fn checked_asset_urls(r: &Release, origin: &str) -> Result<(String, String),
 mod tests {
     use super::*;
     use std::ffi::OsString;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn v(s: &str) -> Version {
@@ -1573,6 +1592,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn notice_for_layouts() {
         use std::os::unix::fs::symlink;
@@ -1693,13 +1713,20 @@ mod tests {
         assert_eq!(Version::current().to_string(), env!("CARGO_PKG_VERSION"));
     }
 
+    /// 시험 글의 리눅스 자산 이름을 이 OS의 것으로.
+    fn named(s: &str) -> String {
+        s.replace("lmp-x86_64-linux", ASSET)
+    }
+
     #[test]
     fn release_json() {
-        let j = br#"{"tag_name":"v0.2.0","draft":false,"prerelease":false,"name":"x",
+        let j = named(
+            r#"{"tag_name":"v0.2.0","draft":false,"prerelease":false,"name":"x",
             "assets":[{"name":"lmp-x86_64-linux.sha256","browser_download_url":"https://github.com/a/b/s","size":83},
                       {"name":"lmp-x86_64-linux","browser_download_url":"https://github.com/a/b/l","size":2000000},
-                      {"name":"other","browser_download_url":"https://x"}],"extra":{"k":1}}"#;
-        let r = parse_release(j).unwrap();
+                      {"name":"other","browser_download_url":"https://x"}],"extra":{"k":1}}"#,
+        );
+        let r = parse_release(j.as_bytes()).unwrap();
         assert_eq!(r.version, v("0.2.0"));
         assert_eq!(r.tag, "v0.2.0");
         assert_eq!(r.asset_url.as_deref(), Some("https://github.com/a/b/l"));
@@ -1719,14 +1746,8 @@ mod tests {
     #[test]
     fn sha_file() {
         let h = "a".repeat(64);
-        assert_eq!(
-            parse_sha256_file(&format!("{h}  lmp-x86_64-linux\n")).unwrap(),
-            h
-        );
-        assert_eq!(
-            parse_sha256_file(&format!("{h} *lmp-x86_64-linux")).unwrap(),
-            h
-        );
+        assert_eq!(parse_sha256_file(&format!("{h}  {ASSET}\n")).unwrap(), h);
+        assert_eq!(parse_sha256_file(&format!("{h} *{ASSET}")).unwrap(), h);
         assert_eq!(parse_sha256_file(&h.to_uppercase()).unwrap(), h);
         assert!(parse_sha256_file(&format!("{h}  other")).is_err());
         assert!(parse_sha256_file("abc  lmp-x86_64-linux").is_err());
@@ -1785,7 +1806,9 @@ mod tests {
         );
         assert_eq!(
             expected_asset_url(DOWNLOAD_ORIGIN, "v0.1.2", ASSET),
-            "https://github.com/kost0806/let-me-prompt/releases/download/v0.1.2/lmp-x86_64-linux"
+            named(
+                "https://github.com/kost0806/let-me-prompt/releases/download/v0.1.2/lmp-x86_64-linux"
+            )
         );
         // D56: API를 쓰지 않는 확인 주소는 안내하는 최신 릴리스 페이지와 같다.
         assert_eq!(latest_web_url(DOWNLOAD_ORIGIN), LATEST_PAGE_URL);
@@ -1925,15 +1948,12 @@ mod tests {
             sha_url: Some(s.into()),
         };
         let good = rel(
-            &format!("{base}/lmp-x86_64-linux"),
-            &format!("{base}/lmp-x86_64-linux.sha256"),
+            &format!("{base}/{ASSET}"),
+            &format!("{base}/{ASSET}.sha256"),
         );
         assert_eq!(
             checked_asset_urls(&good, o).unwrap(),
-            (
-                format!("{base}/lmp-x86_64-linux"),
-                format!("{base}/lmp-x86_64-linux.sha256")
-            )
+            (format!("{base}/{ASSET}"), format!("{base}/{ASSET}.sha256"))
         );
         // 다른 저장소(옛 이름 포함, D54)·다른 태그·다른 이름·다른 호스트(허용 호스트여도)·대소문자·뒤에 붙은 것:
         // 모두 거절 (리뷰 L5).
@@ -1946,13 +1966,15 @@ mod tests {
             "https://github.com/Kost0806/let-me-prompt/releases/download/v0.2.0/lmp-x86_64-linux",
             "https://github.com/kost0806/let-me-prompt/releases/download/v0.2.0/lmp-x86_64-linux?x",
             "http://github.com/kost0806/let-me-prompt/releases/download/v0.2.0/lmp-x86_64-linux",
-        ] {
-            let e = checked_asset_urls(&rel(bad, &format!("{base}/lmp-x86_64-linux.sha256")), o)
+        ]
+        .map(named)
+        {
+            let e = checked_asset_urls(&rel(&bad, &format!("{base}/{ASSET}.sha256")), o)
                 .unwrap_err();
-            assert!(e.contains("lmp-x86_64-linux 주소가"), "{bad}: {e}");
+            assert!(e.contains(&format!("{ASSET} 주소가")), "{bad}: {e}");
             let e =
-                checked_asset_urls(&rel(&format!("{base}/lmp-x86_64-linux"), bad), o).unwrap_err();
-            assert!(e.contains("lmp-x86_64-linux.sha256 주소가"), "{bad}: {e}");
+                checked_asset_urls(&rel(&format!("{base}/{ASSET}"), &bad), o).unwrap_err();
+            assert!(e.contains(&format!("{ASSET_SHA} 주소가")), "{bad}: {e}");
         }
         let mut none = good.clone();
         none.sha_url = None;
@@ -1974,14 +1996,19 @@ mod tests {
         assert_eq!(download_origin(LATEST_URL, false), o);
         assert_eq!(download_origin("https://api.github.com/x", true), o);
         let lo = rel(
-            "http://127.0.0.1:4567/kost0806/let-me-prompt/releases/download/v0.2.0/lmp-x86_64-linux",
-            "http://127.0.0.1:4567/kost0806/let-me-prompt/releases/download/v0.2.0/lmp-x86_64-linux.sha256",
+            &named(
+                "http://127.0.0.1:4567/kost0806/let-me-prompt/releases/download/v0.2.0/lmp-x86_64-linux",
+            ),
+            &named(
+                "http://127.0.0.1:4567/kost0806/let-me-prompt/releases/download/v0.2.0/lmp-x86_64-linux.sha256",
+            ),
         );
         assert!(checked_asset_urls(&lo, "http://127.0.0.1:4567").is_ok());
         assert!(checked_asset_urls(&lo, "http://127.0.0.1:4568").is_err());
         assert!(checked_asset_urls(&lo, o).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn stale_temp_cleanup() {
         use std::os::unix::fs::{DirBuilderExt as _, symlink};
@@ -2067,6 +2094,7 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn capture_limits() {
         // 표준 출력·오류를 따로 받는다.
@@ -2139,6 +2167,8 @@ mod tests {
         );
     }
 
+    /// 맥·윈도우에는 이 장치가 없거나 다르다 (`platform::process::die_with_parent`).
+    #[cfg(target_os = "linux")]
     #[test]
     fn child_dies_with_parent_thread() {
         use std::os::unix::process::ExitStatusExt;
@@ -2198,11 +2228,16 @@ mod tests {
 
     #[test]
     fn record_roundtrip() {
-        let s = record_contents(Method::Release, "0.2.0", Path::new("/h/a \"b\"/lmp"));
+        let path = if cfg!(windows) {
+            r"C:\사용자\a b\lmp.exe"
+        } else {
+            "/h/a \"b\"/lmp"
+        };
+        let s = record_contents(Method::Release, "0.2.0", Path::new(path));
         let r = parse_record(&s);
         assert_eq!(r.method, Some(Method::Release));
         assert_eq!(r.version.as_deref(), Some("0.2.0"));
-        assert_eq!(r.path, Some(PathBuf::from("/h/a \"b\"/lmp")));
+        assert_eq!(r.path, Some(PathBuf::from(path)));
         // 모르는 키·잘못된 값·문법 오류는 무시 (UPD-6).
         let r = parse_record("method = \"brew\"\nfuture = 1\n[x]\ny = 2\nversion = 3\n");
         assert_eq!(r, InstallRecord::default());
@@ -2252,7 +2287,6 @@ mod tests {
 
     #[test]
     fn private_state_file() {
-        use std::os::unix::fs::MetadataExt;
         let dir = std::env::temp_dir().join(format!("lmp-upd-state-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let env = {
@@ -2271,8 +2305,14 @@ mod tests {
         assert_eq!(read_state(&env), s);
         let p = state_path(&env).unwrap();
         assert_eq!(p, dir.join("lmp/update-check.toml"));
-        assert_eq!(fs::metadata(&p).unwrap().mode() & 0o777, 0o600);
-        assert_eq!(fs::metadata(dir.join("lmp")).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(
+            crate::platform::fs::mode(&fs::metadata(&p).unwrap()) & 0o777,
+            0o600
+        );
+        assert_eq!(
+            crate::platform::fs::mode(&fs::metadata(dir.join("lmp")).unwrap()) & 0o777,
+            0o700
+        );
         // 임시 파일이 남지 않는다.
         assert_eq!(fs::read_dir(dir.join("lmp")).unwrap().count(), 1);
         fs::remove_dir_all(&dir).unwrap();
@@ -2300,6 +2340,7 @@ mod tests {
     }
 
     /// `PATH`에서 찾는 도구는 실행 비트(누구든)가 있는 일반 파일이어야 한다. 폴더와 상대 경로 항목은 건너뛴다.
+    #[cfg(unix)]
     #[test]
     fn find_in_path_needs_exec_bit() {
         let dir = std::env::temp_dir().join(format!("lmp-upd-path-{}", std::process::id()));
@@ -2325,11 +2366,10 @@ mod tests {
     /// `gh` 확인용 임시 폴더는 0700으로 만들고, 없어질 때 지운다.
     #[test]
     fn temp_dir_is_private_and_removed() {
-        use std::os::unix::fs::MetadataExt;
         let t = TempDir::new().unwrap();
         let m = fs::symlink_metadata(&t.0).unwrap();
         assert!(m.is_dir());
-        assert_eq!(m.mode() & 0o777, 0o700);
+        assert_eq!(platform::fs::mode(&m) & 0o777, 0o700);
         let name = t.0.file_name().unwrap().to_string_lossy().into_owned();
         assert!(name.starts_with(&format!("lmp-update.{}.", std::process::id())));
         let p = t.0.clone();

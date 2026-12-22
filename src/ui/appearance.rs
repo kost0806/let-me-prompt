@@ -3,6 +3,7 @@
 //! 시스템 설정은 xdg-desktop-portal `org.freedesktop.portal.Settings`의
 //! `org.freedesktop.appearance color-scheme`을 gio D-Bus로 **비동기로** 읽는다
 //! (시작을 막지 않음, NFR-2). 바뀌면 `SettingChanged` 신호로 다시 적용한다.
+//! 맥·윈도우에는 포털이 없다: [`crate::platform::theme::system_dark`]를 처음 한 번, 그 뒤 [`SYSTEM_THEME_CHECK`]마다 본다.
 //! 세션 버스가 없으면(주소 환경 변수도, `$XDG_RUNTIME_DIR/bus`도 없음) 아예 묻지 않는다:
 //! GLib이 X11에서 `dbus-launch`로 버스를 새로 띄우는 일을 막기 위해서다.
 
@@ -190,9 +191,20 @@ pub struct PortalWatch {
     listeners: RefCell<Vec<Listener>>,
 }
 
+/// 맥·윈도우에서 시스템 테마가 바뀌었는지 보는 간격 (값 하나를 읽는 일이라 짧아도 된다).
+const SYSTEM_THEME_CHECK: Duration = Duration::from_secs(2);
+
+/// 라이트/다크를 포털 color-scheme 값으로 (1 = 다크, 2 = 라이트).
+fn portal_scheme(dark: bool) -> u32 {
+    if dark { 1 } else { 2 }
+}
+
 impl PortalWatch {
-    /// 세션 버스가 없으면 `None`.
+    /// 시스템 테마를 알 길이 없으면(세션 버스 없음) `None`.
     pub fn start() -> Option<Rc<Self>> {
+        if let Some(dark) = crate::platform::theme::system_dark() {
+            return Some(Self::poll_system(dark));
+        }
         if !session_bus_available() {
             return None;
         }
@@ -236,6 +248,27 @@ impl PortalWatch {
             },
         );
         Some(this)
+    }
+
+    fn poll_system(dark: bool) -> Rc<Self> {
+        let this = Rc::new(Self {
+            last: Cell::new(Some(PortalEvent::Value(portal_scheme(dark)))),
+            listeners: RefCell::new(Vec::new()),
+        });
+        let weak = Rc::downgrade(&this);
+        let seen = Cell::new(dark);
+        glib::timeout_add_local(SYSTEM_THEME_CHECK, move || {
+            let Some(this) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if let Some(now) = crate::platform::theme::system_dark()
+                && seen.replace(now) != now
+            {
+                this.emit(PortalEvent::Value(portal_scheme(now)));
+            }
+            glib::ControlFlow::Continue
+        });
+        this
     }
 
     fn read(self: &Rc<Self>, conn: &gio::DBusConnection, method: &'static str) {

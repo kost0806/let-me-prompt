@@ -1,4 +1,5 @@
 # 푸시·PR마다: 형식, clippy, 단위 테스트, 설치 테스트, Xvfb 통합 테스트 (docs/DEV.md "설치·배포").
+# 맥·윈도우에서도 clippy, 단위 테스트, 실제 화면의 창·키·클립보드·설치 테스트를 하고 실행 파일과 화면을 아티팩트로 남긴다 (D69).
 # 읽기 권한만, checkout은 토큰을 남기지 않는다. 액션은 커밋 SHA(옆 주석이 태그), 툴체인은 버전으로 고정 (D35).
 name: CI
 
@@ -55,13 +56,15 @@ jobs:
         # tests/integration.sh: Xvfb, xdotool, xprop(x11-utils), import·convert(imagemagick), python3 + PIL,
         # xclip(있으면 클립보드 확인), xsettingsd(있으면 창이 뜬 뒤 화면 배율 바꾸기 확인), 한글 글꼴,
         # 실제 입력기 시험 ime_*(있으면 돔): ibus·ibus-hangul·ibus-gtk4, fcitx5·fcitx5-hangul·fcitx5-frontend-gtk4,
+        # tests/ime.sh가 치는 ibus의 일본어·중국어·베트남어 엔진 ibus-kkc·ibus-libpinyin·ibus-unikey,
         # 세션 버스(dbus-daemon), ibus 설정용 dconf·gsettings. dbus-x11은 넣지 않는다 (GLib이 버스를 스스로 띄워 GTK 경고가 남).
         # tests/install.sh: script(util-linux), zsh·fish는 있으면 씀.
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev \
             xvfb xdotool x11-utils imagemagick fonts-noto-cjk python3-pil xclip xsettingsd zsh fish \
-            ibus ibus-hangul ibus-gtk4 fcitx5 fcitx5-hangul fcitx5-frontend-gtk4 \
+            ibus ibus-hangul ibus-gtk4 ibus-kkc ibus-libpinyin ibus-unikey \
+            fcitx5 fcitx5-hangul fcitx5-frontend-gtk4 \
             dbus-daemon dconf-service dconf-gsettings-backend libglib2.0-bin
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-12)
         with:
@@ -74,3 +77,103 @@ jobs:
         run: tests/install.sh
       - name: 편집 창 통합 테스트
         run: tests/integration.sh
+      - name: 실제 입력기 테스트 (한국어·일본어·중국어·베트남어, D68)
+        run: tests/ime.sh
+
+  macos:
+    name: macOS (Apple Silicon)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: GTK
+        run: brew install --quiet gtk4 pkgconf
+        env:
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+          HOMEBREW_NO_ANALYTICS: 1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-12)
+        with:
+          toolchain: 1.97.0
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      # 단위 시험이 실패해도 화면 시험까지 돌린다: 한 번의 실행으로 모두 알 수 있게.
+      - run: cargo build --locked --release
+        if: ${{ !cancelled() }}
+        id: build
+      - name: 창·키·클립보드 (실제 화면)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python3 -I tests/native.py window --lmp target/release/lmp --shots shots
+      - name: 설치·삭제
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python3 -I tests/native.py install --lmp target/release/lmp --shots shots
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: macos
+          path: |
+            shots/
+            target/release/lmp
+          retention-days: 7
+
+  windows:
+    name: Windows (x86_64)
+    runs-on: windows-2025
+    env:
+      # 빌드 스크립트까지 모두 gnu 대상으로: MSYS2의 GTK와 같은 링커를 쓴다.
+      RUSTUP_TOOLCHAIN: 1.97.0-x86_64-pc-windows-gnu
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: GTK (MSYS2 UCRT64)
+        id: msys2
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
+        with:
+          msystem: UCRT64
+          path-type: inherit
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libwebp
+            mingw-w64-ucrt-x86_64-pkgconf
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-12)
+        with:
+          toolchain: 1.97.0-x86_64-pc-windows-gnu
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        shell: msys2 {0}
+      - run: cargo test --locked
+        shell: msys2 {0}
+      - run: cargo build --locked --release
+        if: ${{ !cancelled() }}
+        shell: msys2 {0}
+      - name: 묶음 만들기
+        if: ${{ !cancelled() }}
+        id: bundle
+        run: |
+          python -I tools/package_windows.py --exe target/release/lmp.exe --prefix "$env:MSYS2/ucrt64" --out lmp-x86_64-windows.zip
+          if ($LASTEXITCODE) { exit 1 }
+          Expand-Archive lmp-x86_64-windows.zip -DestinationPath "unpacked lmp"
+        env:
+          MSYS2: ${{ steps.msys2.outputs.msys2-location }}
+      # 아래 시험은 MSYS2 밖에서, 푼 묶음의 실행 파일로 한다: 묶음에 빠진 DLL이 있으면 뜨지 않는다.
+      - name: 창·키·클립보드 (실제 화면)
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        run: python -I tests/native.py window --lmp "unpacked lmp/bin/lmp.exe" --shots shots
+      - name: 설치·삭제
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        run: python -I tests/native.py install --lmp "unpacked lmp/bin/lmp.exe" --shots shots
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: windows
+          path: |
+            shots/
+            lmp-x86_64-windows.zip
+          retention-days: 7

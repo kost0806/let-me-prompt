@@ -17,7 +17,7 @@
 //! 경로만 넣기는 내용을 열지 않는다 (D43 ⑤): 메타데이터(링크는 따라감)로 일반 파일인지만 보고, 이미지인지는 열 수 있을 때만 본다
 //! (못 열면 그냥 경로).
 //!
-//! 넣을 자리 (D43 ③·⑥): 한글 조합 중이면 먼저 확정한 뒤 자리를 정하고, 선택 영역이 있으면 넣을 때 그 선택을 바꾼다
+//! 넣을 자리 (D43 ③·⑥): 조합 중이면 먼저 확정한 뒤 자리를 정하고, 선택 영역이 있으면 넣을 때 그 선택을 바꾼다
 //! (끌어다 놓기는 놓은 자리). 선택 지우기와 넣기는 사용자 동작 하나라 `Ctrl+Z` 한 번에 되돌아간다.
 //!
 //! 붙여넣기 우선순위 (IMG-1·3, FILE-1, docs/DEV.md "이미지"·"파일 넣기" 절):
@@ -52,10 +52,8 @@ pub const FALLBACK_NOTICE: &str = "프로젝트 폴더에 쓸 수 없어 캐시 
 /// 설정 위치(IMG-9)와 지금 작업 폴더·홈으로 저장할 곳을 정한다. 파일 시스템은 읽기만 (홈 정규화).
 pub fn save_target(location: images::Location) -> images::SaveTarget {
     let cwd = std::env::current_dir().ok();
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .map(|h| std::fs::canonicalize(&h).unwrap_or(h));
+    let home = crate::paths::home(&crate::paths::real_env)
+        .map(|h| crate::platform::fs::canonicalize(&h).unwrap_or(h));
     images::SaveTarget::new(
         location,
         crate::paths::image_dir(&crate::paths::real_env),
@@ -507,7 +505,7 @@ impl ImageInput {
         }
     }
 
-    /// 한글 조합 중이면 먼저 확정한 뒤 `then`을 부른다 (D43 ③·⑪, [`super::ime::settle_then`]).
+    /// 조합 중이면 먼저 확정한 뒤 `then`을 부른다 (D43 ③·⑪, [`super::ime::settle_then`]).
     /// 조합 중이 아니면 바로 부른다. 넣을 자리(자리표)는 `then` 안에서 정한다: 늦게(비동기로) 오는 확정도 자리 앞에 들어가게.
     /// 기다리는 동안은 진행 중 작업으로 센다 (닫기가 기다림, D33). 그사이 문서가 통째로 바뀌면 조합 문자열을 직접 넣지 않는다.
     /// 이미 확정을 기다리는 중이면 `then`은 그 뒤에 차례대로 부른다 (붙여넣기·놓기를 잇기, D45 ④).
@@ -1033,7 +1031,7 @@ impl ImageInput {
                 Item::Image { path, size, bytes } => {
                     pieces.push(Piece::Line(images::link(
                         &format!("이미지 {next_image}"),
-                        &path.to_string_lossy(),
+                        &crate::paths::text(path),
                     )));
                     next_image += 1;
                     summary.images += 1;
@@ -1051,7 +1049,7 @@ impl ImageInput {
                     summary.texts.push((name.clone(), *lines, *bytes));
                 }
                 Item::PathRef(p) => {
-                    pieces.push(Piece::Path(files::at_ref(&p.to_string_lossy())));
+                    pieces.push(Piece::Path(files::at_ref(&crate::paths::text(p))));
                     summary.paths.push(files::display_name(p));
                 }
             }
@@ -1365,6 +1363,7 @@ mod tests {
         assert_eq!(remote, vec!["http://example.com/a.txt".to_string()]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn path_mode_does_not_need_read_access() {
         // 경로만 넣기 (D43 ⑤): 읽을 수 없는 파일도 메타데이터만으로 경로를 넣는다. FIFO·폴더는 여전히 거절.

@@ -40,6 +40,7 @@ M1 MVP 중 1a(창·종료·저장·기록)와 1b(라이브 프리뷰, 이미지 
   모두 바꾸기 알림. 18절.
 - 편의 기능 넷 (D57~D60): `@` 파일 경로 자동 완성(EDIT-10, 19절), 이미지를 프로젝트 폴더에 저장(IMG-9, 15절),
   긴 코드 블록 접기(MD-14, 20절), 안내 줄 글자 수(WIN-7, 12절).
+- 여러 언어의 입력기·글꼴·자판 (D68), macOS·Windows (D69: "빌드"의 맥·윈도우, "설치·배포"의 맥·윈도우 설치).
 - 표 넣기·편집 (TBL-5~8, D65·D66): 표는 커서가 들어가도 격자 그대로 칸 안에서 편집(TBL-5, TBL-2 바꿈), 상단 바 표 버튼의 칸 격자 선택기로 빈 표,
   표 안 `Tab`·`Shift+Tab`·`Enter`, 행·열 넣기·지우기 막대. 21절.
 
@@ -56,7 +57,8 @@ sudo apt-get install -y libgtk-4-dev          # GTK 4.14
 sudo apt-get install -y xvfb xdotool imagemagick fonts-noto-cjk x11-utils
 sudo apt-get install -y xsettingsd             # 있으면: 창이 뜬 뒤 화면 배율 바꾸기 (table_grid_scale_live, 없으면 건너뜀)
 # 있으면: 실제 입력기 시험 ime_* (없으면 건너뜀). dbus-x11은 넣지 않는다 (GLib이 세션 버스를 스스로 띄워 모든 시험에 GTK 경고가 남)
-sudo apt-get install -y --no-install-recommends ibus ibus-hangul ibus-gtk4 fcitx5 fcitx5-hangul fcitx5-frontend-gtk4 \
+# (ibus-kkc·ibus-libpinyin·ibus-unikey는 tests/ime.sh의 일본어·중국어·베트남어)
+sudo apt-get install -y --no-install-recommends ibus ibus-hangul ibus-gtk4 ibus-kkc ibus-libpinyin ibus-unikey fcitx5 fcitx5-hangul fcitx5-frontend-gtk4 \
   dbus-daemon dconf-service dconf-gsettings-backend libglib2.0-bin
 ```
 
@@ -67,6 +69,33 @@ sudo apt-get install -y --no-install-recommends ibus ibus-hangul ibus-gtk4 fcitx
 ```sh
 cargo build --release        # target/release/lmp (약 1MB, strip)
 ```
+
+### 맥
+
+```sh
+brew install gtk4 pkgconf
+cargo build --release
+python3 -I tests/native.py window --lmp target/release/lmp --shots /tmp/shots   # 키보드·마우스·클립보드를 진짜로 쓴다
+```
+
+실행 파일은 Homebrew의 GTK(`/opt/homebrew/opt/gtk4/lib`)에 붙는다.
+
+### 윈도우
+
+[MSYS2](https://www.msys2.org)의 UCRT64 셸에서 빌드한다. Rust 툴체인은 `x86_64-pc-windows-gnu`여야 한다 (MSVC용 GTK는 쓰지 않는다).
+
+```sh
+pacman -S mingw-w64-ucrt-x86_64-{gcc,gtk4,libwebp,pkgconf}
+export RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu
+cargo build --release
+python -I tools/package_windows.py --exe target/release/lmp.exe --prefix "$(cygpath -m /ucrt64)" --out lmp-x86_64-windows.zip
+```
+
+- 셸 밖에서 돌리려면 GTK DLL이 PATH에 있거나 묶음을 푼 폴더에서 실행해야 한다.
+- 리눅스에서 교차 검사: `rustup target add aarch64-apple-darwin x86_64-pc-windows-gnu`. 맥은 `PKG_CONFIG_ALLOW_CROSS=1 cargo clippy --target
+  aarch64-apple-darwin --all-targets`까지 되고(링크는 안 됨), 윈도우는 mingw-w64와 MSYS2 패키지를 푼 폴더를 `PKG_CONFIG_LIBDIR`로 주면
+  링크와 wine 실행까지 된다. 다만 **wine의 화면은 믿지 않는다**: GTK만 쓴 창에서도 글자가 잘리고 뭉개져 보인다. 모양은 CI의 "Windows" 잡이 남기는 화면으로 본다.
+- `data/lmp.ico`는 `data/lmp.svg`에서 만들었다 (16·20·24·32·48·64·256px PNG를 `rsvg-convert`로 뽑아 ICO로 묶음). SVG를 고치면 다시 만든다.
 
 ## 실행
 
@@ -97,7 +126,7 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (386개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (리눅스 395개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 python3 -I tests/release_version_test.py   # 릴리스 버전 계산(tools/release_version.py, D48·D51). cargo 빌드·시험 뒤에 (오프라인 cargo metadata, 리눅스 crate만: --filter-platform)
@@ -145,7 +174,7 @@ cargo test --release -- --ignored --nocapture bench   # 분석 모듈만 (순수
   fcitx5-frontend-gtk4, dbus-daemon(ibus는 dconf도)이 깔려 있을 때만 돌고 없으면 건너뛴다. 테스트마다 따로 세션 버스와 입력기 프로그램을 띄워
   한글 모드로 두고(ibus `off-keys=''`, fcitx5 `ShareInputState=All`), 두벌식 `g k s`로 "한"을 조합한 채 ✕·`Ctrl+Enter`·기록 버튼·찾기 칸을 지나
   확정이 reset 안에서 들어와 직접 넣지 않는지 본다. `ime_fcitx_unicode`는 `U+ac00`을 넣지 않는지 본다 (D71, 고치기 전 빌드에서 실패).
-  GNOME Wayland text-input은 여기서 돌릴 수 없다 (CHECKLIST).
+  다른 언어의 입력기(ibus)는 `tests/ime.sh`가 친다 (D68). GNOME Wayland text-input은 여기서 돌릴 수 없다 (CHECKLIST).
 - **통합 테스트 좌표** (라이브 프리뷰 클릭 테스트): 창 기준(`xdotool mousemove --window`)으로 본문 글자는 x=26부터,
   14px 줄의 세로 가운데는 y ≈ 65 + 23.5 × 줄 번호 (Xvfb, 창 관리자 없음, Noto Sans CJK KR). 글꼴·여백·줄 높이를 바꾸면 다시 잴 것.
 - 디버그 스위치: `LMP_LOG_TAGS=1`(로그를 켰을 때 다시 칠할 때마다 버퍼 태그 상태를 남김, `preview_raw_line` 테스트가 씀.
@@ -205,17 +234,18 @@ src/
   update.rs      업데이트 공통: semver, 릴리스 응답, 받는 곳 검사, 설치 기록·확인 상태, curl/wget 실행 (UPD-1~6)
   update_cli.rs  lmp update / --check / --rollback (UPD-1~4)
   sha256.rs      SHA-256 (받은 실행 파일 확인)
-  -- OS 계층 (GTK 없음. 리눅스 밖에서는 컴파일 오류) --
-  platform/mod.rs     원칙과 지키기 시험 (아래)
-  platform/fs.rs      권한 비트·소유자·링크 수·같은 파일, O_NOFOLLOW·O_NONBLOCK 열기, 잠금(flock), 공간 확보(fallocate),
-                      같은 이름이 없을 때만 옮기기(renameat2, 파일은 link 대체·폴더는 확인 뒤 rename), 바이트 → 경로
-  platform/process.rs pid 확인, 시작 시각·좀비·부팅 id(/proc), exec 뒤 지난 시간, exec, 떨어진 자식(이중 fork + setsid),
-                      부모와 함께 끝나는 자식(PR_SET_PDEATHSIG), 자식 출력 기다리기(poll)
-  platform/stdio.rs   닫힌 fd 0·1·2 채우기(D32), fd 1·2를 /dev/null(또는 로그)로 (INT-8)
-  platform/ipc.rs     설정 창 소켓 종류 (지금은 unix 소켓)
-  platform/time.rs    지역 시각 (localtime_r)
-  platform/random.rs  무작위 바이트 (getrandom)
-  platform/dylib.rs   공유 라이브러리 불러오기 (dlopen: libwebp)
+  -- OS 계층 (GTK 없음). platform/unix와 platform/windows가 같은 이름의 함수를 낸다 (D69) --
+  platform/mod.rs     원칙과 지키기 시험 (아래), 이 OS의 쪽을 골라 다시 내보냄
+  platform/*/fs.rs      권한 비트·소유자·링크 수·같은 파일, 링크를 따라가지 않는 열기, 잠금(flock / LockFileEx), 공간 확보,
+                        같은 이름이 없을 때만 옮기기, 바이트 → 경로
+  platform/*/process.rs pid 확인, 시작 시각·부팅 id, exec(윈도우는 자식을 기다림), 떨어진 자식, 부모와 함께 끝나는 자식, 자식 출력 기다리기
+  platform/*/stdio.rs   닫힌 fd 채우기(D32), 표준 출력·오류를 버리는 곳(또는 로그)으로 (INT-8). 윈도우는 Win32 핸들과 C 런타임의
+                        파일 번호를 함께 바꾸고, 시작 메뉴에서 열린 빈 콘솔을 닫는다
+  platform/*/ipc.rs     설정 창 하나만 띄우기의 연결 (unix 소켓 / 루프백 소켓)
+  platform/*/{time,random,dylib,locale,theme}.rs  지역 시각, 무작위 바이트, 공유 라이브러리 불러오기, 사용자 언어, 시스템 어두운 테마
+  platform/unix/mac_prefs.rs      맥 전역 설정 읽기 (언어·어두운 테마)
+  platform/windows/user_env.rs    사용자 환경 변수(HKCU\Environment), 짧은 경로, 올라온 DLL의 위치 (설치용)
+  install.rs            설치·삭제 공통 (선택지·묻기·기록·GTK 버전). install/unix.rs, install/windows.rs가 OS별 내용
   -- GTK 계층 (얇게) --
   ui/mod.rs        Application·창·키 처리·신호·닫기 흐름
   ui/hintbar.rs    안내 줄 (기본/오류/잠깐 알림/기록 패널/경고/정보 상태)
@@ -223,8 +253,8 @@ src/
   ui/checks.rs     시작 뒤 확인: 한글 글꼴, center-new-windows
   ui/launch.rs     설정 창 띄우기(떼어 낸 프로세스), 폴더·파일 열기
   ui/keys.rs       키 이벤트 → Shortcut
-  ui/x11.rs        X11 배치 (포인터 모니터 작업 영역 가운데, 최소 Xlib)
-  ui/platform.rs   메인 루프에 붙는 OS 기능: 종료 신호(SIGTERM·SIGINT·SIGHUP), 소켓 지켜보기, Wayland인지
+  ui/placement.rs  창 크기 맞추기와 가운데 놓기 (WIN-1·2). 자리 옮기기는 ui/x11.rs(X11, 최소 Xlib)와 ui/win32.rs(윈도우), 맥·Wayland는 안 함
+  ui/platform.rs   메인 루프에 붙는 OS 기능: 종료 신호(유닉스 신호 / 콘솔 이벤트), 소켓 지켜보기, Wayland인지
   ui/behavior.rs   TextView 보조 동작 (리스트 이어쓰기, Tab), 편집 상태(EditState)
   ui/ime.rs        입력기 연동: GTK가 고른 모듈 읽기, 위젯마다 조합 상태(Composition), 확정 요청(Settle·settle_then) (5a절)
   ui/history_panel.rs 기록 패널 (HIST-3~6): 검색 창·목록(GtkListView)·읽기 전용 미리 보기·버튼
@@ -243,6 +273,10 @@ examples/fake_portal.rs  테스트용 가짜 xdg-desktop-portal (제품 코드 �
 examples/bench_doc.rs    성능 측정 문서 생성 (제품 코드 아님)
 examples/clip_offer.rs, drag_source.rs  이미지 통합 테스트용 (제품 코드 아님)
 tests/integration.sh     통합 테스트
+tests/ime.sh             ibus의 실제 입력기로 치는 테스트 (D68)
+tests/native.py          맥·윈도우의 실제 화면에서 하는 테스트 (D69)
+tools/package_windows.py 윈도우 묶음(zip) 만들기
+build.rs, data/lmp.ico   윈도우 실행 파일의 아이콘과 버전 정보
 tests/theme_portal.sh    테마 따라가기 테스트
 tests/perf.sh            입력 지연 측정 (NFR-3)
 data/lmp.desktop, data/lmp.svg   WIN-8
@@ -252,11 +286,12 @@ data/lmp.desktop, data/lmp.svg   WIN-8
 예를 들어 "저장에 실패하면 창을 닫을지, 어떤 코드로 끝낼지, 무엇을 기록할지"는 모두 `session::Session::close`가 정하고
 `ui`는 그 결과(`CloseOutcome::Exit(code)` / `Stay { message }`)대로 창을 닫거나 안내 줄을 바꾼다.
 
-원칙 2: **OS 호출은 `platform/`(GTK 없음)과 `ui/platform.rs`(메인 루프·디스플레이)에만 둔다.** `libc`, `std::os::*`,
-`glib_unix`, `/proc`·`/dev/null` 경로, GDK 디스플레이 형식 이름을 다른 제품 코드에서 쓰지 않는다 (`ui/x11.rs`의 `gdk4_x11`만 예외).
+원칙 2: **OS 호출은 `platform/`(GTK 없음)과 `ui/platform.rs`·`ui/x11.rs`·`ui/win32.rs`(메인 루프·디스플레이)에만 둔다.** `libc`, `std::os::*`,
+`glib_unix`, `windows_sys`, `/proc`·`/dev/null` 경로, GDK 디스플레이 형식 이름을 다른 제품 코드에서 쓰지 않는다.
 단위 시험 `platform::tests::os_calls_stay_in_platform`이 `src/` 전체를 훑어 지킨다 (시험 코드 `mod tests`와 주석은 뺌).
 권한은 유닉스 모드 숫자로 주고받고(`create_mode(0o600)`, `platform::fs::mode`), 호출하는 쪽의 규칙(0700·0600, 원래 권한 유지)은 그대로 둔다.
-macOS·Windows를 지원하게 되면 이 두 곳에 그 OS의 구현을 더한다. 지금은 리눅스(GNOME Wayland, X11)만 되고 그 밖에서는 컴파일되지 않는다.
+윈도우에는 유닉스 권한이 없어 이 숫자를 무시한다 (사용자 폴더의 권한을 물려받는다). 글꼴 이름·문구처럼 호출이 아닌 차이는 그 모듈 안에서 `cfg!`로 고르고,
+시험할 수 있게 OS를 인자로 받는 함수로 나눈다 (`theme::Fonts::for_script`, `shortcut::shown_on`).
 
 원칙 3: **입력기에 닿는 코드는 `ime.rs`(규칙, GTK 없음)와 `ui/ime.rs`(위젯)에만 둔다.** `preedit-changed`, `reset_im_context`,
 `IMContext`·`IMMulticontext`, `GTK_IM_MODULE`을 다른 제품 코드에서 쓰지 않고 `ui::ime::Composition`을 거친다.
@@ -401,13 +436,19 @@ GTK 설정 `gtk-im-module` → 깔린 모듈 차례로 고른다 (ibus-gtk4가 �
   - `commit_wait()`: reset 뒤 확정을 기다리는 최대 시간 (기본 `COMMIT_WAIT` 150ms. 확정이 들어오면 그때 끝나므로 reset 안에서 확정하는 입력기는 기다리지 않는다).
   - `is_entry_sequence()`: 글자가 아니라 입력 과정인 조합 문자열 (D32, D71). 확정되지 않고 지워져도 직접 넣지 않고, 찾기·기록 검색어에도 끼우지 않는다
     (`Composition::typed_preedit`). GTK 기본 입력기·ibus는 `u` + 16진수, fcitx5는 그것과 `U+` + 16진수(unicode 애드온), Wayland·모르는 모듈은 둘 다.
-  - 구현 `GtkSimple`·`IBus`·`Fcitx`·`WaylandTextInput`·`Other`. `for_module(GTK 모듈 이름)`으로 고르고, 모르는 모듈(kime·uim 등)은 `Other`(아는 규칙을 모두 씀).
+  - `takes_keys()`: 조합 중에 표 키(`Enter`·`Tab`·화살표)를 입력기에 먼저 보일 것인가 (D68). GTK 기본 입력기는 아니다 (모르는 키를 삼킨다).
+  - 구현 `GtkSimple`·`IBus`·`Fcitx`·`WaylandTextInput`·`Quartz`(macOS)·`WindowsIme`·`Other`. `for_module(GTK 모듈 이름)`으로 고르고, 모르는 모듈(kime·uim 등)은 `Other`(아는 규칙을 모두 씀).
 - `ui/ime.rs` (GTK):
   - `current()`: 처음 조합이 시작될 때 그 위젯의 키 컨트롤러에 붙은 입력기 문맥(`EventControllerKey::im_context`, GtkTextView·GtkText가 붙여 둔다)에서
     GTK가 고른 모듈 이름을 한 번 읽어 규칙을 정한다. 로그 "입력기: fcitx5 (GTK 모듈 fcitx)". 그 전에는 `Other`.
   - `Composition`: 위젯 하나(편집 영역, 찾기 칸 둘, 기록 검색 창)의 조합 문자열과 확정 횟수. 편집 영역은 버퍼 넣기 가운데 프로그램이 넣은 것
     (`EditState::suppress`·`programmatic`)을 빼고, 칸은 칸에 들어온 글자(`insert-text`)를 센다. 다른 모듈은 `connect_changed(|바뀌기 전 조합 중, 지금 문자열|)`로 듣는다
     (라이브 프리뷰의 조합 중 다시 칠하기 멈춤·조합 배경, 경로 자동 완성, 찾기·기록 검색어).
+    위젯에 들어가려는 글자를 먼저 보고(`inserting`) 두 번 온 확정을 막는다 (D68): 확정한 뒤 조합 글자를 지우라고 알리지 않는 입력기
+    (ibus의 libpinyin·Unikey)는 그 글자가 화면에 남고, 다음 reset 때 ibus 모듈이 한 번 더 확정한다. 그래서 확정한 글자를 기억했다가 같은 것이
+    또 오면 버리고, 60ms 뒤에도 남아 있으면 지운다. `composing()`은 화면에 조합 글자가 있는가(다시 칠하기), `uncommitted()`·`pending()`은
+    아직 확정하지 않은 것이 있는가(닫기·키 처리)다. 이 처리기는 다른 `insert-text` 처리기보다 먼저 붙인다 (`behavior::attach_ime`).
+    `offer_key`는 조합 중 표 키를 입력기에 먼저 보이고, `picking_candidate`는 한글이 아닌 조합 중(후보 고르기에 `Tab`·↑·↓를 쓸 수 있음)인지 알린다.
   - `Settle`(`begin_settle` → `committed`·`expired` → `finish`)과 그것을 타이머로 돌리는 `settle_then`: reset → `commit_wait`까지 10ms마다 확정을 기다림 →
     안 오면 조합 문자열을 직접 넣기. 편집 영역(넣기·기록 패널·경로 넣기 D43 ③·⑪), 찾기 칸(18절), 닫기(5절, 이미지 저장 기다리기와 같은 타이머)가 같은 절차를 쓴다.
     편집 영역은 기다림이 끝나도 조합이 남아 있으면 그래도 넣고(EXIT-9), 칸은 넣지 않고 넘어간다. 시험용 장치 `LMP_TEST_LATE_COMMIT_MS`도 여기 있다 (편집 영역 reset 뒤 늦은 확정 흉내).
@@ -423,10 +464,13 @@ GTK 설정 `gtk-im-module` → 깔린 모듈 차례로 고른다 (ibus-gtk4가 �
 | 확정과 조합 지우기 차례 | 지우기 → 확정 | 확정 → 지우기 (다음 음절이면 바로 다음 조합) | 없음 |
 | `Ctrl`을 누르는 순간 | 확정 (단축키보다 먼저) | 확정 | 없음 |
 | `Enter`·`Space`·방향키·클릭 | 확정한 뒤 키 처리 | 같음 | 없음 |
-| 찾기 칸 reset (`select_region`) | 확정 | 확정 | 지움 |
+| 찾기 칸 reset (입력기 문맥에 바로) | 확정 | 확정 | 지움 |
 | 유니코드 입력 중 문자열 (`Ctrl+Shift+U`) | 조합 문자열로 오지 않음 (ibus 유니코드 입력은 패널·이모지 확장이 맡는데 끄고 재서 확인하지 못함) | `U+ac00` (reset 때 지움) | `uac00` |
 
-- 확정 판정(`Settle::committed`)은 "확정 횟수가 늘었고 조합 중이 아님"이라 차례에 기대지 않는다. 다만 찾기·기록 검색어는 그사이 잠깐 틀린 값으로 한 번 더 걸러진다
+- macOS(`quartz`)는 reset 안에서 확정 → 조합 지우기, Windows(`ime`, IMM32)는 조합을 취소만 하고 확정하지 않는다 (GTK 4.24 소스에서 확인.
+  실제 입력기로는 CHECKLIST M3·W4). Windows에서는 `commit_wait`를 기다린 뒤 조합 문자열을 직접 넣는다.
+- ibus의 다른 엔진(kkc·libpinyin·Unikey)은 `tests/ime.sh`로 친다: libpinyin·Unikey는 확정한 뒤 조합 글자를 지우라고 알리지 않는다.
+- 확정 판정(`Settle::committed`)은 "확정 횟수가 늘었고 확정하지 않은 조합이 없음"이라 차례에 기대지 않는다. 다만 찾기·기록 검색어는 그사이 잠깐 틀린 값으로 한 번 더 걸러진다
   (ibus는 빈 조합 + 확정 전 칸 글, fcitx5는 확정한 칸 글 + 지우기 전 조합. 바로 다음 신호에서 맞는 값으로 다시 거른다).
 - ibus-hangul·fcitx5-hangul은 `Ctrl`을 누르는 순간 확정하므로 `Ctrl+Enter`·`Ctrl+R`·`Ctrl+O` 같은 단축키는 조합 중 상태를 보지 않는다.
   확정 절차가 실제로 도는 것은 마우스(✕·상단 바 버튼·목록 클릭)와, 수식키에 확정하지 않는 입력기에서다.
@@ -1795,7 +1839,7 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
 - **붙여넣기**: 칸에 글자 없는 클립보드(그림·파일만)는 넣지 않고 경고 알림 "찾기 칸에는 글자만 붙여 넣을 수 있어요.".
 - **칸에서 조합 중 닫기·모드 바꾸기** (`FindBar::settle_then`): 포커스를 옮기기 전에 칸의 조합을 칸에 확정한다. GNOME Wayland text-input은
   늦게 온 확정을 그때 포커스가 있는 위젯에 넣으므로(D43 ⑪) 그냥 닫으면 선택된 지금 결과를 조합 글자로 덮어쓴다. GtkText는 공개 reset이 없어
-  커서 자리를 다시 고르는 것(`select_region(pos, pos)`)으로 입력기를 reset하고(ibus·fcitx5 GTK 모듈에서 확정함을 확인, 5a절),
+  키 컨트롤러에 붙은 입력기 문맥을 바로 reset하고(5a절),
   `commit_wait`(150ms)까지 칸에 확정이 들어오기를 기다린다 (편집 영역과 같은 `ui::ime::settle_then`, 칸의 `Composition`).
   안 들어오면(확정하지 않고 지우는 입력기) 조합 문자열을 칸에 직접 넣는다(유니코드 입력 문자열은 빼기, D32). 기다리는 동안 다른 닫기·모드 요청은 버리고,
   기록 열기는 이것과 편집 영역 확정(`image_input.settle_then`)을 차례로 기다린다. 버튼([바꾸기]·[모두 바꾸기])은 포커스를 가져가지 않으므로
@@ -2106,17 +2150,21 @@ Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다.
 
 ```
 src/cli.rs       실행 모드 판별(편집/설정/설치/삭제/도움말/버전), --help 문구, 터미널 출력이 허용되는 모드 처리
-src/install.rs   --install / --uninstall (순수 함수: 경로, 표식 블록 추가·삭제, .desktop 내용, 버전 비교 + 실행부)
+src/install.rs   --install / --uninstall 공통 (선택지, 묻기, 안전한 쓰기, 설치 기록, 버전 비교, --purge)
+src/install/unix.rs     리눅스·맥 (경로, 표식 블록 추가·삭제, .desktop 내용, GNOME, 실행부)
+src/install/windows.rs  윈도우 (묶음 복사, 사용자 환경 변수, 시작 메뉴, 쓰고 있는 파일, D69)
 src/fallback.rs  화면 없을 때 대체 에디터 exec (INS-6)
 tests/install.sh        설치·삭제·대체 에디터 통합 테스트 (화면 필요 없음, 임시 HOME, 가짜 gsettings·vi)
 tests/gtk_min_version.py 실행 파일이 부르는 GTK·GLib·Pango 함수의 도입 버전 (INS-5)
-.github/workflows/ci.yml       push·PR: fmt, clippy -D warnings, test, 릴리스 버전 시험, 최소 GTK 확인, install.sh, integration.sh(Xvfb)
+.github/workflows/ci.yml       push·PR: fmt, clippy -D warnings, test, 릴리스 버전 시험, 최소 GTK 확인, install.sh, integration.sh(Xvfb), ime.sh.
+                               macOS·Windows 잡: clippy, test, tests/native.py, 화면과 실행 파일 아티팩트 (D69)
 .github/workflows/labeler.yml  PR(pull_request): 커밋 메시지(Conventional Commits, AGENTS.md)로 릴리스 라벨 하나 붙이기 (D52·D53·D54)
 .github/workflows/bump.yml     "릴리스 만들기"(PR을 합친 커밋의 CI 성공 뒤 자동, 또는 수동): plan 잡(읽기 권한) 합쳐진 PR의 라벨로 자리 정하기 →
                                release 잡 새 버전 계산 → 버전 커밋·주석 태그 → 한 번에 push → release.yml을 태그 ref로 실행 (D48·D51).
                                릴리스하지 않을 때(모두 release:none) site/가 바뀌었으면 site 잡이 pages.yml 실행 (D53)
-.github/workflows/release.yml  v* 태그(push 또는 bump.yml의 실행): build 잡(읽기 권한) 버전 확인 → 시험 → release 빌드 → 아티팩트(+ 릴리스 노트),
-                               publish 잡(쓰기 권한, gh만) 출처 증명 → 초안에 lmp-x86_64-linux + .sha256 → (draft가 아니면) 공개,
+.github/workflows/release.yml  v* 태그(push 또는 bump.yml의 실행): check 잡 태그 ref 확인 → build·build-macos·build-windows 잡(읽기 권한, 나란히) 시험 → release 빌드 →
+                               아티팩트(build는 버전 확인과 릴리스 노트도),
+                               publish 잡(쓰기 권한, gh만) 출처 증명 → 초안에 자산 셋과 저마다의 .sha256 → (draft가 아니면) 공개,
                                site 잡 (Latest로 공개했으면) pages.yml 실행
 .github/workflows/pages.yml    홍보 페이지 배포: release.yml이 부름(태그의 site/), 또는 수동
 .github/pull_request_template.md  PR 본문 양식 (커밋 규칙·릴리스 노트 안내)
@@ -2162,6 +2210,25 @@ tests/release_version_test.py  위 스크립트 시험 (unittest, 진짜 Cargo.t
   (설치 모드는 GTK를 초기화하지 않는다). `gsettings`가 없거나 스키마가 없으면 안내만.
 - 질문은 `isatty(0)`일 때만 읽는다. `--yes`는 모두 예, 터미널이 아니면 모두 아니요(안내만). 답은 `y`/`yes`/`예`/`네`/`ㅛ`.
 - 설치·삭제 모드에서는 모르는 옵션을 오류(코드 2)로 본다 (사람이 직접 치는 명령이라서. 편집 모드의 INT-9와 다름).
+
+### 맥의 설치 (D69)
+
+리눅스와 같은 코드(`install/unix.rs`)에서 `.desktop`·아이콘·GNOME 확인만 뺀다. 셸 줄의 화면 판단은 `[ -z "$SSH_CONNECTION" ]`이고,
+bash는 맥 터미널이 로그인 셸로 띄우므로 `~/.bash_profile`(없으면 있는 `~/.bash_login`·`~/.profile`, 셋 다 없으면 `~/.bash_profile`)에 넣는다.
+
+### 윈도우의 설치 (D69)
+
+- 자리: `%LOCALAPPDATA%\Programs\lmp`의 `bin\lmp.exe`, `bin\lmp-notepad.exe`(복사본), `cmd\lmp.cmd`, 묶음의 DLL·데이터.
+  묶음에서 실행했는지는 실행 파일의 폴더 이름이 `bin`이고 그 위에 `lmp-files.txt`가 있는지로 본다. 목록에 적힌 파일만 복사하고
+  (`..`·절대 경로는 버림), 목록도 설치 자리에 남겨 다음 설치가 빠진 파일을 지우고 삭제가 그 파일만 지운다.
+  묶음이 아니면(`cargo install`) 실행 파일만 복사하고, GTK DLL이 어느 폴더의 것인지와 그 폴더가 `PATH`에 있어야 한다는 것을 알린다.
+- 쓰고 있는 exe·DLL: 윈도우는 덮어쓰기와 지우기를 막지만 이름 바꾸기는 된다. `<설치 자리>\.old-<pid>`로 옮기고 새것을 쓴다.
+  설치·삭제를 시작할 때 `.old-*`를 지운다(아직 쓰고 있으면 남음). 삭제는 자기 자신도 옮기므로, 떨어진 `cmd.exe`가 2초쯤 뒤 그 폴더를 지운다.
+- 환경 변수는 `HKCU\Environment`를 직접 읽고 쓴다 (`setx`는 1024자에서 자른다). `PATH`의 형식(`REG_EXPAND_SZ`)과 `%이름%`은 풀지 않고 그대로 두고,
+  바꾼 뒤 `WM_SETTINGCHANGE`를 보내 새 터미널이 바로 읽게 한다. 삭제는 우리 `VISUAL`일 때만 지우고 `PATH`에서는 우리 폴더만 뺀다.
+- `VISUAL` 값은 `/`를 쓰고, 폴더 경로에 빈칸이 있으면 8.3 짧은 이름으로 바꾼다 (`GetShortPathNameW`. 드라이브가 짧은 이름을 만들지 않으면
+  긴 경로 그대로다: 그때는 빈칸에서 값을 자르는 CLI에서 뜨지 않는다).
+- 시작 메뉴 항목(`.lnk`)은 윈도우에 든 PowerShell의 `WScript.Shell`로 만든다. 못 만들어도 설치는 성공이다.
 
 ### Claude Code의 에디터 판별 (D50)
 
@@ -2231,13 +2298,15 @@ tests/release_version_test.py  위 스크립트 시험 (unittest, 진짜 Cargo.t
 - `--settings`는 화면이 없으면 stderr 한 줄 + 코드 1. `--install`·`--uninstall`·`--help`·`--version`은 그대로 동작 (D29: SSH로 설치).
   화면이 없으면 설치는 GNOME `center-new-windows` 확인(gsettings 질문·실행)만 건너뛰고 한 줄 알린다 (세션 D-Bus가 없을 수 있어서.
   `XDG_CURRENT_DESKTOP`과 상관없이, `--no-gnome`이면 알림도 없음). 통합 테스트 `headless_install`.
+- 맥·윈도우에서는 `SSH_CONNECTION`이 비어 있지 않으면 화면이 없는 것으로 본다 (D69). 윈도우는 `sh`와 exec가 없어 `LMP_FALLBACK_EDITOR`를
+  낱말로 나눠(큰따옴표 안의 빈칸은 그대로) 바로 실행하고 끝나기를 기다려 그 종료 코드로 끝난다. 기본은 `edit`.
 - 편집 모드 출력 금지(INT-8)의 예외: 이 경로의 오류 문구는 화면이 없을 때만 나온다 (창을 띄울 수 없으니 알릴 곳이 터미널뿐).
 
 ### 테스트
 
 ```sh
 cargo build --release
-tests/install.sh                  # 43개 (업데이트 23개 포함, 끝에 "통과 N, 실패 N, 건너뜀 N"). 대화형 질문은 util-linux `script`로 의사 터미널을 만들어 확인
+tests/install.sh                  # 44개 (업데이트 23개 포함, 끝에 "통과 N, 실패 N, 건너뜀 N"). 대화형 질문은 util-linux `script`로 의사 터미널을 만들어 확인
 tests/install.sh fallback_exec    # 일부만, KEEP=1이면 임시 폴더를 남김
 tests/gtk_min_version.py -v       # 버전별 함수 목록
 actionlint .github/workflows/*.yml
@@ -2249,6 +2318,9 @@ actionlint .github/workflows/*.yml
 - exec 확인: 백그라운드로 띄운 lmp의 pid를 잡고, 0.5초 뒤 `/proc/<pid>/exe`가 lmp가 아니며 가짜 에디터가 그 pid이거나
   그 자식인지 본다. 반복 확인은 `LMP_FALLBACK_EDITOR`가 lmp 자신인 경우와 lmp를 포크해서 부르는 스크립트인 경우.
 - CI의 `ubuntu-24.04` 러너는 root가 아니다. `tests/integration.sh`는 그 경우 `setpriv` 없이 돈다.
+- 맥·윈도우: `tests/native.py window`(창·키·클립보드·이미지·표준 출력·설정 창·대체 에디터)와 `tests/native.py install`(설치·삭제, 윈도우는
+  창이 떠 있는 채로 다시 설치). 키보드·마우스·클립보드를 진짜로 쓰므로 보통 CI에서 돌린다. 윈도우 시험은 MSYS2 밖에서 푼 묶음으로 해서
+  빠진 DLL이 있으면 실패한다. CI 실행의 아티팩트 `macos`·`windows`에 화면과 실행 파일이 7일 동안 남는다.
 
 ### 릴리스
 
@@ -2256,7 +2328,11 @@ PR을 합치면 릴리스한다 (D51). PR마다 릴리스 종류 라벨 `release
 **정확히 하나**가 붙는다. 라벨은 라벨러(`labeler.yml`)가 PR의 커밋 메시지로 정한다 (D52, 규칙은 [`AGENTS.md`](../AGENTS.md)).
 라벨 없이 합쳐진 PR(라벨러가 실패했거나 포크 PR)은 합칠 때 `bump.yml`이 그 PR의 커밋 메시지로 정한다 (D54).
 라벨이 붙은 PR을 사람이 합치는 것이 외부 공개 확인이다 (D27). `release:none` PR(문서·CI·시험 등, 내려받는 프로그램이 그대로)만으로는,
-그리고 기본 브랜치에 PR 없이 push한 커밋만으로는 릴리스하지 않는다 (D53). 1.0 전에는 major도 minor만큼 올린다 (D53). aarch64는 아직 없다.
+그리고 기본 브랜치에 PR 없이 push한 커밋만으로는 릴리스하지 않는다 (D53). 0.x에서도 major는 major다 (0.4.1 → 1.0.0, D70).
+
+올리는 자산 (D69): `lmp-x86_64-linux`, `lmp-aarch64-macos`, `lmp-x86_64-windows.zip`과 저마다의 `.sha256`. 이름은 `src/update.rs`의 `ASSET`,
+`release.yml` publish 잡의 `ASSETS`, README·홍보 페이지의 주소가 같아야 한다. 셋 가운데 하나라도 빌드·시험이 실패하면 아무것도 올리지 않는다.
+리눅스 aarch64, 맥 Intel, 윈도우 ARM64는 없다.
 
 - 라벨러: PR을 열거나 push하거나 누가 라벨을 바꿀 때 돈다 (`pull_request`, D54). PR의 커밋(`pulls/<번호>/commits`, 250개까지,
   합치기 커밋은 뺌)마다 제목을 Conventional Commits로 읽어 주요 변경(type 뒤 `!` 또는 꼬리말 `BREAKING CHANGE:`) major,
@@ -2278,7 +2354,6 @@ PR을 합치면 릴리스한다 (D51). PR마다 릴리스 종류 라벨 `release
   기본 브랜치의 스크립트로 라벨러와 같이 분류한다 (`--commits-dir`, 잡 요약에 "라벨 없음: 커밋 메시지로 정함", D54).
   라벨이 여러 개이거나, 라벨이 없는데 커밋 메시지도 규칙에 맞지 않는 PR이 하나라도 있으면 그 번호를 알리고 멈춘다:
   그 PR의 라벨을 하나만 남기거나 붙인 뒤 수동 실행(bump `auto`). 커밋이 300개를 넘으면 수동으로 고른다.
-  1.0 전(마지막 태그가 `v0.x`이거나 아직 없음)에는 major를 minor로 바꿔 올린다 (`--last-tag`, 잡 요약에 적음).
 - 릴리스하지 않을 때: PR이 모두 `release:none`이거나 PR이 없으면 알리고 끝난다. 그때 마지막 릴리스 태그 뒤 `site/`(`site/tools` 빼고)가
   바뀌었으면 site 잡(`actions: write`만)이 `pages.yml`을 tag 없이 기본 브랜치에서 실행해 그 끝의 `site/`를 올린다. 마지막 릴리스 뒤에
   합친 PR이 모두 `release:none`이라 페이지에 릴리스되지 않은 기능 설명이 들어가지 않는다. 그 사이 새 커밋이 합쳐졌으면 그 실행에 맡긴다.
@@ -2286,9 +2361,9 @@ PR을 합치면 릴리스한다 (D51). PR마다 릴리스 종류 라벨 `release
   (가장 큰 자리 한 번). `concurrency`로 두 실행이 겹치지 않고, 기다리던 실행이 새 실행에 밀려 취소돼도 빠지는 PR이 없다.
   CI가 실패하거나 취소된 커밋은 릴리스하지 않는다.
 - 수동: **Actions → 릴리스 만들기 → Run workflow**, 기본 브랜치. `bump` = `auto`(위와 같은 계산, 기본)·`patch`·`minor`·`major`(라벨을 보지 않음).
-  `draft`·`dry_run`은 수동에서만. 1.0.0은 여기서 `major`로 낸다 (수동 `major`는 1.0 전에도 major). `auto`인데 릴리스할 PR이 없으면 오류로 끝난다.
+  `draft`·`dry_run`은 수동에서만. `auto`인데 릴리스할 PR이 없으면 오류로 끝난다.
 - 새 버전 = 정확히 `vX.Y.Z` 모양인 태그 가운데 가장 높은 것(숫자로 비교: `v0.10.0` > `v0.9.3`, `v1.0.0-rc.1` 같은 다른 모양은 무시,
-  없으면 0.0.0)을 그 자리만큼 올린 값. 수동으로 고른 major는 0.x에서도 1.0.0으로 간다.
+  없으면 0.0.0)을 그 자리만큼 올린 값. major는 0.x에서도 1.0.0으로 간다.
 - 멈추는 경우 (잡 로그에 이유, 자동이면 알림만 남기고 성공으로 끝나는 것은 *): 기본 브랜치가 아닌 곳에서 실행, 실행한 커밋 뒤로 브랜치가 움직임*,
   실행한 커밋이 이 워크플로가 만든 릴리스 커밋이거나 이미 `vX.Y.Z` 태그가 붙음*, 그 커밋의 CI(push) 실행이 없거나 아직 실행 중이거나 성공이 아님,
   합쳐진 PR이 없거나 모두 `release:none`*, 라벨이 여러 개인 PR이나 라벨이 없는데 커밋 메시지도 규칙에 맞지 않는 PR, 새 태그가 이미 있음, 새 버전이 Cargo.toml 버전보다 낮음, 홍보 페이지·요구사항의 최신 릴리스 표시를 못 찾음,
@@ -2315,12 +2390,13 @@ PR을 합치면 릴리스한다 (D51). PR마다 릴리스 종류 라벨 `release
   `-f tag=vX.Y.Z`로 실행해 그 태그의 `site/`를 올린다 (페이지가 받을 수 있는 최신 릴리스와 같게, 최신 릴리스 표시는 릴리스 커밋이 바꿔 둠).
   `release:none` PR만 합쳤으면 위 "릴리스하지 않을 때"처럼 `bump.yml`의 site 잡이 기본 브랜치 끝의 `site/`를 올린다.
   github-pages 환경의 배포 규칙이 기본 브랜치를 허용해야 한다. 직접 돌릴 때 tag를 비우면 실행한 브랜치 끝의 `site/`.
-- `release.yml`의 올리기: 늘 초안으로 먼저 만들고(이미 초안이면 본문을 새로 쓰고 `--clobber`) 두 파일과 출처 증명을 붙이고 파일 목록을 확인한 뒤,
+- `release.yml`의 올리기: 늘 초안으로 먼저 만들고(이미 초안이면 본문을 새로 쓰고 `--clobber`) 자산 셋·`.sha256` 셋과 출처 증명을 붙이고 파일 목록이 이 여섯과 같은지 확인한 뒤,
   `workflow_dispatch`이고 `draft`가 꺼져 있을 때만 `gh release edit vX.Y.Z --draft=false`로 공개. 공개된 릴리스에 파일이 빠지는 일이 없다.
   Latest는 이 태그가 원격의 정확한 `vX.Y.Z` 태그(`git ls-remote`, 같은 정규식) 가운데 가장 높을 때만 `--latest`, 아니면 `--latest=false`
   (`lmp update`는 releases/latest만 보므로 옛 버전을 나중에 공개해도 Latest를 빼앗지 않게).
 - 올리기 전에 출처 증명을 `lmp update`와 똑같이 확인한다 (`src/update_cli.rs` `verify_attestation`과 같은 인자):
-  `GH_HOST=github.com gh attestation verify dist/lmp-x86_64-linux --repo <저장소> --cert-identity https://github.com/<저장소>/.github/workflows/release.yml@refs/tags/<태그>`.
+  (자산마다)
+  `GH_HOST=github.com gh attestation verify dist/<자산> --repo <저장소> --cert-identity https://github.com/<저장소>/.github/workflows/release.yml@refs/tags/<태그>`.
   실패하면 올리지도 공개하지도 않는다. 인증서 신원이 태그 ref가 아니면(브랜치에서 돌린 경우 등) 여기서 막힌다.
   이미 공개된 릴리스면 실패한다.
 - push는 됐는데 Release 실행 요청이 끝내 실패하면 잡이 오류로 끝나며 복구 방법을 알린다: 릴리스 만들기를 다시 돌리지 말고
@@ -2358,7 +2434,7 @@ PR을 합치면 릴리스한다 (D51). PR마다 릴리스 종류 라벨 `release
 - 액션은 커밋 SHA로 고정하고 옆에 태그를 주석으로 둔다. SHA는 `git ls-remote https://github.com/<owner>/<action> refs/tags/<tag> 'refs/tags/<tag>^{}'`로
   확인한다 (annotated 태그면 `^{}` 쪽 커밋). `dtolnay/rust-toolchain`은 태그가 없어 master 커밋을 고정하고 `toolchain: 1.97.0`으로
   버전을 고정한다 (로컬 `rustc --version`과 같게). 올릴 때는 같은 방법으로 새 SHA를 확인하고 `actionlint`로 검사한다.
-  지금 고정: checkout v7.0.1, upload-artifact v7.0.2, download-artifact v8.0.2, attest-build-provenance v4.2.2, rust-cache v2.9.3,
+  지금 고정: checkout v7.0.1, upload-artifact v7.0.2, download-artifact v8.0.2, attest-build-provenance v4.2.2, rust-cache v2.9.3, setup-msys2 v2.35.0,
   configure-pages v6.0.0, upload-pages-artifact v5.0.1, deploy-pages v5.0.1 (세 Pages 액션은 가벼운 태그라 태그가 곧 커밋).
 - 받는 사람 확인: `gh attestation verify lmp-x86_64-linux --repo <owner>/<repo>`. sha256 파일은 같은 곳에서 받으므로 전송 중 손상 확인용이다 (README).
 
@@ -2427,7 +2503,9 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
 - 기록이 없으면(이 기능 전 설치) 짐작하고 근거를 출력한다: 실행 파일이 cargo 설치 폴더(아래)에 있음, 또는
   `$CARGO_INSTALL_ROOT/bin`·`$CARGO_HOME/bin`·`~/.cargo/bin`에 있음 → cargo / `~/.local/bin/lmp`가 `~/.cargo/bin/lmp`와 같은 내용
   → cargo / 그 밖에는 이 실행 파일의 빌드 방식.
-- `release`: 최신 공개 릴리스의 `lmp-x86_64-linux`(+ `.sha256`)를 받아 `~/.local/bin/lmp`를 바꾼다. x86_64가 아니면 안내.
+- `release`: 최신 공개 릴리스의 `update::ASSET`(리눅스 `lmp-x86_64-linux`, 맥 `lmp-aarch64-macos`, + `.sha256`)를 받아 `~/.local/bin/lmp`를
+  바꾼다. CPU가 `update::ASSET_ARCH`와 다르면 안내. 윈도우는 새 버전을 확인한 뒤 새 묶음(또는 cargo)으로 다시 설치하는 방법만 알리고 1로 끝난다
+  (`update_cli::say_windows_steps`, D69).
 - `cargo`: `cargo install --git https://github.com/kost0806/let-me-prompt --tag <최신 태그> --locked --force --quiet --root <설치 폴더>`
   (기준과 다른 점: `--tag`를 붙여 기본 브랜치 끝이 아니라 비교한 그 릴리스를 빌드한다. `--quiet`는 진행 출력(Compiling …)과 경고를 숨기고
   오류만 남긴다, D62. 실패하면 이 명령과 `--root`를 고른 근거를 안내에 붙인다). `cargo`는 PATH 또는 cargo bin 폴더에서

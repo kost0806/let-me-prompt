@@ -22,11 +22,15 @@ mod ime;
 mod keys;
 mod launch;
 mod path_complete;
+mod placement;
 mod platform;
 mod preview;
 pub mod settings;
 mod table_tools;
 mod textview;
+#[cfg(windows)]
+mod win32;
+#[cfg(target_os = "linux")]
 mod x11;
 
 use std::cell::{Cell, RefCell};
@@ -58,9 +62,15 @@ const IMAGE_SAVE_WAIT: Duration = Duration::from_secs(2);
 const IMAGE_SAVING_NOTICE: &str = "이미지·파일을 넣는 중이에요. 잠시 뒤 다시 닫아 주세요.";
 /// 편집 뒤 이만큼 입력이 없으면 복구 초안을 갱신한다 (D30).
 const DRAFT_IDLE: Duration = Duration::from_secs(2);
-/// CFG-4 경고 문장. 이 경고가 뜨는 상황에서는 한글이 네모(□)로 보이므로 읽을 수 있는 영어를 앞에 둔다.
+/// CFG-4 경고 문장. 이 경고가 뜨는 상황에서는 한글이 네모(□)로 보일 수 있으므로 읽을 수 있는 영어를 앞에 둔다.
 /// 뒤의 한글은 시안 문장 그대로.
-const KOREAN_FONT_WARNING: &str = "No Korean font found. Set [appearance] font in config.toml · 한글 글꼴을 찾지 못했어요. 설정 파일에서 글꼴을 지정하세요.";
+fn font_warning(script: crate::locale::Script) -> String {
+    format!(
+        "No {} font found. Set [appearance] font in config.toml · {} 글꼴을 찾지 못했어요. 설정 파일에서 글꼴을 지정하세요.",
+        script.english_name(),
+        script.name()
+    )
+}
 /// 시스템 테마(포털) 응답을 기다려 창 표시를 미루는 최대 시간.
 const THEME_WAIT: Duration = Duration::from_millis(50);
 /// 설정 파일 변경 신호를 받고 이만큼 더 신호가 없으면 다시 읽는다 (SET-7: 한 번 저장에 신호가 여럿 온다).
@@ -310,6 +320,7 @@ impl Editor {
         window.add_css_class("lmp");
         // WIN-8: .desktop 파일(lmp.desktop)이 설치되어 있으면 그 아이콘을 쓴다.
         window.set_icon_name(Some("lmp"));
+        platform::attach(app, &window);
         // WIN-3/9: 기본 크기 = 기억한 마지막 크기(설정에서 켰을 때) 또는 설정의 기본 창 크기.
         let wanted = if cfg.remember_size {
             remembered_size_file()
@@ -320,8 +331,8 @@ impl Editor {
             (cfg.width, cfg.height)
         };
         // WIN-1/2: X11이면 포인터가 있는 모니터 작업 영역 가운데, 크기는 작업 영역에 맞춘다.
-        // §6.2, D7: Wayland에서는 위치·부모 창을 지정하지 않는다 (x11::prepare가 크기만 맞춤).
-        let size = x11::prepare(window.upcast_ref(), wanted);
+        // §6.2, D7: Wayland에서는 위치·부모 창을 지정하지 않는다 (placement::prepare가 크기만 맞춤).
+        let size = placement::prepare(window.upcast_ref(), wanted);
         window.set_default_size(size.0, size.1);
         crate::logging::log(&format!(
             "창 크기 {}x{} (요청 {}x{})",
@@ -331,7 +342,7 @@ impl Editor {
         let sc = &cfg.shortcuts;
         let (topbar, buttons) = build_topbar(
             &session.borrow().display_name(),
-            &history_tip(false, &sc.open_history.to_string()),
+            &history_tip(false, &sc.open_history.label()),
             &file_tip(&cfg),
         );
         window.set_titlebar(Some(&topbar));
@@ -360,7 +371,7 @@ impl Editor {
         edit_area.set_child(Some(&scroll));
 
         let hint = HintBar::new();
-        hint.set_shortcuts(&sc.save_close.to_string(), &sc.discard_close.to_string());
+        hint.set_shortcuts(&sc.save_close.label(), &sc.discard_close.label());
         // HIST-3: 기록 패널은 편집 영역 자리에 뜬다. 패널은 처음 열 때 만들어 이 자리에 넣는다 (HIST-8).
         let stack = gtk::Stack::new();
         stack.set_transition_type(gtk::StackTransitionType::None);
@@ -382,6 +393,7 @@ impl Editor {
         state.suppress.set(false);
         buffer.place_cursor(&buffer.end_iter()); // 시나리오 4: 커서는 문서 끝
 
+        behavior::attach_ime(&view, &state);
         // 라이브 프리뷰는 behavior보다 먼저 붙인다 (insert-text 처리 순서, preview.rs 참고).
         let mode = crate::markdown::file_mode(session.borrow().file_path());
         // `LMP_PREVIEW=off`: 라이브 프리뷰 없이 (성능 비교용 디버그 스위치, tests/perf.sh).
@@ -876,7 +888,7 @@ impl Editor {
         let up = matches!(keyval, gdk::Key::Up | gdk::Key::KP_Up);
         let down = matches!(keyval, gdk::Key::Down | gdk::Key::KP_Down);
         if self.panel_open.get() {
-            if m.is_empty() && (up || down) {
+            if m.is_empty() && (up || down) && !self.panel().picking_candidate() {
                 self.panel().move_selection(if up { -1 } else { 1 });
                 return glib::Propagation::Stop;
             }
@@ -886,7 +898,7 @@ impl Editor {
                     gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
                 )
             {
-                // 검색 창에서 한글을 조합하는 중이면 Enter는 입력기에 넘겨 먼저 확정하게 한다 (넣지 않음).
+                // 검색 창에서 조합하는 중이면 Enter는 입력기에 넘겨 먼저 확정하게 한다 (넣지 않음).
                 // 확정된 검색어로 결과를 본 뒤 Enter를 한 번 더 누르면 넣는다.
                 if self.panel().composing() {
                     crate::logging::log("기록 검색: 조합 중 Enter → 입력기");
@@ -1137,7 +1149,7 @@ impl Editor {
     fn show_history_state(&self) {
         let (sc, limit) = {
             let c = self.config.borrow();
-            (c.shortcuts.open_history.to_string(), c.history_limit)
+            (c.shortcuts.open_history.label(), c.history_limit)
         };
         let open = self.panel_open.get();
         let tip = history_tip(open, &sc);
@@ -1156,7 +1168,7 @@ impl Editor {
             return;
         };
         let mut targets = vec![path.clone()];
-        if let Ok(real) = std::fs::canonicalize(&path)
+        if let Ok(real) = crate::platform::fs::canonicalize(&path)
             && real != path
         {
             targets.push(real);
@@ -1311,8 +1323,8 @@ impl Editor {
         // 단축키 (SET-5): 키 처리는 `config`를 바로 본다. 안내 줄·툴팁의 표기를 바꾼다.
         if new.shortcuts != old.shortcuts || new.file_insert != old.file_insert {
             self.hint.set_shortcuts(
-                &new.shortcuts.save_close.to_string(),
-                &new.shortcuts.discard_close.to_string(),
+                &new.shortcuts.save_close.label(),
+                &new.shortcuts.discard_close.label(),
             );
             let tip = file_tip(new);
             self.file_btn.set_tooltip_text(Some(&tip));
@@ -1376,7 +1388,7 @@ impl Editor {
     }
 
     /// 첫 프레임을 그린 뒤 확인할 것들 (첫 프레임을 늦추지 않게, NFR-2):
-    /// 설정 파일 값 오류(경고), 한글 글꼴(CFG-4 경고), GNOME 가운데 배치(WIN-11 정보).
+    /// 설정 파일 값 오류(경고), 글꼴 없음(CFG-4 경고), GNOME 가운데 배치(WIN-11 정보).
     fn attach_after_first_frame_checks(self: &Rc<Self>) {
         let w = Rc::downgrade(self);
         self.window.connect_map(move |win| {
@@ -1405,8 +1417,8 @@ impl Editor {
 
     fn run_checks(&self) {
         let t = Instant::now();
-        if !checks::has_korean_font(&self.view) {
-            self.hint.add_warning(KOREAN_FONT_WARNING);
+        for script in checks::missing_fonts(&self.view) {
+            self.hint.add_warning(&font_warning(script));
         }
         // 설정 파일 경고 (CFG-1). 그사이 설정을 다시 읽었으면 그 결과다 (SET-7).
         if !self.config_notice_shown.replace(true)
@@ -1428,7 +1440,7 @@ impl Editor {
                 crate::logging::log(&format!("비정상 종료된 글 {n}개를 기록에 복구"));
                 let msg = format!(
                     "비정상 종료된 글을 기록에 복구했어요 ({})",
-                    self.config.borrow().shortcuts.open_history
+                    self.config.borrow().shortcuts.open_history.label()
                 );
                 self.hint.add_warning(&msg);
                 *self.recovered_notice.borrow_mut() = Some(msg);
@@ -1533,9 +1545,9 @@ impl Editor {
             } else {
                 ed.find_btn.remove_css_class("lmp-active");
             }
-            ed.find_btn.set_tooltip_text(Some(tip));
+            ed.find_btn.set_tooltip_text(Some(&tip));
             ed.find_btn
-                .update_property(&[gtk::accessible::Property::Label(tip)]);
+                .update_property(&[gtk::accessible::Property::Label(&tip)]);
         }));
         let w = Rc::downgrade(self);
         self.find.set_can_edit(Box::new(move || {
@@ -1762,9 +1774,7 @@ impl Editor {
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
             .filter(|d| !d.as_os_str().is_empty())
             .or_else(|| std::env::current_dir().ok());
-        let home = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .filter(|p| p.is_absolute());
+        let home = crate::paths::home(&crate::paths::real_env);
         let extra: Vec<crate::images::ProtectedText> = drafts
             .into_iter()
             .map(|(file, text)| crate::images::ProtectedText {
@@ -2056,12 +2066,12 @@ struct TopbarButtons {
 }
 
 /// 찾기 버튼 툴팁 (EDIT-9): 열려 있으면 "찾기 닫기".
-fn find_tip(open: bool) -> &'static str {
-    if open {
+fn find_tip(open: bool) -> String {
+    crate::shortcut::shown(if open {
         "찾기 닫기 (Ctrl+F)"
     } else {
         "찾기 (Ctrl+F)"
-    }
+    })
 }
 
 /// `Ctrl+F`(찾기)·`Ctrl+H`(찾아 바꾸기)이면 그 모드 (EDIT-9). 설정의 동작 단축키가 먼저다 (D55).
@@ -2080,7 +2090,7 @@ fn find_mode(pressed: &crate::shortcut::Shortcut) -> Option<find::Mode> {
 fn file_tip(cfg: &Config) -> String {
     format!(
         "파일 삽입 ({}, Shift: {}) · 끌어다 놓기·붙여넣기도 됩니다",
-        cfg.shortcuts.insert_file,
+        cfg.shortcuts.insert_file.label(),
         cfg.file_insert.flipped(true).label()
     )
 }
@@ -2165,7 +2175,7 @@ fn build_topbar(
     file.set_tooltip_text(Some(file_name));
     bar.append(&file);
 
-    let find = bar_button(Icon::Find, find_tip(false));
+    let find = bar_button(Icon::Find, &find_tip(false));
     bar.append(&find);
     let table = bar_button(Icon::Table, "표 삽입 (열·행 수를 골라 빈 표)");
     bar.append(&table);

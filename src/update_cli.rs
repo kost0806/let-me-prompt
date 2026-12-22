@@ -235,7 +235,7 @@ fn cargo_bin_dir(env: EnvFn) -> Option<PathBuf> {
 /// `bin`(링크면 가리키는 파일)이 cargo가 설치한 lmp면 그 설치 폴더(`--root`): `<폴더>/bin/lmp`이고
 /// `<폴더>/.crates.toml`(또는 `.crates2.json`)에 lmp 패키지가 적혀 있다.
 fn cargo_root_of(bin: &Path) -> Option<PathBuf> {
-    let real = fs::canonicalize(bin).ok()?;
+    let real = platform::fs::canonicalize(bin).ok()?;
     let dir = real.parent()?;
     if dir.file_name()? != "bin" {
         return None;
@@ -406,6 +406,10 @@ fn update(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
         }
         return 0;
     }
+    if cfg!(windows) {
+        say_windows_steps(ui, method, &release);
+        return 1;
+    }
     if !ui.ask(&format!(
         "  업데이트할까요? ({current} → {})",
         release.version
@@ -441,6 +445,30 @@ fn update(ui: &mut Ui, env: EnvFn, l: &Layout, o: &Opts) -> i32 {
     }
 }
 
+/// 윈도우에서는 GTK DLL까지 함께 바꿔야 하고 쓰고 있는 파일을 덮어쓸 수 없어, 새 묶음으로 다시 설치하게 안내한다 (D69).
+fn say_windows_steps(ui: &mut Ui, method: Method, r: &Release) {
+    ui.say(&format!("새 버전이 있습니다: {}", r.version));
+    ui.say("윈도우에서는 새 버전을 받아 다시 설치하면 바뀝니다 (설정과 기록은 그대로):");
+    match method {
+        Method::Release => {
+            ui.say(&format!(
+                "  1. {} 에서 {}을 받아 풉니다",
+                update::LATEST_PAGE_URL,
+                update::ASSET
+            ));
+            ui.say("  2. 푼 폴더에서: .\\bin\\lmp.exe --install");
+        }
+        Method::Cargo => {
+            ui.say(&format!(
+                "  1. cargo install --git {} --tag {} --locked --force",
+                update::GIT_URL,
+                r.tag
+            ));
+            ui.say("  2. cargo가 설치한 실행 파일로: lmp.exe --install");
+        }
+    }
+}
+
 /// 설치 자리가 cargo가 설치한 lmp(`<cargo 설치 폴더>/bin/lmp`)를 가리키는 링크면 그 대상 (D44 ③).
 fn cargo_link_target(l: &Layout) -> Option<PathBuf> {
     let m = fs::symlink_metadata(&l.bin).ok()?;
@@ -448,7 +476,7 @@ fn cargo_link_target(l: &Layout) -> Option<PathBuf> {
         return None;
     }
     cargo_root_of(&l.bin)?;
-    fs::canonicalize(&l.bin).ok()
+    platform::fs::canonicalize(&l.bin).ok()
 }
 
 /// 실제로 바꿀 자리: 보통은 설치 자리, cargo 설치를 가리키는 링크면 그 대상 (링크는 그대로 둔다, D44 ③).
@@ -512,7 +540,7 @@ fn update_release(
     o: &Opts,
 ) -> Result<(), String> {
     check_target(env, l)?;
-    if std::env::consts::ARCH != "x86_64" {
+    if std::env::consts::ARCH != update::ASSET_ARCH {
         return Err(format!(
             "이 컴퓨터({})용 미리 빌드한 실행 파일이 없습니다. 소스로 설치하세요",
             std::env::consts::ARCH
@@ -784,9 +812,7 @@ fn replace(
                 disp(env, &dest)
             ))
         })?;
-    if let Ok(d) = fs::File::open(dir) {
-        let _ = d.sync_all();
-    }
+    platform::fs::sync_dir(dir);
     refresh(ui, env, l);
     Ok(())
 }
@@ -963,6 +989,13 @@ fn update_cargo(ui: &mut Ui, env: EnvFn, l: &Layout, r: &Release) -> Result<(), 
 
 fn rollback(ui: &mut Ui, env: EnvFn, l: &Layout) -> i32 {
     ui.say("Let Me Prompt 되돌리기");
+    if cfg!(windows) {
+        ui.say(&format!(
+            "윈도우에서는 되돌리기가 없습니다. 이전 버전을 받아 다시 설치하세요: {}",
+            update::GIT_URL.to_owned() + "/releases"
+        ));
+        return 1;
+    }
     clean_leftovers(ui, env, l);
     let (method, _) = method(env, l);
     match rollback_inner(ui, env, l) {
@@ -1045,6 +1078,7 @@ mod tests {
         assert!(parse_opts(&a(&["update", "--rollback", "--skip-attestation"])).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn cargo_root_detect() {
         use std::os::unix::fs::symlink;
@@ -1227,6 +1261,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn cargo_dirs() {
         let e = |k: &str| match k {

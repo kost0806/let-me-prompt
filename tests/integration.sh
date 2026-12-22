@@ -50,7 +50,7 @@ xvfb_start "$WORK" 1024x768x24
 export LC_ALL=C.UTF-8
 export DISPLAY="$DISP" GDK_BACKEND=x11 GSK_RENDERER="${GSK_RENDERER:-cairo}" NO_AT_BRIDGE=1
 # 조합 시험은 GTK 기본 입력기(데드 키·Ctrl+Shift+U)를 쓴다. ibus·fcitx5 GTK 모듈이 깔린 기계에서는 GTK가 그 모듈을
-# 먼저 고르므로 고정한다. 실제 입력기 시험(ime_*)만 자기 모듈을 준다 (EXTRA_ENV).
+# 먼저 고르므로 고정한다. 실제 한글 입력기 시험(ime_*)만 자기 모듈을 준다 (EXTRA_ENV). 다른 언어의 입력기는 tests/ime.sh.
 export GTK_IM_MODULE=gtk-im-context-simple
 unset DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY
 

@@ -6,6 +6,7 @@ fn main() {
     if let Some(code) = lmp::cli::run_terminal_mode() {
         std::process::exit(code); // --help·--version·--install·--uninstall (터미널 출력 허용)
     }
+    lmp::platform::stdio::drop_own_console(); // 윈도우: 시작 메뉴에서 띄웠을 때 함께 열린 빈 콘솔 창
     let code = lmp::run();
     std::process::exit(code);
 }

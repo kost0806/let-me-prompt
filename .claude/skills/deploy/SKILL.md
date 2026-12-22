@@ -52,7 +52,7 @@ description: 이 저장소(let-me-prompt)의 지금 작업을 배포한다. main
    ```
 
 합쳤을 때의 버전은 마지막 릴리스 태그(`gh api repos/kost0806/let-me-prompt/releases/latest --jq .tag_name`)에서 라벨만큼 올린 값이다.
-1.0 전에는 `major` 라벨도 minor만큼 올린다 (0.3.2 → 0.4.0).
+`major` 라벨은 0.x에서도 major다 (0.4.1 → 1.0.0, D70).
 
 ## 3. CI 기다리기
 

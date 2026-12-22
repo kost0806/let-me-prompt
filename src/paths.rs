@@ -18,8 +18,48 @@ fn xdg(env: EnvFn, var: &str, fallback_under_home: &str) -> Option<PathBuf> {
             return Some(p);
         }
     }
-    let home = env("HOME").map(PathBuf::from).filter(|p| p.is_absolute())?;
-    Some(home.join(fallback_under_home))
+    default_base(env, var, fallback_under_home)
+}
+
+/// XDG 변수가 없을 때의 기준 폴더: 홈 아래 `fallback` (리눅스·맥 모두. 맥도 명령줄 도구는 `~/.config` 등을 쓴다).
+#[cfg(unix)]
+fn default_base(env: EnvFn, _var: &str, fallback: &str) -> Option<PathBuf> {
+    Some(home(env)?.join(fallback))
+}
+
+/// XDG 변수가 없을 때의 기준 폴더: 설정은 `%APPDATA%`(다른 컴퓨터로 따라가는 것), 나머지는 `%LOCALAPPDATA%` (D69).
+#[cfg(windows)]
+fn default_base(env: EnvFn, var: &str, _fallback: &str) -> Option<PathBuf> {
+    let (key, under_home) = if var == "XDG_CONFIG_HOME" {
+        ("APPDATA", r"AppData\Roaming")
+    } else {
+        ("LOCALAPPDATA", r"AppData\Local")
+    };
+    env(key)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| Some(home(env)?.join(under_home)))
+}
+
+/// 홈 폴더: `HOME`, 윈도우는 `USERPROFILE` 먼저 (Git Bash 등에서 띄우면 `HOME`이 다른 곳일 수 있다). 절대 경로일 때만.
+pub fn home(env: EnvFn) -> Option<PathBuf> {
+    let abs = |k| env(k).map(PathBuf::from).filter(|p| p.is_absolute());
+    if cfg!(windows) {
+        abs("USERPROFILE").or_else(|| abs("HOME"))
+    } else {
+        abs("HOME")
+    }
+}
+
+/// 글로 넣거나 보일 경로. 윈도우는 `/`로 나눈다: 마크다운에서 `\`는 다음 글자를 이스케이프하고(`\.lmp`),
+/// Claude Code·Codex와 윈도우 프로그램은 `/`도 받는다 (D69).
+pub fn text(p: &std::path::Path) -> String {
+    let s = p.to_string_lossy();
+    if cfg!(windows) {
+        s.replace('\\', "/")
+    } else {
+        s.into_owned()
+    }
 }
 
 /// `$XDG_DATA_HOME/lmp` (기본 `~/.local/share/lmp`).
@@ -49,10 +89,10 @@ pub fn image_dir(env: EnvFn) -> Option<PathBuf> {
 
 /// 사용자에게 보여줄 경로: 홈 폴더 아래면 `~/...`.
 pub fn display(env: EnvFn, p: &std::path::Path) -> String {
-    if let Some(home) = env("HOME").map(PathBuf::from).filter(|h| h.is_absolute())
+    if let Some(home) = home(env)
         && let Ok(rest) = p.strip_prefix(&home)
     {
-        return format!("~/{}", rest.display());
+        return format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display());
     }
     p.display().to_string()
 }
@@ -70,6 +110,7 @@ mod tests {
         move |k| m.get(k).map(OsString::from)
     }
 
+    #[cfg(unix)]
     #[test]
     fn defaults_under_home() {
         let e = env_of(&[("HOME", "/home/u")]);
@@ -92,6 +133,7 @@ mod tests {
     }
 
     /// 사용자에게 보여줄 때 홈 폴더를 `~`로 줄인다.
+    #[cfg(unix)]
     #[test]
     fn tilde() {
         let e = env_of(&[("HOME", "/home/u")]);
@@ -106,6 +148,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn xdg_override_and_relative_ignored() {
         let e = env_of(&[("HOME", "/home/u"), ("XDG_DATA_HOME", "/d")]);
@@ -115,6 +158,31 @@ mod tests {
             history_dir(&e),
             Some(PathBuf::from("/home/u/.local/share/lmp/history"))
         );
+    }
+
+    /// 윈도우: 설정은 `%APPDATA%`, 나머지는 `%LOCALAPPDATA%`. 홈은 `USERPROFILE`이 먼저.
+    #[cfg(windows)]
+    #[test]
+    fn windows_folders() {
+        let e = env_of(&[
+            ("USERPROFILE", r"C:\Users\u"),
+            ("HOME", r"D:\git-bash"),
+            ("APPDATA", r"C:\R"),
+            ("LOCALAPPDATA", r"C:\L"),
+        ]);
+        let p = |s: &str| Some(PathBuf::from(s));
+        assert_eq!(config_file(&e), p(r"C:\R\lmp\config.toml"));
+        assert_eq!(history_dir(&e), p(r"C:\L\lmp\history"));
+        assert_eq!(image_dir(&e), p(r"C:\L\lmp\images"));
+        assert_eq!(state_dir(&e), p(r"C:\L\lmp"));
+        assert_eq!(
+            display(&e, std::path::Path::new(r"C:\Users\u\x\y")),
+            r"~\x\y"
+        );
+        let e = env_of(&[("USERPROFILE", r"C:\Users\u"), ("XDG_CONFIG_HOME", r"C:\c")]);
+        assert_eq!(config_file(&e), p(r"C:\c\lmp\config.toml"));
+        assert_eq!(history_dir(&e), p(r"C:\Users\u\AppData\Local\lmp\history"));
+        assert_eq!(text(std::path::Path::new(r"C:\a\.lmp\x")), "C:/a/.lmp/x");
     }
 
     #[test]

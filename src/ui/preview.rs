@@ -514,7 +514,7 @@ impl Preview {
                         // 격자 편집 중: 조합 글자로 칸 크기를 다시 잰다 (D67).
                         p.schedule();
                     } else if !was && p.scheduled.get() {
-                        // 조합 시작인데 다시 칠하기가 밀려 있다 (예: 클릭 직후 바로 한글 입력):
+                        // 조합 시작인데 다시 칠하기가 밀려 있다 (예: 클릭 직후 바로 입력):
                         // 지금 칠해 커서 줄을 원문으로 만든 뒤 고정한다 (조합 중에도 이번 한 번은 칠한다).
                         // `was`가 거짓이므로 아직 조합 전으로 보고 칠한다: 커서 줄이 원문이 된다.
                         p.render_now(false);
@@ -1216,8 +1216,11 @@ impl Preview {
             && g.span.start <= ins_byte
             && ins_byte <= g.span.end
         {
-            let pre = self.state.ime.preedit();
-            g.active.preedit = Some((ins_byte - g.span.start, pre));
+            g.active.preedit = self
+                .state
+                .ime
+                .pending()
+                .map(|pre| (ins_byte - g.span.start, pre));
         }
         // 조합 중에는 원문 줄로 바꾸지 않는다 (MD-R5): 확정으로 격자 편집을 할 수 없게 되더라도 조합이 끝난 뒤에 바꾼다.
         let raw = if self.read_only || grid.is_some() || composing {
@@ -2486,7 +2489,7 @@ impl Preview {
                 }
             }
         }
-        let preedit = self.state.composing().then(|| self.state.ime.preedit());
+        let preedit = self.state.ime.pending();
         CellEdit {
             caret,
             sel,

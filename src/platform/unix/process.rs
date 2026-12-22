@@ -28,11 +28,35 @@ pub fn pid_exists(pid: u32) -> bool {
 pub struct StartInfo {
     /// 이미 끝났다 (좀비 `Z`·`X`: 부모가 아직 거두지 않음).
     pub exited: bool,
-    /// 부팅 뒤 클록 틱으로 잰 시작 시각. pid가 재사용됐는지 가리는 데 쓴다.
+    /// 시작 시각. 리눅스는 부팅 뒤 클록 틱, 맥은 유닉스 시각(마이크로초). pid가 재사용됐는지 가리는 데 쓴다.
     pub start_ticks: u64,
 }
 
-/// 그 pid의 상태와 시작 시각 (리눅스 전용 `/proc/<pid>/stat`). 프로세스가 없거나 못 읽으면 없음.
+/// 그 pid의 상태와 시작 시각 (`proc_pidinfo`, 좀비도 본다). 프로세스가 없거나 볼 수 없으면 없음.
+#[cfg(target_os = "macos")]
+pub fn start_info(pid: u32) -> Option<StartInfo> {
+    const WITH_ZOMBIES: u64 = 1;
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: 평범한 C 구조체. 커널이 size바이트까지만 쓰고, 다 채웠을 때만 읽는다.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            WITH_ZOMBIES,
+            (&raw mut info).cast(),
+            size,
+        )
+    };
+    (n == size).then(|| StartInfo {
+        exited: info.pbi_status == libc::SZOMB,
+        start_ticks: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+    })
+}
+
+/// 그 pid의 상태와 시작 시각 (`/proc/<pid>/stat`). 프로세스가 없거나 못 읽으면 없음.
+#[cfg(target_os = "linux")]
 pub fn start_info(pid: u32) -> Option<StartInfo> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     parse_stat(&stat).map(|(state, start_ticks)| StartInfo {
@@ -41,12 +65,13 @@ pub fn start_info(pid: u32) -> Option<StartInfo> {
     })
 }
 
-/// [`start_info`]로 프로세스를 확인할 수 있는 환경인가 (`/proc`이 있음). 아니면 pid만으로 본다 ([`pid_exists`]).
+/// [`start_info`]로 프로세스를 확인할 수 있는 환경인가 (리눅스는 `/proc`이 있음). 아니면 pid만으로 본다 ([`pid_exists`]).
 pub fn has_start_info() -> bool {
-    std::path::Path::new("/proc/self/stat").exists()
+    start_info(std::process::id()).is_some()
 }
 
 /// `/proc/<pid>/stat` 한 줄에서 상태와 시작 시각. 실행 파일 이름(괄호 안)에 공백·괄호가 있어도 되게 마지막 `)` 뒤를 본다.
+#[cfg(target_os = "linux")]
 fn parse_stat(stat: &str) -> Option<(char, u64)> {
     let after = stat.get(stat.rfind(')')? + 2..)?;
     let mut f = after.split_whitespace();
@@ -56,7 +81,30 @@ fn parse_stat(stat: &str) -> Option<(char, u64)> {
     Some((state, start))
 }
 
-/// 이번 부팅의 id (리눅스 전용 `/proc/sys/kernel/random/boot_id`). 다시 부팅했는지 가리는 데 쓴다.
+/// 이번 부팅의 id (`kern.bootsessionuuid`). 다시 부팅했는지 가리는 데 쓴다.
+#[cfg(target_os = "macos")]
+pub fn boot_id() -> Option<String> {
+    let mut buf = [0u8; 64];
+    let mut len = buf.len();
+    // SAFETY: NUL로 끝나는 이름, buf에 len바이트까지만 쓴다.
+    let r = unsafe {
+        libc::sysctlbyname(
+            c"kern.bootsessionuuid".as_ptr(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if r != 0 {
+        return None;
+    }
+    let s = std::ffi::CStr::from_bytes_until_nul(&buf).ok()?;
+    s.to_str().ok().filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+/// 이번 부팅의 id (`/proc/sys/kernel/random/boot_id`). 다시 부팅했는지 가리는 데 쓴다.
+#[cfg(target_os = "linux")]
 pub fn boot_id() -> Option<String> {
     std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
         .ok()
@@ -64,7 +112,15 @@ pub fn boot_id() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// 이 프로세스가 exec된 뒤 지난 시간 (ms, 클록 틱 단위라 보통 10ms 단위. 리눅스 전용 `/proc`). 로그용.
+/// 이 프로세스가 시작된 뒤 지난 시간 (ms). 로그용.
+#[cfg(target_os = "macos")]
+pub fn since_start_ms() -> Option<u64> {
+    let start = start_info(std::process::id())?.start_ticks / 1000;
+    Some(crate::timeutil::now_ms().saturating_sub(start as _) as u64)
+}
+
+/// 이 프로세스가 exec된 뒤 지난 시간 (ms, 클록 틱 단위라 보통 10ms 단위. `/proc`). 로그용.
+#[cfg(target_os = "linux")]
 pub fn since_start_ms() -> Option<u64> {
     let start_ticks = start_info(std::process::id())?.start_ticks;
     let uptime: f64 = std::fs::read_to_string("/proc/uptime")
@@ -117,9 +173,14 @@ pub fn spawn_detached(cmd: &mut Command) -> io::Result<()> {
     Ok(())
 }
 
-/// 자식 프로세스가 lmp와 함께 끝나게 한다 (D42 ③): `PR_SET_PDEATHSIG`(SIGKILL, 리눅스 전용). 그것을 설정하는 사이에 부모가
+/// 맥에는 부모가 끝날 때 신호를 받는 기능이 없다: 그대로 둔다. 자식(curl·gh)은 스스로 시간 제한이 있다.
+#[cfg(target_os = "macos")]
+pub fn die_with_parent(_cmd: &mut Command) {}
+
+/// 자식 프로세스가 lmp와 함께 끝나게 한다 (D42 ③): `PR_SET_PDEATHSIG`(SIGKILL). 그것을 설정하는 사이에 부모가
 /// 이미 끝났으면(경합) 실행하지 않는다. 신호는 자식을 만든 **스레드**가 끝날 때 가므로, 자식이 끝날 때까지
 /// 기다리는 스레드에서 실행한다.
+#[cfg(target_os = "linux")]
 pub fn die_with_parent(cmd: &mut Command) {
     let parent = std::process::id() as libc::pid_t;
     // SAFETY: fork 뒤 exec 전에 비동기 신호 안전한 시스템 호출(prctl, getppid)만 부르고 할당하지 않는다.
@@ -177,16 +238,22 @@ mod tests {
     use std::process::Stdio;
 
     #[test]
+    fn own_start_info() {
+        let me = start_info(std::process::id()).unwrap();
+        assert!(!me.exited);
+        assert_eq!(start_info(std::process::id()), Some(me));
+        assert!(has_start_info());
+        assert!(boot_id().is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn stat_parsing() {
         let line =
             "1234 (my (odd) prog) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 99887 20 21";
         assert_eq!(parse_stat(line), Some(('S', 99887)));
         assert_eq!(parse_stat("garbage"), None);
         assert_eq!(parse_stat("1 (x)"), None);
-        let me = start_info(std::process::id()).unwrap();
-        assert!(!me.exited);
-        assert!(has_start_info());
-        assert!(boot_id().is_some());
     }
 
     #[test]
@@ -248,7 +315,13 @@ mod tests {
         let mut cmd = Command::new("sh");
         cmd.arg("-c")
             .arg(format!(
-                "echo $$ $PPID $(ps -o sid= -p $$) > {}",
+                "echo $$ $PPID $(ps -o {}= -p $$) > {}",
+                // 맥의 ps에는 세션 번호가 없다. setsid는 프로세스 그룹도 새로 만든다.
+                if cfg!(target_os = "macos") {
+                    "pgid"
+                } else {
+                    "sid"
+                },
                 d.display()
             ))
             .stdin(Stdio::null())

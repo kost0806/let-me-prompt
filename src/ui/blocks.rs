@@ -1258,21 +1258,31 @@ mod tests {
 
     #[test]
     fn code_only_cell_sits_on_row_baseline() {
-        // 코드만 있는 칸은 고정폭 글꼴이라 줄이 낮다: 맨 위가 아니라 옆 칸과 같은 기준선에 놓고, 행 높이는 그대로 둔다.
+        // 코드만 있는 칸은 고정폭 글꼴이라 줄 높이가 다르다: 맨 위가 아니라 옆 칸과 같은 기준선에 놓는다.
+        // 모든 칸이 코드인 행도 본문 글꼴 한 줄("가")의 기준선보다 올라가지 않는다.
         let t = "| 이름 | 설명 |\n|---|---|\n| `src/main.rs` | 보통 글자 |\n| `a` | `b` |\n";
         let b = block(t, None);
-        let base_y = |r: usize, c: usize| {
-            let v = &b.rows[r][c];
-            v.dy + px(v.layout.baseline())
+        let body = pango::Layout::new(&ctx());
+        body.set_font_description(Some(&scaled(&base().body, TABLE_SCALE)));
+        body.set_text("가");
+        // 기준선 위와 아래의 높이.
+        let parts = |l: &pango::Layout| {
+            let up = px(l.baseline());
+            (up, px(l.extents().1.height()) - up)
         };
-        assert!((base_y(1, 0) - base_y(1, 1)).abs() < 0.01);
-        // 모든 칸이 코드인 행도 본문 글꼴 한 줄의 기준선.
-        assert!((base_y(2, 0) - base_y(1, 1)).abs() < 0.01);
-        let plain = block(
-            "| 이름 | 설명 |\n|---|---|\n| 가 | 보통 글자 |\n| 가 | 나 |\n",
-            None,
-        );
-        assert_eq!(b.row_heights(), plain.row_heights());
+        for r in [1, 2] {
+            let row = &b.rows[r];
+            let (up, down) = row
+                .iter()
+                .map(|v| parts(&v.layout))
+                .fold(parts(&body), |m, p| (m.0.max(p.0), m.1.max(p.1)));
+            for v in row {
+                assert!((v.dy + px(v.layout.baseline()) - up).abs() < 0.01, "행 {r}");
+            }
+            // 행 높이는 기준선 위로 가장 높은 것 + 아래로 가장 깊은 것뿐이다. 고정폭 글꼴의 아랫부분이 본문보다 얕으면(Noto Sans
+            // CJK와 흔한 고정폭 글꼴) 보통 행과 같고, 깊으면(윈도우 CI의 글꼴) 그만큼만 높다.
+            assert_eq!(b.grid.content(r, 0).3, (up + down).ceil(), "행 {r}");
+        }
         // 내린 칸도 클릭은 그 글자의 원문 위치 (여는 백틱 뒤).
         let (x, y, _, _) = b.grid.content(1, 0);
         let line = t.lines().nth(2).unwrap();

@@ -27,8 +27,9 @@ pub struct EditState {
     pub table_keys: RefCell<Option<KeyHook>>,
 }
 
-/// 편집 영역 키를 먼저 보는 처리기 (키, 수식키 상태).
-pub type KeyHook = Box<dyn Fn(gdk::Key, gdk::ModifierType) -> glib::Propagation>;
+/// 편집 영역 키를 먼저 보는 처리기 (키, 수식키 상태, 키 이벤트).
+pub type KeyHook =
+    Box<dyn Fn(gdk::Key, gdk::ModifierType, Option<&gdk::Event>) -> glib::Propagation>;
 
 impl EditState {
     pub fn new(list_continuation: bool, indent: &'static str) -> Rc<Self> {
@@ -41,18 +42,27 @@ impl EditState {
             table_keys: RefCell::new(None),
         })
     }
+    /// 조합 글자가 화면에 있다 (확정했지만 입력기가 아직 지우지 않은 것도: 줄을 다시 칠하지 않는 MD-R5 등).
     pub fn composing(&self) -> bool {
         self.ime.composing()
     }
+    /// 아직 확정하지 않은 조합 글자가 있다.
+    pub fn uncommitted(&self) -> bool {
+        self.ime.uncommitted()
+    }
 }
 
-pub fn attach(view: &gtk::TextView, state: &Rc<EditState>) {
-    // 프로그램이 넣은 것(`suppress`·`programmatic`)은 입력기 확정으로 세지 않는다.
+/// 조합 추적을 편집 영역에 붙인다. 다른 `insert-text` 처리기(프리뷰, 글자 수)보다 먼저 부른다 ([`Composition::attach_view`]).
+/// 프로그램이 넣은 것(`suppress`·`programmatic`)은 입력기 확정으로 세지 않는다.
+pub fn attach_ime(view: &gtk::TextView, state: &Rc<EditState>) {
     let w = Rc::downgrade(state);
     state.ime.attach_view(view, move || {
         w.upgrade()
             .is_some_and(|s| !s.suppress.get() && !s.programmatic.get())
     });
+}
+
+pub fn attach(view: &gtk::TextView, state: &Rc<EditState>) {
     // 설정이 꺼져 있어도 붙여 두고 처리기 안에서 본다: 열린 창에서 켤 수 있다 (SET-7).
     attach_list_continuation(view, state);
     attach_tab(view, state);
@@ -121,7 +131,7 @@ fn attach_tab(view: &gtk::TextView, state: &Rc<EditState>) {
     key.set_propagation_phase(gtk::PropagationPhase::Capture);
     let state = state.clone();
     let view_weak = view.downgrade();
-    key.connect_key_pressed(move |_, keyval, _, mods| {
+    key.connect_key_pressed(move |ctl, keyval, _, mods| {
         let Some(view) = view_weak.upgrade() else {
             return glib::Propagation::Proceed;
         };
@@ -130,11 +140,11 @@ fn attach_tab(view: &gtk::TextView, state: &Rc<EditState>) {
         }
         // 표 안 Tab·Shift+Tab·Enter (TBL-7). 조합 중이면 처리기가 먼저 확정한 뒤 처리한다.
         if let Some(hook) = state.table_keys.borrow().as_ref()
-            && hook(keyval, mods) == glib::Propagation::Stop
+            && hook(keyval, mods, ctl.current_event().as_ref()) == glib::Propagation::Stop
         {
             return glib::Propagation::Stop;
         }
-        if state.composing() {
+        if state.uncommitted() {
             return glib::Propagation::Proceed;
         }
         let m = mods & MODS;

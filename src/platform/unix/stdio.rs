@@ -77,15 +77,19 @@ pub fn detach_from_terminal(log_path: Option<&Path>) -> Option<File> {
     saved
 }
 
+/// 시작 메뉴에서 띄울 때 함께 열린 콘솔 창 닫기 (윈도우만). 유닉스에는 없다.
+pub fn drop_own_console() {}
+
 /// 읽는 쪽을 닫은 파이프의 쓰는 쪽.
 fn dead_pipe() -> Option<File> {
     let mut fds = [0 as libc::c_int; 2];
-    // SAFETY: 크기 2 배열에 파이프 fd 두 개를 받는다.
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+    // SAFETY: 크기 2 배열에 파이프 fd 두 개를 받는다. (`pipe2`는 맥에 없다.)
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
         return None;
     }
-    // SAFETY: 방금 만든, 우리만 가진 fd들이다.
+    // SAFETY: 방금 만든, 우리만 가진 fd들이다. 이 때는 아직 자식을 만들지 않는다.
     unsafe {
+        libc::fcntl(fds[1], libc::F_SETFD, libc::FD_CLOEXEC);
         libc::close(fds[0]);
         Some(File::from_raw_fd(fds[1]))
     }

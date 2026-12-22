@@ -1,5 +1,7 @@
 //! 색 토큰과 GTK CSS 생성 (§4.7).
 
+use crate::locale::Script;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeChoice {
     System,
@@ -352,16 +354,87 @@ fn translucent(bg: [u8; 3], target: [u8; 3]) -> ([u8; 3], f64) {
     (c, a)
 }
 
-/// 본문 글꼴 후보 (CFG-4). fontconfig가 앞에서부터 있는 것을 고르고, 없으면 대체 글꼴을 쓴다.
-pub const BODY_FONTS: &[&str] = &[
-    "Noto Sans CJK KR",
-    "Noto Sans KR",
-    "Source Han Sans KR",
-    "NanumGothic",
-    "Nanum Gothic",
-    "sans-serif",
-];
-pub const MONO_FONTS: &[&str] = &["monospace"];
+/// 글꼴 후보가 다른 OS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Os {
+    Linux,
+    Mac,
+    Windows,
+}
+
+const OS: Os = if cfg!(windows) {
+    Os::Windows
+} else if cfg!(target_os = "macos") {
+    Os::Mac
+} else {
+    Os::Linux
+};
+
+/// 그 글자 체계의 본문 글꼴 후보 (CFG-4). Pango가 앞에서부터 있는 것을 고르고, 없으면 대체 글꼴을 쓴다.
+/// 맥·윈도우는 OS에 들어 있는 글꼴이 먼저다 (D69).
+fn script_fonts(os: Os, script: Script) -> &'static [&'static str] {
+    use Script::*;
+    match (os, script) {
+        (Os::Linux, Korean) => &[
+            "Noto Sans CJK KR",
+            "Noto Sans KR",
+            "Source Han Sans KR",
+            "NanumGothic",
+            "Nanum Gothic",
+        ],
+        (Os::Linux, Japanese) => &[
+            "Noto Sans CJK JP",
+            "Noto Sans JP",
+            "Source Han Sans JP",
+            "IPAexGothic",
+            "IPAGothic",
+            "TakaoPGothic",
+        ],
+        (Os::Linux, ChineseSimplified) => &[
+            "Noto Sans CJK SC",
+            "Noto Sans SC",
+            "Source Han Sans SC",
+            "WenQuanYi Micro Hei",
+            "WenQuanYi Zen Hei",
+        ],
+        (Os::Linux, ChineseTraditional) => &[
+            "Noto Sans CJK TC",
+            "Noto Sans TC",
+            "Source Han Sans TC",
+            "WenQuanYi Micro Hei",
+        ],
+        (Os::Mac, Korean) => &["Apple SD Gothic Neo", "Noto Sans CJK KR", "Noto Sans KR"],
+        (Os::Mac, Japanese) => &["Hiragino Sans", "Hiragino Kaku Gothic ProN"],
+        (Os::Mac, ChineseSimplified) => &["PingFang SC", "Hiragino Sans GB"],
+        (Os::Mac, ChineseTraditional) => &["PingFang TC", "Heiti TC"],
+        (Os::Windows, Korean) => &["Malgun Gothic", "Noto Sans CJK KR", "Noto Sans KR"],
+        (Os::Windows, Japanese) => &["Yu Gothic UI", "Meiryo"],
+        (Os::Windows, ChineseSimplified) => &["Microsoft YaHei UI", "Microsoft YaHei"],
+        (Os::Windows, ChineseTraditional) => &["Microsoft JhengHei UI", "Microsoft JhengHei"],
+    }
+}
+
+/// 본문 글꼴 후보: 사용자 언어의 글꼴(한중일이 아니면 맥·윈도우의 기본 글꼴), 한글 글꼴, `sans-serif` 순서 (CFG-4, D68).
+/// 화면 문구가 한국어라 한글 글꼴은 어느 언어에서든 들어 있다.
+fn body_fonts(os: Os, script: Option<Script>) -> Vec<&'static str> {
+    let own = match (script, os) {
+        (Some(Script::Korean), _) | (None, Os::Linux) => &[],
+        (Some(s), _) => script_fonts(os, s),
+        (None, Os::Mac) => &["Helvetica Neue"],
+        (None, Os::Windows) => &["Segoe UI"],
+    };
+    [own, script_fonts(os, Script::Korean), &["sans-serif"]].concat()
+}
+
+/// 코드 글꼴 후보. 리눅스는 fontconfig의 `monospace`가 사용자가 고른 글꼴이다.
+/// 맥·윈도우의 `monospace`는 Courier라 OS의 터미널 글꼴을 앞에 둔다.
+fn mono_fonts(os: Os) -> &'static [&'static str] {
+    match os {
+        Os::Linux => &["monospace"],
+        Os::Mac => &["Menlo", "monospace"],
+        Os::Windows => &["Cascadia Mono", "Consolas", "monospace"],
+    }
+}
 
 /// 글꼴 설정 (CFG-2, CFG-4). 설정의 글꼴을 기본 후보 목록 앞에 붙인다.
 #[derive(Debug, Clone, PartialEq)]
@@ -402,9 +475,18 @@ fn css_quote(name: &str) -> String {
 
 impl Fonts {
     pub fn new(body: Option<&str>, mono: Option<&str>, size: u32) -> Self {
+        Self::for_script(OS, crate::locale::user_script(), body, mono, size)
+    }
+    fn for_script(
+        os: Os,
+        script: Option<Script>,
+        body: Option<&str>,
+        mono: Option<&str>,
+        size: u32,
+    ) -> Self {
         Self {
-            body: family_list(body, BODY_FONTS),
-            mono: family_list(mono, MONO_FONTS),
+            body: family_list(body, &body_fonts(os, script)),
+            mono: family_list(mono, mono_fonts(os)),
             size,
         }
     }
@@ -1573,8 +1655,38 @@ mod tests {
     }
 
     #[test]
+    fn default_fonts_follow_user_language() {
+        let first = |s| body_fonts(Os::Linux, s)[0];
+        assert_eq!(first(None), "Noto Sans CJK KR");
+        assert_eq!(first(Some(Script::Korean)), "Noto Sans CJK KR");
+        assert_eq!(first(Some(Script::Japanese)), "Noto Sans CJK JP");
+        // 맥·윈도우는 OS 글꼴 (D69). 한중일이 아니면 그 OS의 기본 글꼴이 먼저다.
+        let first = |os, s| body_fonts(os, s)[0];
+        assert_eq!(first(Os::Mac, Some(Script::Korean)), "Apple SD Gothic Neo");
+        assert_eq!(first(Os::Windows, Some(Script::Korean)), "Malgun Gothic");
+        assert_eq!(first(Os::Windows, None), "Segoe UI");
+        assert_eq!(first(Os::Mac, None), "Helvetica Neue");
+        for os in [Os::Linux, Os::Mac, Os::Windows] {
+            for s in [
+                None,
+                Some(Script::Korean),
+                Some(Script::Japanese),
+                Some(Script::ChineseSimplified),
+                Some(Script::ChineseTraditional),
+            ] {
+                // 화면 문구가 한국어라 한글 글꼴은 언제나 있다.
+                let f = body_fonts(os, s);
+                let korean = script_fonts(os, Script::Korean);
+                assert!(korean.iter().all(|k| f.contains(k)));
+                assert_eq!(f.last(), Some(&"sans-serif"));
+            }
+            assert_eq!(mono_fonts(os).last(), Some(&"monospace"));
+        }
+    }
+
+    #[test]
     fn fonts_from_config() {
-        let f = Fonts::new(Some("NanumGothic"), None, 16);
+        let f = Fonts::for_script(Os::Linux, None, Some("NanumGothic"), None, 16);
         assert_eq!(f.body[0], "NanumGothic");
         assert_eq!(
             f.body
@@ -1589,7 +1701,7 @@ mod tests {
         );
         assert!(f.body_css().ends_with("sans-serif"));
         assert_eq!(f.mono_css(), "monospace");
-        let f = Fonts::new(None, Some("JetBrains Mono"), 14);
+        let f = Fonts::for_script(Os::Linux, None, None, Some("JetBrains Mono"), 14);
         assert_eq!(f.mono_pango(), "JetBrains Mono,monospace");
         assert_eq!(f.line_spacing(), (1, 2));
         assert_eq!(Fonts::new(None, None, 28).line_spacing(), (2, 4));

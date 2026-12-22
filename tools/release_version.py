@@ -9,9 +9,9 @@
         → [package] version 줄과 Cargo.lock의 name = "lmp" 버전 줄만 바꾼다. "changed" 또는 "unchanged".
     tools/release_version.py is-release-commit --subject "릴리스 v0.1.0" --author-email <메일>
         → 이 워크플로가 만든 릴리스 커밋이면 0, 아니면 1.
-    tools/release_version.py bump-from-prs --prs-file prs.json --base main --last-tag v0.1.2 [--commits-dir 폴더] [--summary-out 목록.md]
+    tools/release_version.py bump-from-prs --prs-file prs.json --base main [--commits-dir 폴더] [--summary-out 목록.md]
         → 합쳐진 PR들의 릴리스 라벨(release:major·minor·patch·none) 가운데 가장 큰 종류. PR이 없거나 모두
-          release:none이면 "none" (릴리스하지 않음). 1.0 전(--last-tag가 v0.x이거나 비어 있음)에는 major 대신 minor.
+          release:none이면 "none" (릴리스하지 않음). 0.x에서도 major면 1.0.0으로 간다 (D70).
           라벨이 없는 PR은 --commits-dir/<번호>.json(그 PR의 커밋, classify-commits와 같은 모양)의 커밋 메시지로 정한다 (D54).
           라벨이 여러 개이거나, 라벨이 없는데 커밋으로도 정하지 못하면 PR 번호와 함께 멈춘다. prs.json은 GitHub
           "커밋에 연결된 PR" 응답을 줄인 JSON 배열들 ({number, title, url, merged_at, base, labels}).
@@ -293,16 +293,6 @@ def bump_from_prs(prs, commits_by_pr=None):
     return None if kind == "none" else kind
 
 
-def auto_bump(kind, last_tag):
-    """라벨로 정한 자리 → 실제로 올릴 자리. 1.0 전(마지막 릴리스 태그가 v0.x이거나 아직 없음)에는
-    주요 변경도 minor만큼 올린다 (D53). 1.0.0은 수동 실행에서 bump major를 골라 낸다 (next는 그대로 major)."""
-    if last_tag and not TAG_RE.match(last_tag):
-        raise Stop(f"마지막 릴리스 태그가 vX.Y.Z 모양이 아닙니다: {last_tag!r}")
-    if kind == "major" and (not last_tag or release_tags([last_tag])[0][0] == 0):
-        return "minor"
-    return kind
-
-
 def one_line(text, limit=120):
     """잡 요약에 넣을 PR 제목: 제어 문자를 공백으로, 길면 자름."""
     text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(text)).strip()
@@ -532,7 +522,6 @@ def main(argv):
     b = sub.add_parser("bump-from-prs", help="합쳐진 PR들의 라벨로 올릴 자리 정하기")
     b.add_argument("--prs-file", required=True)
     b.add_argument("--base", required=True, help="PR이 합쳐진 브랜치 (기본 브랜치)")
-    b.add_argument("--last-tag", required=True, help="마지막 릴리스 태그 vX.Y.Z (아직 없으면 빈 문자열). 1.0 전인지 본다")
     b.add_argument("--commits-dir", help="라벨 없는 PR의 커밋: <번호>.json (classify-commits의 --commits-file과 같은 모양)")
     b.add_argument("--summary-out", help="PR 목록(마크다운 줄)을 쓸 파일")
     u = sub.add_parser("unlabeled-prs", help="합쳐진 PR 가운데 릴리스 라벨이 없는 PR 번호")
@@ -570,12 +559,7 @@ def main(argv):
                 with open(args.summary_out, "w", encoding="utf-8") as f:
                     f.write("".join(line + "\n" for line in summary_lines(prs, commits_by_pr)))
             kind = bump_from_prs(prs, commits_by_pr)
-            bump_kind = auto_bump(kind, args.last_tag) if kind else None
-            if bump_kind != kind and args.summary_out:
-                with open(args.summary_out, "a", encoding="utf-8") as f:
-                    f.write(f"- 주요 변경이 있지만 1.0 전(마지막 릴리스 {args.last_tag or '없음'})이라 major 대신 minor만큼 올림"
-                            " (1.0.0은 수동 실행에서 bump major)\n")
-            print(bump_kind or "none")
+            print(kind or "none")
         elif args.cmd == "unlabeled-prs":
             with open(args.prs_file, encoding="utf-8") as f:
                 prs = merged_prs(read_json_values(f.read()), args.base)

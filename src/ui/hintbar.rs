@@ -99,7 +99,7 @@ struct Flash {
 }
 
 fn kbd(text: &str) -> gtk::Label {
-    let l = gtk::Label::new(Some(text));
+    let l = gtk::Label::new(Some(&crate::shortcut::shown(text)));
     l.add_css_class("lmp-kbd");
     l.set_valign(gtk::Align::Center);
     l
@@ -421,7 +421,7 @@ impl HintBar {
             for w in &self.find_prev {
                 w.set_visible(!f.replace_field);
             }
-            self.find_close.set_text(f.close);
+            self.find_close.set_text(&crate::shortcut::shown(f.close));
         }
         *self.find.borrow_mut() = find;
         self.refresh();

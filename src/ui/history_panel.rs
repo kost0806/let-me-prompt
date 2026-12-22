@@ -737,9 +737,14 @@ impl HistoryPanel {
         self.insert_btn.set_sensitive(has && self.editable.get());
     }
 
-    /// 검색 창에 조합 중인 글자가 있는가 (한글 입력기). 그동안 `Enter`는 입력기가 받아 확정한다.
+    /// 검색 창에 조합 중인 글자가 있는가. 그동안 `Enter`는 입력기가 받아 확정한다.
     pub fn composing(&self) -> bool {
-        self.search_ime.composing()
+        self.search_ime.uncommitted()
+    }
+
+    /// 조합 중이고 입력기가 ↑·↓를 쓸 수 있는가 (D68). 아니면 바로 목록을 옮긴다.
+    pub fn picking_candidate(&self) -> bool {
+        self.search_ime.picking_candidate()
     }
 
     /// ↑/↓ (HIST-5). 끝에서는 멈춘다.

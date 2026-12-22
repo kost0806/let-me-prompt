@@ -330,6 +330,7 @@ td.muted { color: var(--muted); }
 .side .card p, .side .card li { color: var(--muted); font-size: 15px; }
 .side .card p { margin: 0 0 10px; }
 .side .card p:last-child { margin-bottom: 0; }
+.side .card .code + p { margin-top: 10px; }
 
 /* 요구 사항 */
 .req { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
