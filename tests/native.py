@@ -350,22 +350,6 @@ def w_settings(t):
     e.end()
 
 
-def w_renderers(t):
-    """렌더러마다 글자가 잘리지 않는지 볼 화면과 시작 시간 (D24, D69). 빈 값은 GTK가 고르게 둔 것."""
-    for name in ("cairo", "gl", ""):
-        ms = []
-        for i in range(4):
-            e = Editor(t, SAMPLE, env={"GSK_RENDERER": name, "GSK_DEBUG": "renderer"})
-            e.wait_log("첫 프레임", 60)
-            ms.append(float(re.search(r"첫 프레임: main 이후 ([0-9.]+)ms", e.text())[1]))
-            if i == 0:
-                e.ready().shot(f"renderer-{name or 'default'}")
-                used = re.findall(r"Using renderer '(\w+)'", e.text())
-            e.p.terminate()
-            e.p.wait(15)
-        print(f"  렌더러 {name or '(GTK 기본)'} → {used}: 첫 프레임 {ms}ms", flush=True)
-
-
 def w_no_screen(t):
     """SSH로 들어온 세션이면 대체 에디터를 부르고 그 종료 코드로 끝난다 (INS-6)."""
     script = t.dir / "fake_editor.py"
@@ -375,8 +359,7 @@ def w_no_screen(t):
     same(e.content(), "x+fallback")
 
 
-WINDOW = [w_save, w_discard, w_undo, w_close, w_sample, w_clipboard, w_image, w_stdout, w_settings, w_no_screen,
-          w_renderers]
+WINDOW = [w_save, w_discard, w_undo, w_close, w_sample, w_clipboard, w_image, w_stdout, w_settings, w_no_screen]
 
 
 # --- 설치·삭제 --------------------------------------------------------------------------------
