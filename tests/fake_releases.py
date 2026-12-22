@@ -9,13 +9,15 @@
      "/kost0806/let-me-prompt/releases/download/v9.9.9/lmp-x86_64-linux": {"status": 302, "location": "https://evil.example/x"}}
   "file"은 <폴더> 안 파일 이름, "delay"는 응답 전에 기다릴 초 (시간 초과 시험). 없는 경로는 404.
   "stream_mb": N  → Content-Length 없이 N MiB를 보내고 연결을 닫는다 (크기 한도 시험). 보낸 바이트 수를
-                    <폴더>/sent.log에 계속 덮어쓴다 (받는 쪽이 끊으면 거기서 멈춤).
+                    <폴더>/sent.log에 계속 덮어쓴다 (받는 쪽이 끊으면 거기서 멈춤). 임시 파일에 쓴 뒤
+                    이름을 바꾸므로 읽는 쪽은 빈 파일을 보지 않는다.
   "truncate": N   → "file"의 Content-Length를 그대로 알리고 앞 N바이트만 보낸 뒤 닫는다 (잘린 응답 시험).
 - 받은 요청은 <폴더>/requests.log에 한 줄씩: `GET /latest ua=lmp/0.1.0 accept=application/vnd.github+json`.
 """
 import json
 import os
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -48,12 +50,16 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             chunk = b"\0" * (1 << 16)
             sent = 0
+            log = os.path.join(DIR, "sent.log")
+            tmp = f"{log}.{threading.get_ident()}.tmp"
             try:
                 for _ in range(r["stream_mb"] * 16):
                     self.wfile.write(chunk)
                     sent += len(chunk)
-                    with open(os.path.join(DIR, "sent.log"), "w", encoding="utf-8") as f:
+                    # "w"로 바로 열면 쓰는 동안 파일이 비어 있어, 그때 읽은 시험이 빈 값을 받는다.
+                    with open(tmp, "w", encoding="utf-8") as f:
                         f.write(str(sent))
+                    os.replace(tmp, log)
             except OSError:
                 pass
             return

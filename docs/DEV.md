@@ -33,13 +33,15 @@ M1 MVP 중 1a(창·종료·저장·기록)와 1b(라이브 프리뷰, 이미지 
   정리가 복구 초안 이미지 보호, 안내 줄 우선순위(잠깐 알림 > 오류), 조합 확정 판정을 입력기 확정 횟수로, 클립보드 파일 FIFO·비ASCII 이름. 5·12·15절.
 - M4-A 코드 블록 문법 강조 (MD-11, SYN-1~5): 직접 만든 토크나이저, 16개 언어, 6색, `[appearance] syntax_highlight`. 16절.
 - M4-B 파일 내용 불러오기: FILE-1~5 (파일 넣기 버튼·`Ctrl+O`·끌어다 놓기·붙여넣기, 경로 줄 + 코드 블록, `@/경로`, 크기 한도, 되돌리기). 17절.
-- 업데이트 (M4-C): `lmp update`·`--check`·`--rollback`, 편집 창 하루 한 번 새 버전 알림 (UPD-1~6, D37·D38). 리뷰 보강 D42. "업데이트" 절.
+- 업데이트 (M4-C): `lmp update`·`--check`·`--rollback`, 편집 창 3시간에 한 번 새 버전 알림 (UPD-1~6, D37·D38·D63). 리뷰 보강 D42. "업데이트" 절.
 - M4 리뷰 수정, 문법 강조 쪽 (D43 ①②): 커밋 메시지 모드 코드 블록 패닉(16절), 한 번에 동기로 칠하는 줄 수 상한과 줄 태그 떼기의 제곱 비용(9절),
   첫 칠하기 맨 위 강조, 훑기 끝 캐시 정리, 설정 창 파일 넣기 한도 상한 512KB·20,000줄(17절).
 - 찾기·바꾸기 (EDIT-9, D55): 편집 영역 오른쪽 위 상자, `Ctrl+F`·`Ctrl+H`·상단 바 찾기 버튼, 원문에서 찾기, 결과 칠하기(표 격자 칸 포함),
   모두 바꾸기 알림. 18절.
 - 편의 기능 넷 (D57~D60): `@` 파일 경로 자동 완성(EDIT-10, 19절), 이미지를 프로젝트 폴더에 저장(IMG-9, 15절),
   긴 코드 블록 접기(MD-14, 20절), 안내 줄 글자 수(WIN-7, 12절).
+- 표 넣기·편집 (TBL-5~8, D65·D66): 표는 커서가 들어가도 격자 그대로 칸 안에서 편집(TBL-5, TBL-2 바꿈), 상단 바 표 버튼의 칸 격자 선택기로 빈 표,
+  표 안 `Tab`·`Shift+Tab`·`Enter`, 행·열 넣기·지우기 막대. 21절.
 
 아직 없는 것: TBL-4(표 정렬 명령, P2), IMG-8(P2),
 강조색 따라가기(CFG-5), 초성 검색(HIST-9 일부, P2).
@@ -95,13 +97,13 @@ gsettings set org.gnome.mutter center-new-windows true   # WIN-1 (§6.2)
 ## 테스트
 
 ```sh
-cargo test                          # 단위 테스트 (356개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
+cargo test                          # 단위 테스트 (386개, 그중 성능 참고 2개는 #[ignore]; ui/blocks.rs는 pangocairo로 실제 글꼴 측정)
 cargo clippy --all-targets          # 경고 0
 cargo fmt --check
 python3 -I tests/release_version_test.py   # 릴리스 버전 계산(tools/release_version.py, D48·D51). cargo 빌드·시험 뒤에 (오프라인 cargo metadata, 리눅스 crate만: --filter-platform)
 
 cargo build --release
-tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (213개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개·찾기·바꾸기 7개·이미지 프로젝트 폴더 4개·글자 수 10개·경로 자동 완성 14개·긴 코드 블록 접기 9개·실제 입력기 9개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
+tests/integration.sh                # 실제 실행 파일 + Xvfb + xdotool (226개, 라이브 프리뷰 9개·2단계 13개·3단계 10개·4a단계 19개·결함 수정 6개·4b단계 9개·F1 8개·F2 수정 6개·G1 1개·G2 수정 4개·M4-A 문법 강조 4개·M4-B 파일 넣기 11개·M4-C 업데이트 5개·M4 합치기 1개·M4 리뷰 파일 넣기 수정 7개·M4 리뷰 문법 강조 수정 4개·M4 재리뷰 파일 넣기 수정 2개·표 격자 아래 빈칸 7개·찾기·바꾸기 7개·이미지 프로젝트 폴더 4개·글자 수 10개·경로 자동 완성 14개·긴 코드 블록 접기 9개·설정 창 ✕ 테마 1개·설정 바로 반영 2개·표 넣기·편집 8개·표 안 인라인 코드 1개·실제 입력기 9개 포함. 끝에 "통과 N, 실패 N, 건너뜀 N")
 KEEP=1 tests/integration.sh draft_crash_recover   # 임시 폴더(/tmp/lmp-it.*)를 남김
 SHOT_DIR=/tmp/shots tests/integration.sh settings_window   # 화면을 찍어 남김 (shot 호출이 있는 테스트)
 tests/integration.sh crlf discard   # 일부만
@@ -142,11 +144,12 @@ cargo test --release -- --ignored --nocapture bench   # 분석 모듈만 (순수
   흉내 낸다 (아래 "조합 중 닫기"). 실제 입력기 테스트 `ime_ibus_*`·`ime_fcitx_*`(5a절)는 ibus + ibus-hangul + ibus-gtk4, fcitx5 + fcitx5-hangul +
   fcitx5-frontend-gtk4, dbus-daemon(ibus는 dconf도)이 깔려 있을 때만 돌고 없으면 건너뛴다. 테스트마다 따로 세션 버스와 입력기 프로그램을 띄워
   한글 모드로 두고(ibus `off-keys=''`, fcitx5 `ShareInputState=All`), 두벌식 `g k s`로 "한"을 조합한 채 ✕·`Ctrl+Enter`·기록 버튼·찾기 칸을 지나
-  확정이 reset 안에서 들어와 직접 넣지 않는지 본다. `ime_fcitx_unicode`는 `U+ac00`을 넣지 않는지 본다 (D62, 고치기 전 빌드에서 실패).
+  확정이 reset 안에서 들어와 직접 넣지 않는지 본다. `ime_fcitx_unicode`는 `U+ac00`을 넣지 않는지 본다 (D71, 고치기 전 빌드에서 실패).
   GNOME Wayland text-input은 여기서 돌릴 수 없다 (CHECKLIST).
 - **통합 테스트 좌표** (라이브 프리뷰 클릭 테스트): 창 기준(`xdotool mousemove --window`)으로 본문 글자는 x=26부터,
   14px 줄의 세로 가운데는 y ≈ 65 + 23.5 × 줄 번호 (Xvfb, 창 관리자 없음, Noto Sans CJK KR). 글꼴·여백·줄 높이를 바꾸면 다시 잴 것.
 - 디버그 스위치: `LMP_LOG_TAGS=1`(로그를 켰을 때 다시 칠할 때마다 버퍼 태그 상태를 남김, `preview_raw_line` 테스트가 씀.
+  나머지 줄 칠하기(`sweep_step`)는 끝나는 걸음에서 칠한 줄이 없어도 남긴다: 예산에 걸려 끊긴 앞 걸음들이 칠한 것을 기록하려고.
   태그가 바뀌는 자리만 `[줄:바이트 '글자' [태그…]]`로 적는다), `LMP_PREVIEW=off`(라이브 프리뷰를 붙이지 않음, 성능 비교용),
   `LMP_LOG_LINE_Y=0,3`(그릴 때마다 그 줄들의 화면 y를 "줄 위치 0=18 3=72"로 남김. 보이는 영역 위 기준, 표 안 줄은 격자 행의 y).
 - **3단계 테스트 좌표**: 창 y = 39 + `LMP_LOG_LINE_Y` 값, 창 x = 5 + 버퍼 x. 문서 맨 위 표의 왼쪽 세로 테두리는 창 x=25,
@@ -155,7 +158,8 @@ cargo test --release -- --ignored --nocapture bench   # 분석 모듈만 (순수
 - **4a단계 테스트 좌표** (`tests/integration.sh`의 `HIST_BTN` 등, 창 기준): 기록 버튼 (504, 21), [☆ 고정] (286, 255),
   [전체 바꾸기] (419, 255), [커서 위치에 넣기] (517, 255), 기록 꺼짐 빈 상태의 [설정 열기] (315, 214), ✕ (576, 21).
   상단 바 버튼은 `BAR_Y`·`*_BTN_X` 상수(F2에서 바를 34px로 맞추며 다시 잼: 이미지 468, 기록 504, 설정 540, ✕ 576, y 21.
-  M4-B의 파일 넣기 버튼은 이미지 버튼 **왼쪽**에 넣어 `FILE_BTN_X` 432, 나머지 좌표는 그대로).
+  M4-B의 파일 넣기 버튼은 이미지 버튼 **왼쪽**에 넣어 `FILE_BTN_X` 432, 나머지 좌표는 그대로.
+  표 버튼(TBL-6)은 찾기 버튼과 파일 버튼 사이라 `TABLE_BTN_X` 396, 찾기 버튼 `FIND_BTN_X`는 396에서 360으로 옮김).
   아래쪽에 붙은 것(안내 줄, 기록 미리 보기 버튼)은 바 높이와 상관없다.
   기록 항목은 `seed_entry`로 직접 만든다 (6절 형식). 패널 상태는 로그 "기록 패널 열기: N개", "기록 고름: id \"제목\"",
   "기록 검색 \"검색어\": 맞음/전체개", "기록 패널 닫기", "기록 넣기 AtCursor|ReplaceAll"로 확인한다.
@@ -188,6 +192,8 @@ src/
   find.rs        찾기 순수 로직: 원문에서 찾기(대소문자 접기), 다음·이전, 개수 문구, 선택으로 검색어, 상자에 가린 만큼 (EDIT-9, 18절)
   lang.rs        코드 블록 언어 표 (확장자·펜스 이름. 지금은 파일 넣기용 최소판, SYN-* 때 바뀜)
   table.rs       표 모델(셀 글자·원문 위치·정렬), 열 너비 맞추기, 격자 기하·클릭 판정, 원문 칸 맞춤 계산 (TBL-1~3)
+  table_edit.rs  표 넣기·편집 규칙: 빈 표 원문과 넣을 자리, 격자 선택기 크기, 행 칸 나누기, Tab·Enter, 행·열 넣기·지우기의 바꾸기 목록,
+                 격자 칸 편집(칸 안 범위·커서 맞추기·화살표·지우기 경계·`|` 이스케이프·마우스 고르기) (TBL-5~8, 21절)
   single.rs      설정 창 하나만: 잠금 파일 + unix 소켓 (SET-1)
   editing.rs     리스트 이어쓰기·내어쓰기 규칙 (EDIT-6/7)
   ime.rs         입력기마다 다른 규칙 InputMethod: 확정 대기 시간, 입력 과정인 조합 문자열(D32). GTK 모듈 이름 → 구현 (5a절)
@@ -224,8 +230,9 @@ src/
   ui/history_panel.rs 기록 패널 (HIST-3~6): 검색 창·목록(GtkListView)·읽기 전용 미리 보기·버튼
   ui/path_complete.rs `@` 경로 자동 완성 목록 (EDIT-10): 겹친 상자, 키·클릭으로 넣기, 작업 스레드 모으기 (19절)
   ui/find.rs       찾기·바꾸기 상자 (EDIT-9): 칸·버튼·키, 지금 결과 고르기, 바꾸기, 가린 결과 밀기 (18절)
+  ui/table_tools.rs 표 넣기 격자 선택기(상단 바 표 버튼), 표 안 키(Tab·Enter, 격자 화살표·지우기·`|`·붙여넣기), 표 도구 막대 (TBL-5~8, 21절)
   ui/preview.rs    라이브 프리뷰 GTK 계층: 바뀐 줄만 태그 다시 칠하기, 장식·블록 그리기, 체크박스·블록 클릭, 화면 튐 보정
-  ui/blocks.rs     블록 대체 표시물(BlockView)과 캐시, 표 격자(Pango 측정·그리기·클릭 → 원문 위치), 코드 접기 막대(FoldBar, 20절)
+  ui/blocks.rs     블록 대체 표시물(BlockView)과 캐시, 표 격자(Pango 측정·그리기·클릭 → 원문 위치, 격자 편집 활성 칸·캐럿·선택·조합 글자), 코드 접기 막대(FoldBar, 20절)
   ui/textview.rs   GtkTextView 하위 클래스 (snapshot_layer로 장식을 그림)
   ui/appearance.rs CSS 적용, 포털 color-scheme 조회·구독
   ui/icons.rs      시안 SVG를 cairo로 옮긴 아이콘
@@ -355,7 +362,7 @@ macOS·Windows를 지원하게 되면 이 두 곳에 그 OS의 구현을 더한�
   커서 자리에 넣으므로 버퍼 `insert-text` 중 프로그램이 넣은 것(`suppress` — 기록 넣기·처음 내용·보조 동작, `programmatic` — 이미지 링크)을 뺀 것을 센다.
   예전에는 `글 != 전` 비교라 기다리는 동안 이미지 링크가 들어오면 확정으로 잘못 보고 조합 글자를 잃을 수 있었다.
   실제 기계에서 §6.2 시나리오 4로 확인할 것.
-- **유니코드 입력 문자열 (D32, D62)**: GTK 기본 입력기(GtkIMContextSimple)의 `Ctrl+Shift+U` 중 조합 문자열 `u` + 16진수(`^u[0-9a-fA-F]*$`)와
+- **유니코드 입력 문자열 (D32, D71)**: GTK 기본 입력기(GtkIMContextSimple)의 `Ctrl+Shift+U` 중 조합 문자열 `u` + 16진수(`^u[0-9a-fA-F]*$`)와
   fcitx5의 `U+` + 16진수(`^U\+[0-9a-fA-F]*$`)는 글자가 아니라 입력 과정이라 닫을 때(기록 패널을 열 때도) 직접 넣지 않는다
   (`InputMethod::is_entry_sequence`, 로그 "유니코드 입력 중 문자열 …은 넣지 않음"). fcitx5는 reset 때 이 문자열을 확정하지 않고 지우므로,
   고치기 전에는 `U+ac00`이 문서에 들어갔다.
@@ -392,7 +399,7 @@ GTK 설정 `gtk-im-module` → 깔린 모듈 차례로 고른다 (ibus-gtk4가 �
 
 - `ime.rs` (GTK 없음, 단위 시험): 입력기마다 다른 규칙 `InputMethod`.
   - `commit_wait()`: reset 뒤 확정을 기다리는 최대 시간 (기본 `COMMIT_WAIT` 150ms. 확정이 들어오면 그때 끝나므로 reset 안에서 확정하는 입력기는 기다리지 않는다).
-  - `is_entry_sequence()`: 글자가 아니라 입력 과정인 조합 문자열 (D32, D62). 확정되지 않고 지워져도 직접 넣지 않고, 찾기·기록 검색어에도 끼우지 않는다
+  - `is_entry_sequence()`: 글자가 아니라 입력 과정인 조합 문자열 (D32, D71). 확정되지 않고 지워져도 직접 넣지 않고, 찾기·기록 검색어에도 끼우지 않는다
     (`Composition::typed_preedit`). GTK 기본 입력기·ibus는 `u` + 16진수, fcitx5는 그것과 `U+` + 16진수(unicode 애드온), Wayland·모르는 모듈은 둘 다.
   - 구현 `GtkSimple`·`IBus`·`Fcitx`·`WaylandTextInput`·`Other`. `for_module(GTK 모듈 이름)`으로 고르고, 모르는 모듈(kime·uim 등)은 `Other`(아는 규칙을 모두 씀).
 - `ui/ime.rs` (GTK):
@@ -545,7 +552,7 @@ GTK 설정 `gtk-im-module` → 깔린 모듈 차례로 고른다 (ibus-gtk4가 �
   | 인용 | `>` 숨김, 왼쪽 여백 + 세로줄(깊이 3까지), 흐린 글자 |
   | 구분선 | `---`를 투명하게 두고 가로선 |
   | 링크 | 텍스트만 강조색 + 밑줄, `[`·`](url)` 숨김. 클릭해도 열지 않음(편집 위치로 커서만 감) |
-  | 표 | 커서 밖: 격자 (아래 "표 격자"). 커서 안: 단위 전체가 고정폭 13px 원문, 파이프는 보조 색, 칸 맞춤 (TBL-3) |
+  | 표 | 격자 (아래 "표 격자"). 커서가 들어가도 격자 그대로 칸 안에서 편집 (21절 "격자 편집"). 표 밖까지 걸친 선택·리스트 항목 안 표·아주 큰 표: 단위 전체가 고정폭 13px 원문, 파이프는 보조 색, 칸 맞춤 (TBL-3) |
   | 이미지 | 이미지만 있는 줄은 썸네일 (MD-12, 15절). 글 가운데 이미지는 원문 그대로. 설명 안의 강조는 해석하지 않음 |
   | git 메시지 | `COMMIT_EDITMSG` 등에서 `#` 줄은 주석(보조 색), 제목 아님 (INT-11). 같은 길이 공백으로 가린 사본을 파싱해 위치 유지 |
 - 강조 규칙은 pulldown-cmark(CommonMark) 그대로다. `**결과(예시)**를`처럼 닫는 `**` 앞이 문장 부호이고 뒤에 글자가 붙으면 굵게가 아니다
@@ -732,6 +739,7 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
 - 조합 중(`preedit-changed`로 추적한 문자열이 비어 있지 않음)에는 다시 칠하기를 건너뛰고, 조합이 끝나면(빈 문자열) 다시 예약한다.
   조합이 시작될 때 다시 칠하기가 밀려 있으면(클릭 직후 바로 한글 입력) 한 번 칠해 커서 줄을 원문으로 만든 뒤 고정한다.
   예약이 idle이라, ibus가 "확정 + 새 조합"을 한 이벤트 안에서 보내도 그 사이에 칠하지 않는다.
+  격자 편집 중(커서가 숨긴 표 원문 줄 위)이면 예외로 조합 중에도 칠한다 (D67, 21절 "격자 편집"의 조합).
 - 조합 글자 모양: 밑줄은 입력기가 준 속성 그대로다 (GTK 4.14에는 TextView 조합 글자 스타일을 바꾸는 API·CSS 노드가 없다).
   **옅은 강조색 배경은 장식으로 그린다**: 커서 자리 글자 위치(조합 글자 시작) ~ `cursor_locations`의 강한 커서(조합 커서) x.
   조합 커서가 조합 글자 끝에 있다는 가정이다 (ibus-hangul은 그렇다). 조합 글자가 줄바꿈되면 배경을 그리지 않는다.
@@ -752,15 +760,15 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
    높이별 태그 묶음(`height_tags`, 이름 `lmp-blockh-N`)에서 꺼내 붙인다. 높이가 바뀌면(창 너비가 바뀌어 줄바꿈이 달라짐) 그 줄만 다시 칠한다.
 4. **그리기**: `paint`(BelowText)가 보이는 받침 줄마다 `line_yrange(받침 줄).y`, x = 그 줄 시작의 `iter_location().x`에 `draw`.
 5. **클릭** (MD-R6): 캡처 단계 `GestureClick`이 체크박스 다음으로 `block_at`을 본다. 블록 위면 `hit`으로 원문 위치를 얻어 `place_cursor` →
-   단위가 원문이 되고, 화면 튐 보정이 누른 행을 그 자리에 둔다 (`line_y`). 로그 "블록 클릭 → 줄:바이트".
+   이미지는 원문이 되고 화면 튐 보정이 누른 행을 그 자리에 둔다 (`line_y`). 표는 격자 그대로 그 칸을 편집한다 (21절 "격자 편집"). 로그 "블록 클릭 → 줄:바이트".
 6. 원문이 바뀔 때마다 분석은 다시 하지만 표시물은 캐시에서 나오므로, 표 밖 편집은 표를 다시 재지 않는다.
 
 **이미지 썸네일(IMG-5)**도 같은 방법이다 (`UnitKind::Image`, `ui/image_thumbs.rs`의 `ImageBlock`). 15절.
 **긴 코드 블록 접기(MD-14)**도 같은 방법이다 (`UnitKind::CodeBlock`, `Analysis::fold_code`, `ui/blocks.rs`의 `FoldBar`). 단위 전체가 아니라
 뒷부분(`Analysis::block_lines`)만 접는다. 20절.
 
-장단점: 버퍼·저장·실행 취소·검색을 전혀 건드리지 않고 위젯 수명·위치 동기화가 없다. 대신 격자 안 글자는 선택·스크린 리더에 드러나지 않는다
-(복사는 원문으로 됨). 접은 코드 블록의 가운데 줄은 `invisible`이라 GTK가 보이는 글자로 치지 않는다: 복사는 그 전에 다시 칠해 원문이 되게 했고,
+장단점: 버퍼·저장·실행 취소·검색을 전혀 건드리지 않고 위젯 수명·위치 동기화가 없다. 대신 격자 안 글자는 스크린 리더에 드러나지 않고,
+격자 편집의 캐럿·선택은 GTK가 아니라 우리가 그린다 (복사는 원문으로 됨, 21절). 접은 코드 블록의 가운데 줄은 `invisible`이라 GTK가 보이는 글자로 치지 않는다: 복사는 그 전에 다시 칠해 원문이 되게 했고,
 스크린 리더에는 빠진다 (20절).
 
 쓰지 말 것 — **child anchor(U+FFFC)**: 앵커를 넣고 빼는 것이 버퍼 편집이라 실행 취소 기록에 들어가거나(`begin_irreversible_action`이면 기록이 비워짐),
@@ -785,6 +793,12 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
   쓸 너비 = 편집 영역 너비 − 왼쪽·오른쪽 여백. **창보다 넓은 표는 가로 스크롤 없이 셀 글자를 줄바꿈한다** (EDIT-5의 줄바꿈 원칙과 같게).
 - 모양 (§4.7, 시안 Main/TableEdit/Dark): 셀 안쪽 여백 12×3px, 1px 테두리(`table_border` 색), 머리글 행 배경(`table_head_bg` 색), 정렬은 Pango 정렬로.
   위·아래 바깥 여백 6/4px. 다크 테마는 색 토큰만 바뀐다.
+- **셀 인라인 코드 바탕** (MD-3): 격자는 글자 태그를 쓰지 않으므로 바탕을 직접 칠한다 (`paint_code`). 상자(`CellView::code_boxes`)는 열 너비를
+  정한 뒤 한 번 재고, 화면 줄마다 하나다. 색은 본문 태그와 같은 반투명 `theme::code_tag_bg`라 머리글 행 배경 위에서도 그만큼 진해져 구분된다.
+  반투명이라 겹치거나 벌어진 자리가 줄로 보이므로, 맞닿은 코드 조각(`\|`에서 나뉜 것)은 하나로 잇고(`code_ranges`) 상자 끝은 정수 px로 맞춘다.
+  찾기 결과보다 먼저 칠한다. 격자 편집 중인 칸(원문 글자)에는 없다.
+- **첫 줄 기준선**: 행의 칸마다 글자를 `CellView::dy`만큼 내려 첫 줄 기준선을 맞춘다. 코드만 있는 칸은 고정폭 글꼴이라 줄이 낮아, 칸 맨 위에 맞추면
+  글자가 옆 칸보다 3px쯤 떠 보였다. 그리기·찾기 결과·캐럿·클릭 판정(`hit`)이 모두 `dy`를 더한 자리를 쓴다.
 - **자리 나누기 (격자 아래 빈칸 없음)**: 격자는 받침 줄 맨 위부터 그리고, 자리(`pixels-above-lines`)는 표 줄마다 나눠 잡는다
   (`blocks::fold_pixels`, `BlockView::fold_px`). 줄 `rel`의 위가 격자 안 그 행의 y(`line_y`; 받침 줄은 격자 맨 위, 구분 줄은 머리글 아래
   경계라 다음 행은 2px 밀림)에 오고, 마지막 줄 끝이 격자 아래 끝(아래 바깥 여백 포함)에 오게 한다. 접은 줄은 `Hidden`(0.02배) 글자만으로도
@@ -916,7 +930,8 @@ GTK 4.14 `GtkTextLayout`은 줄 표시를 만들며 "직전 스타일"을 캐시
     표 아래에서 ↑를 누르면 마지막 행이 아니라 받침 줄(머리글)로 간다. 줄 높이 배율(`line-height`)로 줄여도 0px이 되면 같다.
     접은 코드 블록(20절)은 가운데 줄에 쓰되 마지막 줄(닫는 펜스)은 남겨 ↑가 거기로 간다.
   - 보이는 영역 맨 위가 받침 줄이 아닌 표 줄이면 그리기(`paint`)는 받침 줄부터 훑는다 (격자를 그리는 장식은 받침 줄에만 있다).
-- 원문 ↔ 격자 전환은 다른 여러 줄 단위와 같다: 표 안 한 줄이라도 커서·선택이 걸치면 표 전체가 원문.
+- 원문 ↔ 격자 전환: 선택이 표 밖까지 걸치면 표 전체가 원문이다 (다른 여러 줄 단위와 같음). 커서·선택이 표 안에만 있으면 격자 그대로
+  칸을 편집한다 (21절 "격자 편집", D66). 리스트 항목 안 표는 커서가 들어가면 원문이다 (`table_edit::editable`).
 - **아주 큰 표 (D32)**: 200행(머리글 포함, 구분 줄 빼고) 또는 셀(행 × 열) 4,000개를 넘으면(`table::too_big`) 표 모델을 만들지 않는다.
   단위(`UnitKind::Table`)는 남고 `block`이 없어서 `resolve`가 커서 밖에서도 원문 모양(고정폭 + 파이프 기호 색)으로 칠하고,
   원문 칸 맞춤(TBL-3)도 재지 않는다 (셀마다 Pango 측정이라 표 크기에 비례해 느려지므로). 단위 테스트 `huge_table_stays_raw`, `too_big_limits`.
@@ -944,7 +959,7 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
 
 - 글자 자리 계산은 GTK 레이아웃을 묻는다. 장식이 많은 화면에서 그리기 비용이 조금 늘지만 보이는 줄만 훑는다.
 - 리스트 항목이 줄바꿈될 때 둘째 화면 줄의 내어쓰기(hanging indent)는 없다.
-- 격자 안 글자는 마우스로 선택할 수 없다 (누르면 원문이 된다). 스크린 리더에는 원문 줄이 접힌 상태로 남는다.
+- 격자 안 글자는 스크린 리더에 원문 줄이 접힌 상태로 남는다 (격자 편집 중인 칸도 같음).
 - 원문 표의 칸 맞춤은 줄바꿈이 생길 만큼 긴 행에서는 맞지 않을 수 있다 (줄바꿈된 줄은 그대로).
 - 표에서 커서를 옮겨 원문↔격자가 바뀌며 커서 줄 위치 고정이 아래 여백을 늘리는 프레임에 `Gtk-WARNING Trying to snapshot GtkGizmo … without a
   current allocation`이 한 번 나올 수 있다 (G2 L12 조사, 고치지 않음). 경고의 위젯은 스크롤 막대의 `trough`(GtkGizmo ← GtkRange ← GtkScrollbar ←
@@ -1000,8 +1015,37 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   (`translate_key`로 Shift 안 누른 keyval을 얻어 `Shift+Enter`와 `Shift+Return`을 같게 본다).
   수식키는 `keys::effective_mods`로 본다: X11에서 Alt 키에 함께 잡히는 Meta(`META_MASK`)는 Alt와 같이 오면 버리고, 혼자 오면 Super로 본다 (D32,
   그러지 않으면 `Alt+X`가 `Alt+Super+X`가 되어 `Alt+↑` 등이 듣지 않음). `Alt+↑↓`(HIST-9) 비교도 같은 함수. 단위 테스트 `alt_with_meta_is_not_super`.
-- 이미 떠 있는 편집 창은 설정을 다시 읽지 않는다 (SET-7: 다음 실행부터). 창 크기 기억은 `$XDG_STATE_HOME/lmp/window-size`(`WxH`)에 닫을 때 쓴다.
+- 창 크기 기억은 `$XDG_STATE_HOME/lmp/window-size`(`WxH`)에 닫을 때 쓴다.
   최대화·전체 화면이거나 처음 크기와 같으면 쓰지 않는다. 위치는 기억하지 않는다.
+
+#### 열린 편집 창에 바로 반영 (SET-7, D64)
+
+- 편집 창은 뜰 때 설정 파일을 `gio::File::monitor_file`로 지켜본다 (`Editor::watch_config`). `write_field`는 임시 파일 + `rename`이라
+  한 번 저장에 `Deleted`·`Created`·`ChangesDoneHint`처럼 신호가 여럿 온다: 100ms(`CONFIG_RELOAD_DELAY`) 안의 신호를 몰아 한 번 읽는다.
+  설정 파일이 심볼릭 링크면 링크 대상 자리도 지켜본다 (`write_atomic`은 링크 대상 폴더에 쓴다). 폴더가 아직 없으면 GLib이 몇 초마다
+  다시 확인하므로, 창이 다시 활성화될 때(`is-active`, 설정 창을 닫고 돌아올 때)도 한 번 읽는다. 로그 "설정 파일 신호: …".
+- `Editor::reload_config`: 다시 읽은 `Config`가 지금 값과 같으면 아무것도 하지 않는다. 다르면 `apply_config`가 달라진 값만 반영하고
+  "설정 다시 읽어 반영함 (Nms)"를 남긴다 (실측 약 25ms, 대부분 CSS 다시 만들기). 문법 오류 등 `Loaded::error`면 지금 설정을 그대로 두고
+  안내 줄 경고 "설정 파일을 읽지 못해 바뀐 설정을 반영하지 않았어요 (…)". 잘못된 값 경고(`Loaded::notice`)도 다시 읽을 때마다 바꾸거나 내린다
+  (`config_notice`, 첫 프레임 뒤 확인 전이면 그 확인이 지금 값을 건다). 편집 창은 설정 파일에 쓰지 않는다.
+- 반영 방법:
+  - 테마: `Appearance::set_choice` (명령줄 `--theme`이 있으면 그대로). 시작할 때 시스템 따라가기가 아니었으면 "시스템"으로 바꿀 때
+    포털 감시를 띄워 붙인다 (`Appearance::attach_portal`, `Editor::portal`이 살려 둔다).
+  - 글꼴·글자 크기: `theme::set_fonts` → `Appearance::refresh`(CSS 다시 만들기, `connect_changed` 처리기가 팔레트도 다시 줌) → 편집 영역 줄 간격
+    (`set_line_spacing`) → `Preview::reconfigure`. 본문 글꼴·크기는 CSS가 바꾸고, Pango 컨텍스트가 바뀐 프레임에 `remeasure`가 격자·접은 줄 높이를
+    다시 잰다 (9절). 고정폭 글꼴은 CSS가 아니라 태그(`set_family`)라 `reconfigure`가 고정폭 태그 6개를 바꾸고 글꼴에 매인 캐시(격자·접은 줄 높이·
+    원문 표 여백·이미지 자리·`font_base`)를 버린다. 기록 패널이 있으면 그 미리 보기도 (`HistoryPanel::reconfigure`).
+  - 문법 강조·긴 코드 블록 접기: `syntax::set_enabled`, `Preview::reconfigure`(토큰 캐시를 버리고 `syntax_on`·`fold_code`를 바꿈).
+    `reconfigure`는 글을 고친 것처럼 `text_dirty`로 다시 분석·칠한다: 결과가 달라진 줄만 태그를 다시 붙이고(9절 비교), 보이는 곳 밖은 유휴 시간에 훑는다.
+  - 리스트 이어쓰기·들여쓰기: `EditState`의 `Cell`. 리스트 이어쓰기 처리기는 늘 붙여 두고 처리기 안에서 본다.
+  - `@` 경로 자동 완성: 끄면 `PathComplete::set_enabled(false)`(목록을 닫고 더 열지 않음), 꺼진 채 시작했으면 처음 켤 때 붙인다 (마크다운 문서만).
+  - 단축키: 키 처리는 `Editor::config`를 바로 본다. 안내 줄 칩(`HintBar::set_shortcuts`)과 기록·파일 버튼 툴팁을 바꾼다.
+  - 파일 넣기 방식·한도, 이미지 저장 위치: `ImageInput::set_options` (진행 중인 작업은 시작할 때 값). 저장 위치가 바뀌면 기록 메타데이터에 남길 이미지 폴더를 더한다
+    (`Session::add_history_image_dir`, 예전 폴더도 남김).
+  - 기록 남기기·보관 개수: `Session::set_history_enabled`(다시 켜면 복구 초안을 다시 씀)·`set_history_limit`.
+  - 다음 실행부터: 기본 창 크기(열린 창 크기는 바꾸지 않음), 업데이트 확인(첫 화면 뒤 한 번), 이미지 보관 기간(시작할 때 정리). 마지막 크기 기억은 닫을 때 지금 값을 본다.
+- 통합 테스트: `settings_live`(설정 창으로 테마·글자 크기·리스트 이어쓰기 → 편집 창 로그·바탕 픽셀·입력), `settings_live_file`(파일을 `mv`로 바꿔 넣어
+  단축키·들여쓰기, 이어서 그 자리 덮어쓰기로 문법 오류 → 경고·설정 유지).
 
 ### 11. 설정 창 (SET-1~8)
 
@@ -1009,7 +1053,10 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   상단 바 `CenterBox`: 아이콘+"설정" | [일반|편집|보관] | ✕. 아래는 `GtkStack`(`vhomogeneous=false`)과 바닥줄(설정 파일 경로 + [파일 열기] + 저장 상태).
 - 일반 탭: 모양(테마·본문 글꼴·고정폭 글꼴·글자 크기·코드 블록 문법 강조) | 창. 문법 강조 스위치는 M4-A에서 모양의 마지막 줄로 넣었다
   (그래서 창 섹션 줄이 51px 내려감: 통합 테스트 `settings_window`의 "마지막 크기 기억" 좌표 475).
-- 바꾸는 즉시 `write_field`. 테마는 그 창에도 바로 적용 (`Appearance::set_choice`). 글꼴 목록은 창을 띄운 뒤 채운다 (한글 '가'를 가진 글꼴만, 약 30ms).
+- 바꾸는 즉시 `write_field`. 테마는 그 창에도 바로 적용 (`Appearance::set_choice`). 열린 편집 창은 파일 감시로 따라온다 (10절 "열린 편집 창에 바로 반영").
+- 상단 바 ✕(`button.lmp-set-close`)는 배경을 `background` 단축 속성으로 칠한다. `background-color`만 쓰면 GTK 테마가 버튼에 까는 배경 그림
+  (`background-image`)이 위를 덮어, 시스템 GTK 테마가 다크면 라이트 테마에서도 버튼이 어둡게 남았다 (통합 테스트 `settings_close_theme`:
+  `GTK_THEME=Adwaita:dark` + 라이트에서 ✕ 바탕 픽셀이 `nav_bg`). 글꼴 목록은 창을 띄운 뒤 채운다 (한글 '가'를 가진 글꼴만, 약 30ms).
   너비·높이 칸은 범위 안일 때만 저장하고, 포커스를 잃으면 저장된 값으로 되돌린다.
 - 단축키 캡처: [변경] → 창 캡처 단계 키 컨트롤러가 다음 조합을 받는다. 거부하면 이유를 그 줄에 빨갛게. [취소]는 원래 값.
 - `center-new-windows`: `gio::SettingsSchemaSource`로 `org.gnome.mutter` 스키마를 먼저 찾고(없으면 "확인할 수 없음", `Settings::new`는 스키마가 없으면 abort하므로),
@@ -1064,7 +1111,7 @@ Pango 버그). 그래서 `Strike` 태그는 속성 없이 표시만 하고, `pai
   2. 설정 파일 경고 (위 10번).
   3. 복구 초안 옮기기 (6a절, D30). 하나라도 옮겼으면 경고.
   4. GNOME Wayland(`XDG_CURRENT_DESKTOP`에 GNOME)에서만 `center-new-windows`를 보고 꺼져 있으면 정보 상태.
-  5. (`run_checks` 다음) 하루 한 번 업데이트 확인을 백그라운드로 시작 (UPD-5, "업데이트" 절).
+  5. (`run_checks` 다음) 3시간에 한 번 업데이트 확인을 백그라운드로 시작 (UPD-5, "업데이트" 절).
 - 디버그 스위치 `LMP_CHECK_CENTER=1`: GNOME Wayland가 아니어도 4를 한다 (테스트용).
 
 ### 13. X11 배치 (WIN-1 X11, WIN-2, §6.3)
@@ -1263,7 +1310,7 @@ examples/drag_source.rs  테스트용: 파일을 끌어 오는 창 (파일 관�
 #### 프로젝트 폴더에 저장 (IMG-9, D58)
 
 - 설정 `[images] location = "cache" | "project"` (`config::Config::image_location`, `images::Location`, 기본 `cache`). 잘못된 값은
-  다른 값처럼 경고 + 기본값. 설정 창 보관 › 이미지 맨 위 "저장 위치" 드롭다운 (캐시 폴더 / 프로젝트 폴더). 다음 편집 창부터 (SET-7).
+  다른 값처럼 경고 + 기본값. 설정 창 보관 › 이미지 맨 위 "저장 위치" 드롭다운 (캐시 폴더 / 프로젝트 폴더). 열린 편집 창에도 바로 (SET-7, 10절).
 - 저장할 곳은 `images::SaveTarget { cache, project }`. 편집 창이 뜰 때 `image_input::save_target(location)`이
   `current_dir()`과 홈(`canonicalize`)으로 만든다 (파일 시스템은 건드리지 않음). `images::project_problem`(순수)이 작업 폴더가
   `/`이거나 홈 그 자체이거나 상대 경로이거나 이름이 UTF-8이 아니면(링크에 U+FFFD가 들어가므로) 이유를 돌려주고, 그러면 `project = Some(Err(이유))` → 늘 캐시. 로그 "이미지 저장 위치: project /x/.lmp/images",
@@ -1407,7 +1454,7 @@ src/ui/preview.rs compute()가 resolve() 결과에 Syn 구간을 더한다 (캐�
   문서 전체를 훑은 뒤(맨 위부터 시작한 `sweep_step`의 끝, 또는 전체를 한 번에 칠했을 때) 그사이 쓰지 않은 블록을 버린다 (`Cache::prune`, 9절 "훑기 끝 캐시 정리").
 - **태그**: `Style::Syn(Tok)` 6개(`lmp-Syn(Keyword)` 등)를 `Style::Code` 다음에 만든다 (인용의 흐린 글자색보다 우선). 색은 `set_palette`가 바꾼다 (테마 전환 즉시).
 - **켜기/끄기 (SYN-3)**: `[appearance] syntax_highlight = true`(기본). 편집 창이 설정을 읽은 뒤 `syntax::set_enabled`로 정하고 `Preview`가 붙을 때 읽는다
-  (SET-7: 다음 실행부터). 설정 창 일반 › 모양의 마지막 줄에 스위치. 쓰기는 10절 `write_field`(주석 보존).
+  (열린 창에서 바꾸면 `Preview::reconfigure`, SET-7·10절). 설정 창 일반 › 모양의 마지막 줄에 스위치. 쓰기는 10절 `write_field`(주석 보존).
 
 #### 색 (SYN-3, §4.7 토큰 `syn_*`)
 
@@ -1710,7 +1757,7 @@ src/ui/image_input.rs   이미지 넣기를 첨부 넣기로 넓힘 (아래 "이
   (`halign End`, `valign Start`, 오른쪽 14px = 스크롤 막대 자리), 단축키·상단 바 버튼·안내 줄·잠깐 알림·기록 패널과 잇는다 (`Editor::attach_find`).
 - `src/ui/preview.rs`: `set_find_marks(Some(FindMarks { hits, current }))`로 결과를 받아 BelowText 층에 칠한다.
   원문 줄과 렌더링된 줄은 결과 글자마다 `iter_location`으로 띠를 만들어 칠하고(지금 결과는 선택 색이라 건너뜀),
-  격자로 접은 블록(표)은 `BlockView::draw_marked`에 (블록 안 줄 번호, 줄 안 바이트 범위)를 넘겨 셀 글자 아래에 칠한다
+  격자로 접은 블록(표)은 `BlockView::draw_marked`에 (블록 안 줄 번호, 줄 안 바이트 범위)를 넘겨 셀 글자 아래(인라인 코드 바탕 위)에 칠한다
   (`table::Cell::display_range`가 원문 바이트 → 셀 표시 글자 바이트). 코드 블록 등 접히지 않은 블록은 보통 줄과 같다.
   인라인 코드 배경은 글자 태그(`Style::Code`)라 GTK가 BelowText 층 **위에** 그린다. 불투명하면 인라인 코드 안의 결과가 가려지므로
   `theme::code_tag_bg`가 편집 영역 배경 위에서 `code_bg`가 되는 반투명 색을 만든다 (원문 줄 배경 위에서는 그 색이 살짝 비침).
@@ -1931,6 +1978,125 @@ Claude Code·Codex 입력창의 `@` 파일 고르기를 lmp 안에서도 한다.
 - 스크린 리더에는 접힌 줄이 빠진다 (위 "invisible의 대가").
 - 숨은 줄의 찾기 결과 위치는 막대의 개수로만 알 수 있다.
 - 접은 상태를 블록마다 기억하거나 손으로 접고 펴는 기능은 없다 (D59).
+
+### 21. 표 넣기·편집 (TBL-5~8, D65·D66·D67)
+
+원문 표를 손으로 치지 않고 넣고 고치게 한다. 규칙은 `src/table_edit.rs`(순수), 버퍼에 적용·위젯은 `src/ui/table_tools.rs`(`TableTools`),
+격자 편집 그리기는 `src/ui/preview.rs`·`src/ui/blocks.rs`. 버퍼는 늘 원문이고(1절) 바뀌는 바이트만 바꾼다 (INT-5).
+
+- **표 범위**: 어느 줄부터 어느 줄까지가 표인지는 라이브 프리뷰의 문서 분석(`preview::Analysis::unit_of`, `UnitKind::Table`)으로 정한다.
+  `ui::preview::Preview::unit_at`이 지금 분석을 돌려주고, 분석이 버퍼보다 늦으면(`text_dirty`, 입력 직후) `TableTools`가 그 자리에서
+  `preview::analyze`를 다시 돌린다 (키 하나에 한 번, 표 안에서 Tab·Enter를 누를 때만). `LMP_PREVIEW=off`여도 같은 분석을 쓴다.
+  `table_edit::editable`이 거르는 표(두 줄 미만, 구분 줄에 칸 없음, 리스트 항목 안 `- | a |`)는 다루지 않는다.
+  커서 줄에 파이프가 없으면(표 바로 뒤에 붙어 행이 된 글, D28) 표 밖으로 본다.
+- **위치**: `table_edit`은 표 첫 줄(머리글)을 0번으로 하는 줄 번호와 **줄 시작 기준 바이트**만 다룬다. 결과는 `Plan { changes, cursor }`:
+  `Change::Edit { line, range, text }`(줄 안 바꾸기), `Insert { at, text }`(앞 줄 끝에 줄바꿈 + 글), `Delete { line }`(줄을 줄바꿈까지).
+  `TableTools::apply`가 뒤에서부터 적용하고(앞 위치가 흔들리지 않게) 줄바꿈은 문서 규칙(D19, `crlf`)을 따른다. 마지막 버퍼 줄을 지울 때는
+  앞 줄바꿈을 지운다. 모두 `begin_user_action` 하나(`Ctrl+Z` 한 번)이고 `EditState.suppress`로 리스트 이어쓰기 등을 막는다.
+- **열 넣기·지우기** (`insert_col`·`delete_col`): 줄마다 칸을 나눠(`parse_row`, `\|`만 글자, 인라인 코드 안 파이프도 칸 경계 = GFM) 그 칸
+  자리만 바꾼다 (`diff_line`으로 앞뒤 같은 바이트를 뺀 `Edit`). 구분 줄 새 칸은 ` --- `. 칸이 모자란 본문 행은 그대로, 여닫는 파이프 없는
+  줄은 맨 앞·맨 뒤에 넣을 때 파이프를 더하고, 지운 뒤 파이프가 없어지는 줄은 `| … |`로 감싼다.
+- **넣기** (`empty_table`·`insertion`): D65 ②. 넣는 기준 줄은 커서가 여러 줄 단위(표, 밑줄 제목) 안이면 그 단위 마지막 줄, 아니면 커서 줄.
+  코드 블록 안 판정은 분석의 `UnitKind::CodeBlock`(펜스 줄 포함)이다.
+- **격자 편집** (TBL-5, D66): 커서가 표 안이어도 표를 원문으로 바꾸지 않고 칸 안에서 편집한다. 버퍼 커서는 숨긴 표 원문 줄 위에 있고,
+  화면에만 칸 안 캐럿을 그린다.
+  - 상태: `Preview::render`가 `grid_state(삽입 줄, 삽입 바이트, 선택 끝 줄)`로 `GridEdit { lines, active: Active, line, span, snap }`를 정한다.
+    조건은 삽입·선택 끝이 같은 `UnitKind::Table` 단위 안, `table_edit::editable`, 표 모델이 있음(D32 큰 표가 아님). 그러면 원문 범위(`raw`)를
+    비워 표가 격자로 남는다. `grid`가 바뀌면(표·활성 칸) 그 표의 모든 줄을 다시 칠하고(받침 줄이 활성 칸을 섞은 표시물을 씀), 편집 영역에 CSS
+    클래스 `lmp-grid-edit`를 붙인다: GTK 캐럿(`caret-color`)과 선택 색을 투명하게. GTK 4.14는 캐럿 색을 `> text`가 아니라 `textview` 노드에서
+    읽으므로 둘 다에 준다. 그래서 진짜 캐럿 색은 글자 색이고, 칸 캐럿도 글자 색(`BlockColors::caret`)으로 그린다.
+  - 커서 맞추기: `table_edit::snap`이 칸 글자 밖 커서(줄 맨 앞·파이프·여백·구분 줄)를 가까운 칸 글자로 옮길 자리를 주고, `render`가 내부 상태를
+    놓은 뒤 선택이 없을 때만 `place_cursor`한다 (로그 `격자 편집: 커서를 칸 안으로 L:B`). 칸 안 범위는 `cell_span`(앞뒤 공백 뺀 글자, 빈 칸은 가운데
+    한 점)에 커서 자리를 더한 `cell_span_at`이다: 파이프 옆 여백 한 칸보다 안쪽 공백 위 커서는 그대로 둔다. 이것이 없으면 `New` 뒤에 친 공백 뒤
+    커서가 글자 끝으로 끌려가 다음 글자가 공백 앞에 붙었다 (`New York` → `NewYork `, 통합 시험 `table_grid_edit`의 `Ctrl+Backspace`가 잡음).
+  - 활성 칸 그리기: `BlockCache::get(..., active)`가 `Active { row, col, raw, start }`를 열쇠에 섞어 따로 만든 표시물을 준다. 그 칸은 기호를 뺀
+    글자 대신 원문 글자 `raw`를 런 하나(`exact`, 원문 시작 `start`)로 가져 `source_at`·`display_range`가 원문 바이트로 바로 간다. 칸 너비도 원문
+    글자로 잰다. `paint`가 `cell_edit`으로 `CellEdit { caret, sel, marks, preedit, text }`를 만들어 `draw_edit`에 넘긴다: 캐럿은 1px 막대
+    (`index_to_pos`), 칸 안 선택은 강조색 배경, 여러 칸에 걸친 선택은 찾기 결과처럼 줄마다 원문 범위(`marks`), 조합 중 글자는 레이아웃 사본에
+    끼워 밑줄 + 옅은 배경(MD-R5). 표시물이 칠하기보다 늦을 때를 위해 `text`에 버퍼의 지금 칸 글자를 실어 그린다.
+  - 조합 (D67): `render`는 격자 편집 중이면 조합 중에도 돈다 (`self.grid`가 있을 때만. 격자 밖 조합은 MD-R5대로 미룸). `preedit-changed`도
+    격자 편집 중이면 다시 칠하기를 예약한다. 조합 중이면 `Active::preedit`에 (원문 안 커서 바이트, 조합 문자열)을 넣어 표시물 열쇠가 바뀌고,
+    `TableBlock::build`는 그 칸 레이아웃의 사본(`CellView::sized`)에 조합 글자를 끼워 너비(`natural`·`widest_word`)와 행 높이를 잰다. 칸
+    레이아웃 글자는 `raw` 그대로라 `hit`·`source_at`은 원문 바이트와 1:1이다. 조합 중에는 원문 범위를 비워 두고(표를 원문으로 바꾸지 않음)
+    커서 맞추기(`snap`)도 하지 않는다. 이것이 없을 때 GNOME Wayland(text-input-v3: 확정과 다음 조합이 한 `done`에 옴)에서는 낱말이 끝날 때까지
+    조합이 끝나지 않아 칠하지 않았고, 머리글 칸 확정의 `after_edit`가 받침 줄(`Deco::Block`) 상태를 비운 채 남아 `paint`가 표시물을 못 찾았다
+    (격자가 사라지고 `table_box`가 없어 막대가 줄 끝 x로 감). 본문 칸은 받침 줄이 남아 격자는 보였지만 옛 열 너비의 레이아웃에 조합 글자를
+    끼워 칸 안에서 줄바꿈되었다.
+  - GTK 조합 글자: GTK 4.14 `add_preedit_attrs`는 조합 글자에 줄 글꼴(`style->font`)만 쓰고 `font_scale`을 넣지 않아, 숨긴 줄(`Style::Hidden`,
+    ×`HIDDEN_SCALE`)에서도 제 크기로 놓였다 (줄이 높아져 아래 글이 20px쯤 내려감, ibus X11은 검은 바탕 조합 글자가 표 위에 보임).
+    `place_ime_tag`가 격자 편집 줄 하나에 태그 `lmp-grid-ime`(배율 `1/HIDDEN_SCALE`, 글자 크기 = 본문 글꼴 크기 × `HIDDEN_SCALE`을 정수로
+    버림, 절대 크기면 절대 크기)를 둔다. GTK는 태그 배율을 곱하고(0.02 × 50 = 정확히 1.0) Pango도 배율 곱을 정수로 버리므로 숨긴 줄 글자
+    크기는 같고, 조합 글자만 줄인 크기다. 매 칠하기 끝에 둔다 (줄을 다시 칠하면 `clear_tags`가 뗌. 다른 줄에 남은 범위는 지움). 본문 글꼴이
+    바뀌면(SET-7) 크기를 다시 넣는다(`ime_font`). 글자 크기를 넣기 전에는 태그를 두지 않는다 (배율만 있으면 숨긴 줄이 제 크기가 됨).
+  - 키 (`TableKey::Move`·`Erase`·`Pipe`, `grid_only`): 같은 갈고리(`EditState::table_keys`)에서 받는다. 처리 전에 `Preview::grid_editing()`이
+    밀린 다시 칠하기를 먼저 해(조합 중이 아니면) 맞춘 커서 자리에서 본다. 규칙은 `table_edit::step`(←→↑↓ Home End Ctrl+←→, `Go::To/Above/Below`),
+    `extend`(Shift: 칸 안에서만), `erase`(칸 경계면 `None` = 키를 먹음, 글자 하나는 GTK에 맡김, Ctrl 낱말은 직접 지움), `cell_text`(`|` → `\|`,
+    줄바꿈·탭 → 공백). 표 밖에서 `↑`·`↓`가 격자 표로 들어가면 `enter_grid`가 `Preview::grid_entry`로 같은 x의 칸 자리를 찾는다. 조합 중 지우기 키는
+    입력기에 맡기고, 다른 키는 확정 뒤(`key_after_settle`) 처리한다. `Tab`·`Enter`는 칸 안 선택이 있어도 표 규칙이다. 문서 맨 위 표의 첫 머리글 칸
+    맨 앞(`at_first_cell_start`) `Enter`는 `line_above_table`이 버퍼 맨 앞에 줄바꿈 하나를 넣는다.
+  - 붙여넣기: 편집 영역 `paste-clipboard` 신호(이미지 붙여넣기 다음에 이음)에서 격자면 기본 처리를 막고, 조합을 확정한 뒤 클립보드 글을 읽어
+    `grid_insert`(선택 지우기 + `cell_text` + `insert_interactive_at_cursor`, 사용자 동작 하나)로 넣는다.
+  - 마우스: 격자 클릭은 `hit`(활성 칸은 원문 바이트) → `place_cursor`, 두 번·세 번 누르기는 `select_in_cell`(`table_edit::select_at`),
+    끌기는 클릭과 묶은 `GestureDrag`(캡처 단계)가 `drag_select`(`table_edit::drag_to`: 누른 칸 안으로 줄임, 격자 밖이면 끈 방향으로 칸 끝·처음).
+  - 도구 막대 자리(`place`): 격자면 `Preview::table_box`(버퍼 좌표 격자 상자) 오른쪽 끝, 높이는 첫 본문 행 줄 위까지(머리글 행). 숨긴 줄의
+    줄 끝 x는 격자와 상관없어 쓰지 않는다.
+- **표 안 키** (`EditState::table_keys`): `behavior::attach_tab`의 편집 영역 캡처 키 처리기가 들여쓰기보다 먼저 부르는 갈고리(`KeyHook`).
+  창 캡처 처리기(단축키·찾기·경로 목록)가 먼저 돌므로 경로 목록이 떠 있으면 그쪽 `Tab`·`Enter`가 이긴다. 조합 중(`state.composing()`)이면
+  키를 멈추고 `image_input.settle_then("표 키", …)`로 확정한 뒤 같은 키를 처리한다. 확정 뒤 표 규칙이 없는 `Enter`(커서가 표 밖으로 나감 등)는
+  `insert_interactive_at_cursor("\n")`로 줄바꿈을 넣는다 (키를 이미 먹었으므로). 표 안 `Tab`은 칸을 못 옮겨도(첫 칸 `Shift+Tab`) 늘 먹는다.
+- **넣기 창 (격자 선택기, D66 ⑤)**: `attach_insert`가 `gtk::Popover`(CSS `lmp-tablepop`)를 상단 바 상자에 붙이고 `set_pointing_to`로 버튼을
+  가리킨다 (`halign(Start)`: 버튼 왼쪽 끝에서 오른쪽으로 자람). 버튼에 붙이면 `can-focus` 거짓인 버튼 아래라 창 안 위젯이 포커스를 받지 못했다.
+  안은 제목 줄("표 삽입" + 강조색 크기 글), 포커스를 받는 `gtk::DrawingArea`(칸 20px, 간격 3px, `draw_pick`이 cairo로 둥근 칸), 안내 한 줄.
+  크기 규칙은 `table_edit::pick_view`(보이는 격자: 고른 크기 + 1, 8×5 ~ 20×15), `pick_step`(화살표, 열 1~20 · 행 1~50), `pick_at`(마우스 칸 →
+  크기, 머리글 줄은 본문 1행), `pick_label`. 마우스 움직임 → `pick_hover`, 누르기 → 넣기, 창의 캡처 키 처리기가 화살표·`Enter`·`Space`를 받는다.
+  합성기가 없으면(`gdk::Display::is_composited` 거짓) 화살표를 빼고 CSS `lmp-flat`(그림자·둥근 모서리 없이 테두리만): Xvfb에서 창 모서리가
+  검게 보였다. 열면 격자에 포커스를 주고, 배정이 끝난 첫 틱에 격자 왼쪽 위를 창 표면 좌표로 남긴다(`표 넣기 격자 자리`, 시험이 마우스로 누름).
+  닫히면(`closed`) 편집 영역에 포커스를 돌려준다. 색은 `set_palette`(테마가 바뀌면 다시).
+  상단 바 버튼은 `ui/mod.rs`의 `attach_table`이 잇는다: 기록 패널이 열려 있으면 `PANEL_TABLE_NOTICE` 알림, 닫는 중·저장 중이면 무시,
+  아니면 `toggle_insert`(조합 확정 → 코드 블록이면 `IN_CODE_NOTICE` 경고 → 창 열기).
+- **도구 막대**: 편집 영역 `gtk::Overlay`(찾기 상자·경로 목록과 같은 `edit_area`)에 얹은 `gtk::Box`(CSS `lmp-tablebar`), 버튼 여섯은
+  `can-focus`·`focus-on-click` 거짓(EDIT-10처럼 조합이 편집 영역에 남음). 버퍼 `changed`·`mark-set`마다 `HIGH_IDLE`에 한 번 `update`:
+  보일지(`want`: 숨김 / 조합 중이고 분석이 늦으면 그대로 / 늦으면 두 번까지 다시 / 보임) 정하고 버튼을 흐리게 한다. 자리는 틱 콜백(`ensure_tick`)이
+  `place`로 맞춘다: 스크롤·창 크기·줄 높이가 바뀌어도 따라가고, 바뀐 것이 없으면(`placed` 서명) 아무것도 하지 않는다. 자리 규칙은 D65 ④.
+  여백(`margin_start`·`margin_top`)으로 자리를 잡으므로 `measure` 값에서 여백을 뺀다. 찾기 상자가 열리면 `set_suppressed(true)`로 숨긴다.
+- **CSS** (`theme.rs` `table_css`): 막대는 찾기 상자와 같은 배경·테두리·그림자, 버튼 26×26, 흐린 버튼은 `hint_sep` 색. 아이콘은 `icons.rs`의
+  `Icon::Table`(상단 바)과 `RowAbove`·`RowBelow`·`ColLeft`·`ColRight`·`RowDelete`·`ColDelete`(14px, 표 띠 + `+`/`×`).
+- **로그**: D65 ⑦, D66 ⑦, D67 ④. `표 도구 막대 버튼 위에_행=x,y …`는 막대 자리를 바꾼 뒤 레이아웃이 끝나(버튼 자리가 여백과 같아진 뒤) 한 번 남기는
+  버튼 가운데 좌표로, `root.surface_transform()`을 더한 X 창 좌표다 (Xvfb에서 CSD 테두리 약 5px 차이). 통합 테스트가 이 값으로 누른다.
+
+#### 테스트
+
+- 단위 (`table_edit::tests`, 22개): `empty_table_shape`, `insertion_rules`(빈 줄·글 줄·문서 끝·CRLF), `parse_rows`(접두·이스케이프·여닫는 파이프),
+  `cells_and_carets`, `tab_moves`, `rows_insert_delete`, `enter_rules`(새 행·머리글 맨 앞·마지막 빈 행 끝내기·인용 접두), `editable_tables`(리스트 항목 안 표 거름),
+  `columns_insert`, `columns_insert_no_pipes`, `columns_delete`, `columns_delete_keeps_table`, `diff_keeps_bytes`, 격자 편집 `grid_spans_and_snap`
+  (칸 안 범위·맞추기·맨 위 첫 칸), `grid_typed_spaces`(친 공백 위 커서), `grid_left_right`, `grid_up_down`, `grid_words_and_extend`, `grid_erase`,
+  `grid_cell_text`, `grid_mouse_selection`, `picker_rules`. 바꾼 결과는 `apply`로 줄 목록에 적용해 비교한다.
+  `ui::blocks::tests::active_cell_shows_raw_text`: 활성 칸은 원문 글자(`**` 포함)로 재고, 그 칸 클릭은 원문 바이트로 간다.
+  `active_cell_sized_with_preedit`(D67): 조합 글자를 넣어 재면 열이 늘고 행 높이는 그대로, 글자 가운데 바이트·빈 조합 글자, 칸 끝 클릭은 원문 끝,
+  좁은 너비에서는 감기는 만큼 행이 높아진다.
+- 통합 (`tests/integration.sh`): `table_insert_button`(격자 선택기: 화살표 → 2×1과 `Enter`, 앞뒤 빈 줄, CRLF 문서 끝 줄, 버튼·`Esc`로 닫기·다시 열기,
+  마우스로 맨 오른쪽 칸·4×2 칸 위에 올리고 누르기), `table_insert_guard`(코드 블록 안·기록 패널 알림, `Ctrl+Z` 한 번),
+  `table_keys`(Tab·Shift+Tab·마지막 칸 Tab·Enter·마지막 빈 행 Enter·맨 위 표 첫 칸 앞 Enter, 칸 안 선택 + Tab은 칸 이동, 표 밖까지 고른 선택 + Tab은 들여쓰기),
+  `table_toolbar`(막대 버튼 여섯을 로그 좌표로 누름, 흐린 버튼, 찾기 상자가 열리면 숨김),
+  `table_preedit`(dead key 조합 중 Tab·Enter·막대 클릭이 조합을 확정한 뒤 처리, `LMP_TEST_LATE_COMMIT_MS=80` 늦은 확정),
+  `table_grid_edit`(칸 맞추기, `|` → `\|`, ←→↑↓로 칸·행 넘기, 칸 경계 Backspace·Delete, Ctrl+Backspace 뒤 공백, Shift+End, 표 밖으로 나가고 들어오기, 실행 취소),
+  `table_grid_paste`(여러 줄·탭·`|` 붙여넣기, 실행 취소 한 번), `table_grid_mouse`(두 번·세 번 누르기, 표 밖까지 끌기),
+  `table_grid_preedit`(D67: `Ctrl+Shift+U` 유니코드 입력으로 머리글·본문 칸 조합 → 조합 중 로그 `조합 "uac00" @0`, 열 너비가 늘고 표 높이는 그대로,
+  격자 편집 시작·조합 중에 창 왼쪽 띠에서 표 위 글(`위`)과 아래 글(`끝`) 사이 px가 그대로 = 숨긴 줄이 높아지지 않음(`ink_span`, 화면 위 여백은 빼고 봄).
+  태그를 빼면 148 → 168로 잡힌다),
+  `table_code_bg`(MD-3: 표 칸 인라인 코드의 바탕색이 본문 인라인 코드와 같고, 머리글 행에서도 머리글 배경과 다름. 두 테마, 화면 픽셀).
+  `table_grid_toggle`은 커서가 들어가도 격자, 표 밖까지 걸친 선택일 때만 원문(칸 맞춤)을, `table_indent_first_line`은 리스트 항목 안 표(원문)로 본다.
+  막대 버튼은 `tb_click <이름> <로그 말>`(로그 `표 도구 막대 버튼`의 좌표를 누르고 `표 도구 <이름>` 로그를 기다림)로 누른다.
+
+#### 알려진 한계
+
+- 리스트 항목 안 표는 격자 편집·키·막대가 다루지 않는다 (D65 ⑥, 커서가 들어가면 원문).
+- 격자 편집에서 `Delete`는 커서 뒤에 친 공백이 더 있어도 칸 글자 끝(`cell_span_at`의 끝)에서 멈춘다. 칸 앞에 친 공백은 활성 칸에 보이지 않는다
+  (GFM이 버리는 공백이라 원문에는 남는다).
+- 열을 넣고 빼도 다른 칸의 간격은 맞추지 않는다 (원문 칸 맞춤 TBL-3이 화면에서만 맞춤, 실제 정렬 TBL-4는 아직 없음).
+- 표 넣기 단축키가 없다. 실기기(GNOME Wayland + ibus-hangul)에서 격자 칸 한글 조합, 넣기 격자 선택기, 조합 중 막대 클릭은 CHECKLIST로 본다.
+- 확정과 다음 조합이 한 번에 오는 입력기(D67 ①)는 자동 시험(GTK 기본 입력기)으로 흉내 내지 못한다. 고칠 때 headless gnome-shell(Wayland) +
+  ibus-hangul(키는 mutter RemoteDesktop D-Bus), Xvfb + ibus-hangul, headless sway + fcitx5-hangul에서 화면을 찍어 확인했다.
 
 ## 설치·배포 (5단계: INS-1~6, D27)
 
@@ -2196,7 +2362,7 @@ PR을 합치면 릴리스한다 (D51). PR마다 릴리스 종류 라벨 `release
   configure-pages v6.0.0, upload-pages-artifact v5.0.1, deploy-pages v5.0.1 (세 Pages 액션은 가벼운 태그라 태그가 곧 커밋).
 - 받는 사람 확인: `gh attestation verify lmp-x86_64-linux --repo <owner>/<repo>`. sha256 파일은 같은 곳에서 받으므로 전송 중 손상 확인용이다 (README).
 
-## 업데이트 (M4-C: UPD-1~6, D37·D38, 리뷰 보강 D42·D44, 요청 한도 D56)
+## 업데이트 (M4-C: UPD-1~6, D37·D38, 리뷰 보강 D42·D44, 요청 한도 D56, 출력 D62)
 
 사용자용 설명은 README "업데이트". 여기는 구현과 검증 방법.
 
@@ -2223,7 +2389,27 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
 - 옵션: `--check`, `--rollback`, `-y`/`--yes`, `--skip-attestation`. 모르는 옵션은 코드 2 (`--check --rollback`,
   `--rollback --skip-attestation`도 2). 종료 코드 0 = 바꿈·이미 최신·확인 성공, 1 = 실패(공개 릴리스 없음, 확인 실패, 거절,
   묻지 않음, 외부 링크 포함), 2 = 잘못된 옵션. 외부 링크(아래)는 묻기 전·받기 전에 거절한다 (D44 ⑥). 실패 안내는 둘로 나눈다 (`update_cli::Fail`): 아무것도 바꾸지 않았으면
-  "지금 버전을 그대로 둡니다", cargo가 이미 실행 파일을 바꾼 뒤의 실패면 무엇이 바뀌었는지와 `lmp.prev`·`--rollback`을 알린다.
+  "지금 버전(0.3.2)을 그대로 둡니다.", cargo가 이미 실행 파일을 바꾼 뒤의 실패면 무엇이 바뀌었는지와 `lmp.prev`·`--rollback`을 알린다.
+- **출력 (D62)**: 지금 버전, 진행 단계, 결과만 쓴다. 성공하면 아래가 전부다 (cargo 방식은 `받는 중…` 대신
+  `소스로 빌드 중 (cargo install, 몇 분 걸릴 수 있습니다)…`이고 cargo는 `--quiet`라 오류만 직접 쓴다):
+
+  ```
+  Let Me Prompt 업데이트 (지금 0.3.2)
+    최신 버전 확인 중… 0.3.3
+    업데이트할까요? (0.3.2 → 0.3.3) [y/N] y
+    받는 중…
+    설치 중…
+  업데이트 성공: 0.3.2 → 0.3.3
+  되돌리려면: lmp update --rollback
+  ```
+
+  쓰지 않는 것: 설치 방식과 그 근거, API 대신 github.com 주소로 확인한 것(D56), 받은 주소, sha256 값, 건너뛰거나 확인한 빌드 출처 증명,
+  `lmp.prev`·설치 기록·`.desktop`·아이콘 경로, 새 실행 파일의 `--install --refresh` 출력(`참고:`·`오류:` 줄만 옮김, `update_cli::say_notes`),
+  "이미 떠 있는 창은…" 안내. 실패하면 `업데이트 실패: <무엇>`(`--check`는 `업데이트 확인 실패`, 되돌리기는 `되돌리기 실패`) 뒤에
+  한 줄에 한 가지씩 들여 쓴다 (`say_fail`: 오류 문자열의 첫 줄이 머리, 나머지 줄이 자세한 내용). 최신 버전 확인이 실패하면 물은 곳마다
+  `GitHub API: 서버 응답 403`·주소 한 줄, API의 403·429면 요청 한도 두 줄(`RATE_LIMIT_ADVICE`), 그다음 `github.com`도 같은 모양
+  (`update::LatestError`의 `tried`, `say_tried`). 받기·검사·설치 실패는 까닭, `주소:`(받은 파일), 명령(cargo·gh), `설치 방식: … (근거)`를 붙인다.
+  숫자 뒤 조사는 쓰지 않는다 (`업데이트할까요? (0.3.2 → 0.3.3)`, `새 버전이 있습니다: 0.3.3`).
 - 질문은 설치와 같은 `install::Ui::ask`(y/N). 표준 입력이 터미널이 아니고 `--yes`가 없으면 묻지 않고 바꾸지 않는다 (1, `--yes` 안내).
 
 ### 설치 방식 (UPD-2)
@@ -2242,8 +2428,9 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
   `$CARGO_INSTALL_ROOT/bin`·`$CARGO_HOME/bin`·`~/.cargo/bin`에 있음 → cargo / `~/.local/bin/lmp`가 `~/.cargo/bin/lmp`와 같은 내용
   → cargo / 그 밖에는 이 실행 파일의 빌드 방식.
 - `release`: 최신 공개 릴리스의 `lmp-x86_64-linux`(+ `.sha256`)를 받아 `~/.local/bin/lmp`를 바꾼다. x86_64가 아니면 안내.
-- `cargo`: `cargo install --git https://github.com/kost0806/let-me-prompt --tag <최신 태그> --locked --force --root <설치 폴더>`
-  (기준과 다른 점: `--tag`를 붙여 기본 브랜치 끝이 아니라 비교한 그 릴리스를 빌드한다). `cargo`는 PATH 또는 cargo bin 폴더에서
+- `cargo`: `cargo install --git https://github.com/kost0806/let-me-prompt --tag <최신 태그> --locked --force --quiet --root <설치 폴더>`
+  (기준과 다른 점: `--tag`를 붙여 기본 브랜치 끝이 아니라 비교한 그 릴리스를 빌드한다. `--quiet`는 진행 출력(Compiling …)과 경고를 숨기고
+  오류만 남긴다, D62. 실패하면 이 명령과 `--root`를 고른 근거를 안내에 붙인다). `cargo`는 PATH 또는 cargo bin 폴더에서
   찾고, 없으면 rustup·미리 빌드한 실행 파일 안내(1). 만든 실행 파일을 `--version`으로 확인한 뒤 `~/.local/bin/lmp`가 따로 있으면
   아래 교체 절차로 그것도 바꾼다. 태그는 cargo 인자가 되므로 `parse_release`가 모양(영숫자·`.-_+`, `-`로 시작 안 함)을 검사한다.
 - **cargo 설치 폴더 (`--root`, 리뷰 L7 c)**: 늘 `--root`를 줘서 cargo가 설치하는 곳과 `lmp update`가 읽는 곳(`<폴더>/bin/lmp`)을
@@ -2262,7 +2449,7 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
 - **외부 링크 (D42 ⑥, D44 ③⑥, 리뷰 L8)**: `lmp --install`은 링크를 만들지 않는다(실행 파일을 복사한다. cargo 설치도 `~/.cargo/bin/lmp`를
   `~/.local/bin/lmp`로 복사). 그래서 `~/.local/bin/lmp`가 심볼릭 링크면 stow·home-manager 같은 다른 도구가 만든 것으로 보고
   업데이트(방식과 상관없이)와 `--rollback`은 안내와 함께 1로 끝난다 (rename이 링크를 일반 파일로 바꿔 버리므로). 업데이트는 방식을
-  정한 직후, 받기 전·묻기 전에 거절하고, `--check`는 확인한 뒤 "이 설치는 lmp update로 바꿀 수 없습니다: …"를 알린다 (0).
+  정한 직후, 받기 전·묻기 전에 거절하고, `--check`는 확인한 뒤 "이 설치는 lmp update로 업데이트할 수 없습니다: …"를 알린다 (0).
   예외는 cargo 설치 폴더의 `bin/lmp`를 가리키는 링크(`cargo_link_target`): 업데이트(cargo가 대상을 바꿈)도 `--rollback`도 그 대상
   자리(정규화한 `…/bin/lmp`)에서 바꾸고 링크는 그대로 둔다 (`swap_path`). 그래서 업데이트 뒤 "되돌리려면: lmp update --rollback"
   안내가 그대로 맞는다. 판정은 `update_cli::is_foreign_link` 하나이고, 편집 창의 새 버전 알림도 이것으로 문구를 고른다 (D47, 아래 "편집 창 알림").
@@ -2285,9 +2472,10 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
   태그 모양(`check_tag`: `parse_release`와 같음)을 보고, 아니면 거절한다 (다른 저장소·호스트·대소문자, 뒤에 붙은 경로·`?`·`#`·`%`).
   자산 주소는 `expected_asset_url`로 만들고 크기는 모른다(아래 "크기 한도"). 둘을 합친 시간 한도는 그대로 (`lmp update` 20초, 편집 창 3초).
   다시 확인하지 않는 것: 주소 검사·연결·시간 초과·크기 한도·잘린 응답(서버가 답한 상태가 아님. 시험 주소가 진짜 github.com으로 새지 않게),
-  404(공개 릴리스 없음), 2xx 응답 내용의 오류. 둘 다 실패하면 API 오류(403·429면 요청 한도 안내)와 github.com 오류를 함께 알린다.
-  `lmp update`는 다시 확인했으면 "GitHub API로 확인하지 못했습니다: 서버 응답 403 (…)", 403·429면 `update::RATE_LIMIT_HINT`,
-  "API 대신 github.com의 최신 릴리스 주소로 확인했습니다."를 출력하고, 편집 창 확인은 같은 내용(`update::fallback_note`)을 로그에만 남긴다.
+  404(공개 릴리스 없음), 2xx 응답 내용의 오류. 둘 다 실패하면 API 오류(403·429면 요청 한도 안내)와 github.com 오류를 함께 알린다
+  (`update::LatestError`: 물은 곳·주소·`GetError`의 목록. `Display`는 로그용 한 줄).
+  `lmp update`는 github.com 주소로 확인에 성공하면 API가 실패한 것을 출력하지 않는다 (D62). 편집 창 확인은 그 사실(`update::fallback_note`,
+  403·429면 `update::RATE_LIMIT_HINT`)을 로그에만 남긴다.
   시험 모드(`LMP_UPDATE_URL`이 loopback)에서는 앞부분이 그 시험 주소의 `http://127.0.0.1:<포트>`다 (`download_origin`).
   참고한 것: Codex CLI의 설치 스크립트(`scripts/install/install.sh`)는 요청 한도가 없는 자체 정적 출처(`releases.openai.com/codex/channels/latest`)를
   먼저 읽고 실패하면 GitHub API로 넘어간다 ("GitHub API may be unavailable or rate limited"). lmp는 따로 둔 출처가 없어 github.com 주소가 그 역할을 한다.
@@ -2314,13 +2502,14 @@ tests/fake_releases.sh  위 서버를 띄우고 가짜 릴리스(셸 스크립�
   - gh 버전별 (cli/cli 소스 태그별로 확인): `gh attestation`·`verify --repo`·`--cert-identity`는 2.49.0부터, `--signer-workflow` 2.52.0,
     `--hostname` 2.57.0, `--source-ref` 2.68.0부터. 그래서 앞의 셋만 쓴다. 호스트는 `GH_HOST`(gh의 `DefaultHost`가 읽음, 2.49부터)로 정한다.
   - `gh auth status`는 쓰지 않는다: 2.40~2.53은 토큰이 무효여도 0, 2.54부터는 그 호스트의 아무 계정이나 무효면 1이라 뜻이 버전마다 다르다.
-  - 건너뜀(알리고 바꿈, sha256은 늘 확인): gh가 PATH에 없음 / `gh --version` 첫 줄(`gh version X.Y.Z (…)`)이 2.49.0보다 낮음
+  - 건너뜀(말없이 바꿈, D62. sha256은 늘 확인): gh가 PATH에 없음 / `gh --version` 첫 줄(`gh version X.Y.Z (…)`)이 2.49.0보다 낮음
     (모르는 모양이면 verify를 해 본다) / verify 표준 오류의 첫 줄이 cobra의 `unknown command `·`unknown flag: `·`unknown shorthand flag: `
-    ("2.49 이상 필요". 첫 줄만 봐서 확인 실패 문구에 섞인 같은 말로는 건너뛰지 않음) / 종료 코드 4 ("로그인돼 있지 않아"). gh의 4는 `exitAuth`: 명령 실행 전 검사(`CheckAuth`)에서 환경 변수 토큰도
+    (오래된 gh. 첫 줄만 봐서 확인 실패 문구에 섞인 같은 말로는 건너뛰지 않음) / 종료 코드 4 (로그인 안 됨). 확인에 성공해도 알리지 않는다.
+    gh의 4는 `exitAuth`: 명령 실행 전 검사(`CheckAuth`)에서 환경 변수 토큰도
     저장된 호스트도 없을 때만 (2.49 `cmd/gh/main.go`, 2.89 `internal/ghcmd/cmd.go`. verify 안의 API 오류는 감싸져 1). 이 컨테이너의 gh 2.89에서
     인증 없이 4, 모르는 플래그·명령 1 확인.
-  - 그 밖의 실패(무효·만료 토큰의 HTTP 401, 증명 없음 404, 다른 워크플로·태그, 시간 초과)는 멈추고 gh의 `Error:` 줄(없으면 마지막 줄)과
-    `gh auth login`·`lmp update --skip-attestation`을 안내한다. `--skip-attestation`이면 gh를 부르지 않는다.
+  - 그 밖의 실패(무효·만료 토큰의 HTTP 401, 증명 없음 404, 다른 워크플로·태그, 시간 초과)는 멈추고 gh의 `Error:` 줄(없으면 마지막 줄),
+    실행한 명령, `gh auth login`·`lmp update --skip-attestation`을 안내한다. `--skip-attestation`이면 gh를 부르지 않는다.
 
 ### HTTP 클라이언트 (D38) — 시스템 `curl`/`wget` 실행
 
@@ -2357,7 +2546,7 @@ Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시�
 - **남은 임시 파일 (D42 ③, D44 ⑤, 리뷰 M2·L3)**: 신호로 끝난 lmp는 `$TMPDIR/lmp-update.<pid>.<ms>.<n>`(gh 확인용 0700 폴더),
   `~/.local/bin/.lmp.lmp-tmp.<pid>.<n>`(교체 중. cargo 설치를 가리키는 링크면 그 대상 폴더), `$XDG_DATA_HOME/lmp/.lmp.prev.lmp-tmp.<pid>.<n>`
   (cargo 전에 써 둔 lmp.prev 포함)·`.install.toml.lmp-tmp.<pid>.<n>`, `$XDG_STATE_HOME/lmp/.update-check.toml.lmp-tmp.<pid>.<n>`을 남길 수 있다.
-  `lmp update`·`--rollback`이 시작할 때와 편집 창 확인(하루 한 번, 작업 스레드)이 `update::clean_stale_all`로 지운다. 모두 맞을 때만:
+  `lmp update`·`--rollback`이 시작할 때와 편집 창 확인(3시간에 한 번, 작업 스레드)이 `update::clean_stale_all`로 지운다. 모두 맞을 때만:
   이름이 정확히 그 모양(접두어 + 숫자 칸 2개 또는 3개, `update::Stale`), pid의 프로세스가 없음(`kill(pid, 0)`이 ESRCH. 다른 사용자 것이라
   EPERM이면 있음으로 봄), 지금 사용자 소유, 링크가 아님(따라가지도 않음), 종류가 맞음(폴더는 0700, 나머지는 일반 파일),
   마지막으로 바뀐 지 1시간 이상(`STALE_AGE`: HOME·TMPDIR을 여러 컴퓨터가 공유하면 다른 컴퓨터의 pid는 여기서 알 수 없어서).
@@ -2400,10 +2589,10 @@ Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시�
   cargo 설치를 가리키는 링크·일반 파일·HOME 없음은 그대로 `lmp update`.
   로그 "업데이트 알림: <문구> (명령 lmp update|없음)". 정보 상태가 배치된 뒤(다음다음 프레임) "안내 줄 정보: 명령 복사 버튼 보임|숨김, 첫 줄 x,y,w,h"
   (버튼이 실제로 그려졌는지(`is_mapped`)와 첫 줄의 창 기준 자리. 버튼은 첫 줄 오른쪽 끝, 세로 가운데).
-- 하루 한 번: `$XDG_STATE_HOME/lmp/update-check.toml`(0600, 폴더 0700, 임시 파일 + rename)에 `last_check`(유닉스 초, **받기 전에**
-  먼저 적는다: 실패·시간 초과·창을 닫아 중간에 끝난 확인도 하루 한 번에 센다, D42 ②),
-  `latest`, `notified_version`, `notified_at`. 24시간 안이면 묻지 않고 받아 둔 `latest`로만 판단. 같은 버전 알림은 24시간에 한 번
-  (`should_notify`). 시계가 뒤로 가면(기록이 미래) 다시 확인. 시간 한도 3초(curl `--max-time`, 남은 시간을 소수 초로).
+- 3시간에 한 번 (D63): `$XDG_STATE_HOME/lmp/update-check.toml`(0600, 폴더 0700, 임시 파일 + rename)에 `last_check`(유닉스 초, **받기 전에**
+  먼저 적는다: 실패·시간 초과·창을 닫아 중간에 끝난 확인도 한 번으로 센다, D42 ②),
+  `latest`, `notified_version`, `notified_at`. 3시간 안이면(`update::CHECK_INTERVAL_S`, `check_due`) 묻지 않고 받아 둔 `latest`로만 판단
+  (로그 "업데이트 확인: 3시간 안에 이미 확인함"). 같은 버전 알림은 24시간에 한 번(`DAY_S`, `should_notify`). 새 버전은 찾은 확인에서 바로 알린다. 시계가 뒤로 가면(기록이 미래) 다시 확인. 시간 한도 3초(curl `--max-time`, 남은 시간을 소수 초로).
   실패(오프라인·시간 초과·404·도구 없음)는 로그 "업데이트 확인 실패: …"만.
 - [명령 복사]는 지금 정보 상태의 명령을 복사한다 (`HintBar::info_command`: center-new-windows 안내면 gsettings 명령, 업데이트면 `lmp update`,
   외부 링크 설치의 업데이트 알림은 명령이 없어 버튼도 없음. 명령이 없으면 복사하지 않는다: 예전처럼 gsettings 명령으로 돌아가지 않음).
@@ -2416,31 +2605,34 @@ Rust TLS 후보는 가장 작은 것(ring)도 목표(+1.5MB)를 넘는다. 시�
   업데이트 시험만 가짜 서버(`fr_start`)와 `LMP_UPDATE_URL`. install.sh의 업데이트 시험은 PATH를 가짜 명령 + curl로 좁혀
   러너의 진짜 `gh`(GitHub 접속)·`cargo`가 끼지 않게 한다. CI(`ci.yml`)는 이 스크립트들과 `cargo test`만 돌리므로 GitHub에 접속하지 않는다.
 - 가짜 새 버전은 셸 스크립트(`fr_asset`: lmp 표식 주석, `--version` → `lmp 9.9.9`, 받은 인자를 `$HOME/fake-lmp.log`에).
-- `tests/install.sh` (+23개): `install_record`(기록 내용·폴더 0700·모르는 키·기록 없음 짐작·삭제), `update_latest`(이미 최신, 화면 없음,
-  요청 머리글), `update_replace`(교체·inode·0755·lmp.prev 0700·임시 파일로 --version·--refresh·셸/gsettings 안 건드림),
+- `tests/install.sh` (+23개): `install_record`(기록 내용·폴더 0700·모르는 키·삭제, 업데이트가 실패할 때만 설치 방식과 기록 없음 짐작 근거를
+  알림), `update_latest`(이미 최신, 화면 없음, 요청 머리글), `update_replace`(교체·inode·0755·lmp.prev 0700·임시 파일로 --version·--refresh·
+  셸/gsettings 안 건드림, 성공 출력 전체 비교 `expect_success`, D62),
   `update_sha_mismatch`, `update_version_fail`(--version 실패·버전 다름), `update_no_release`(404), `update_redirect`(허용 밖 호스트 거절,
   loopback 안 리다이렉트는 따라감, 시험 주소 검사), `update_rollback`(이전 없음, 묻지 않음, 되돌림과 맞바꿈, .desktop 다시 씀),
-  `update_foreign`(LAMMPS 보호), `update_d37`, `update_cargo`(가짜 cargo, `--tag`), `update_noninteractive`, `update_wget`(curl 없이),
+  `update_foreign`(LAMMPS 보호), `update_d37`, `update_cargo`(가짜 cargo, `--tag`·`--quiet`), `update_noninteractive`, `update_wget`(curl 없이),
   `update_attestation`(가짜 gh: 인자 `--repo`·`--cert-identity …release.yml@refs/tags/v9.9.9`와 `GH_HOST=github.com`, `auth status`·`--hostname`
-  등 안 씀, 만료 토큰 401·다른 증명 → 멈춤과 `gh auth login`·`--skip-attestation` 안내, 종료 코드 4 → 로그인 안내와 건너뜀, gh 2.45 → verify 안 부르고
-  건너뜀, 버전 모르는 gh의 unknown flag·unknown command → 건너뜀, `--skip-attestation` → gh 안 부름·sha256은 확인, gh 2.49로 성공, TMPDIR에 안 남음),
-  `update_cargo_inplace`(~/.local이 cargo 설치 폴더: `--root`, 덮어쓰기 전 lmp.prev와 되돌리기, cargo 뒤 버전 다름은 "이미 바뀜", cargo 실패는 "그대로"·lmp.prev 그대로),
+  등 안 씀, 만료 토큰 401·다른 증명 → 멈춤과 명령·`gh auth login`·`--skip-attestation` 안내, 종료 코드 4 → 말없이 건너뜀, gh 2.45 → verify 안 부르고
+  건너뜀, 버전 모르는 gh의 unknown flag·unknown command → 건너뜀, `--skip-attestation` → gh 안 부름·sha256은 확인, gh 2.49로 성공, 성공·건너뜀 모두
+  출처 증명을 출력하지 않음(D62), TMPDIR에 안 남음),
+  `update_cargo_inplace`(~/.local이 cargo 설치 폴더: `--root`, 덮어쓰기 전 lmp.prev와 되돌리기, cargo 뒤 버전 다름은 "이미 바뀜"과 명령·`--root` 근거·설치 방식,
+  cargo 실패는 "그대로"·lmp.prev 그대로),
   `update_cargo_prev`(따로 복사한 설치, 예전 lmp.prev: cargo가 다른 버전 → 실행 파일·lmp.prev 그대로, cargo 실패 → 그대로, cargo 도중 신호 →
   lmp.prev 그대로·써 둔 임시 이름만 남고 1시간 뒤 다음 실행이 지움, 성공하면 교체 직전에 옮김),
   `update_asset_url`(다른 저장소·태그·이름·호스트의 실행 파일 주소, 다른 sha256 주소: 받지 않음), `update_size`(curl·wget 각각: 끝없는 확인 응답·
   알린 크기보다 큰 실행 파일을 받는 도중에 끊음(서버가 보낸 양 < 32MiB, 끝까지 받으면 200MiB), Content-Length가 한도보다 큼, 알린 크기보다 작음),
-  `update_truncated`(curl·wget 각각: 잘려도 올바른 JSON, 잘린 실행 파일), `update_rate_limit`(D56, curl·wget 각각: API 403(GitHub 요청 한도 응답 본문) →
-  안내 세 줄과 github.com 주소 확인(`Accept: text/html`, 요청 수)·`--check`는 받지 않음·`--yes`로 교체, 429와 sha256 다름 → 그대로,
-  github.com이 릴리스 목록으로 넘김 → 공개 릴리스 없음, 다른 저장소의 태그로 넘김 → 받지 않음, github.com도 404 → 두 오류,
+  `update_truncated`(curl·wget 각각: 잘려도 올바른 JSON, 잘린 실행 파일과 그 주소), `update_rate_limit`(D56, curl·wget 각각: API 403(GitHub 요청 한도 응답 본문) →
+  github.com 주소 확인(`Accept: text/html`, 요청 수)·API 실패는 출력하지 않음(D62)·`--check`는 받지 않음·`--yes`로 교체(성공 출력 전체 비교), 429와 sha256 다름 → 그대로,
+  github.com이 릴리스 목록으로 넘김 → 공개 릴리스 없음, 다른 저장소의 태그로 넘김 → 받지 않음, github.com도 404 → 곳마다 응답·주소와 요청 한도 안내(`expect_lines`),
   잘린 API 응답·API 404 → github.com으로 가지 않음), `update_readonly`(설치 폴더 쓰기 불가, root면 nobody로: 그대로·lmp.prev 없음,
   cargo 방식은 "바뀌었고 … 그대로" 안내), `update_symlink`(stow 링크: release·되돌리기·cargo 모두 건드리지 않음, 확인·받기·묻기 전에 거절,
-  `--check`는 바꿀 수 없다고 알림, cargo 설치를 가리키는 링크는 cargo로 바꾸고 `--rollback`도 대상 자리에서·링크 그대로),
-  `update_keep_method`(새 실행 파일이 방식 cargo를 적어도 release 유지, 되돌린 뒤에도), `update_interrupted`(`--version` 단계에서 신호로 끝냄:
+  `--check`는 업데이트할 수 없다고 알림, cargo 설치를 가리키는 링크는 cargo로 바꾸고 `--rollback`도 대상 자리에서·링크 그대로),
+  `update_keep_method`(새 실행 파일이 방식 cargo를 적어도 release 유지, 되돌린 뒤에도, 이 빌드의 `--install --refresh`도 방식을 지킴), `update_interrupted`(`--version` 단계에서 신호로 끝냄:
   자식도 끝남, 남은 `.lmp.lmp-tmp.<pid>.<n>`·`lmp-update.<pid>.<ms>.<n>`은 1시간 전이면 두고 지난 뒤 지움, 살아 있는 pid·0700이 아닌 폴더·
   모양이 다른 이름은 둠). `update_redirect`의
   `http://127.0.0.2:1`은 연결 거절이 아니라 주소 검사 문구로 확인.
 - `tests/integration.sh` (+5개): `update_notice`(첫 프레임 로그 뒤에 "업데이트 확인 시작" → 정보 상태 + [명령 복사] "lmp update", 상태 파일 0600,
-  같은 날 두 번째 창은 요청·알림 없음, 하루 지난 뒤 응답 없는 서버 → 3초 시간 초과 로그만, 확인 중에 닫아도 1.5초 안에 끝나고 그때 시도 시각이
+  3시간 안의 두 번째 창은 요청·알림 없음, 3시간 지난 뒤 응답 없는 서버 → 3초 시간 초과 로그만, 확인 중에 닫아도 1.5초 안에 끝나고 그때 시도 시각이
   남았고 받던 curl이 남지 않고 TMPDIR이 비어 있음), `update_check_off`(설정·환경 변수), `update_no_notice`(최신 = 지금, 최신 < 지금: 알림·정보
   상태 없음, `latest`는 적음), `update_state_corrupt`(깨진 상태 파일 → 처음처럼 확인·알림 후 0600으로 다시 씀, 상태 파일 자리가 폴더 → 알림은 되고
   쓰기 실패 로그만, 둘 다 편집·종료 그대로), `update_notice_foreign_link`(D47: `~/.local/bin/lmp`가 cargo 설치 폴더 밖 파일을 가리키는 링크 →

@@ -71,6 +71,11 @@ fail() { echo "  $*"; return 1; }
 expect_rc() { [[ "$RC" == "$1" ]] || { fail "종료 코드 기대 $1, 실제 $RC"; sed 's/^/    | /' "$T/out" "$T/err" | head -30; return 1; }; }
 expect_out() { grep -qF -- "$1" "$T/out" || { fail "출력에 없음: $1"; sed 's/^/    | /' "$T/out" | head -40; return 1; }; }
 count_in() { grep -cF -- "$2" "$1" 2>/dev/null || true; }
+# expect_lines <줄...>: 출력에 그 줄들이 그 순서로 이어서 있다.
+expect_lines() {
+  local want out; want=$(printf '%s\n' "$@"); out=$(cat "$T/out")
+  [[ "$out" == *"$want"* ]] || { fail "출력에 이어진 줄이 없음:"; printf '%s\n' "$@" | sed 's/^/    + /'; sed 's/^/    | /' "$T/out" | head -40; return 1; }
+}
 mode_of() { stat -c %a "$1"; }
 
 DESK="home/.local/share/applications/lmp.desktop"
@@ -579,6 +584,24 @@ upd_case() {
   EXTRA=("LMP_UPDATE_URL=$FR_URL/latest")
 }
 
+# expect_success: 9.9.9로 바꾼 lmp update --yes의 출력 전체 (D62: 지금 버전, 진행 단계, 결과만). 시험 서버 주소는 URL로 본다.
+expect_success() {
+  local want got
+  want=$(printf '%s\n' "Let Me Prompt 업데이트 (지금 $CUR_VER)" \
+    "  확인 주소: URL/latest (LMP_UPDATE_URL 시험용)" \
+    "  최신 버전 확인 중… 9.9.9" \
+    "  업데이트할까요? ($CUR_VER → 9.9.9) [y/N] y (--yes)" \
+    "  받는 중…" \
+    "  설치 중…" \
+    "업데이트 성공: $CUR_VER → 9.9.9" \
+    "되돌리려면: lmp update --rollback")
+  got=$(sed "s#$FR_URL#URL#g" "$T/out")
+  [[ "$got" == "$want" ]] || { fail "성공 출력이 다름 (- 기대, + 실제)"; diff <(echo "$want") <(echo "$got") | sed 's/^/    /'; return 1; }
+}
+
+# no_attestation_note: 건너뛰거나 확인한 빌드 출처 증명을 알리지 않는다 (D62).
+no_attestation_note() { ! grep -qF "출처 증명" "$T/out" || fail "출처 증명을 알림: $(grep -F "출처 증명" "$T/out")"; }
+
 # running <pid>: 프로세스가 돌고 있나. 끝났지만 거둬지지 않은 좀비(부모가 끝나 init에 넘어간 자식)는 끝난 것으로 본다
 # (kill -0은 좀비에도 성공한다).
 running() { local s; s=$(ps -o stat= -p "$1" 2>/dev/null); [[ -n "$s" && "$s" != Z* ]]; }
@@ -600,10 +623,19 @@ t_install_record() {
   printf 'future_key = 1\nmethod = "release"\n[later]\nx = "y"\n' >"$T/$REC"
   EXTRA=("LMP_UPDATE_URL=$FR_URL/latest"); run_lmp update </dev/null
   expect_rc 0 || return 1
-  expect_out "GitHub Releases 실행 파일 (설치 기록" || return 1
+  ! grep -qF "설치 방식" "$T/out" || fail "실패하지 않았는데 설치 방식을 알림 (D62)" || return 1
+  # 설치 방식과 그 근거는 업데이트가 실패할 때 알린다 (D62): sha256이 틀린 새 버전. PATH에 cargo는 없다.
+  mkdir -p "$T/sys"; ln -sf "$(command -v curl)" "$T/sys/curl"
+  fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
+  printf '%064d  lmp-x86_64-linux\n' 0 >"$T/srv/asset.sha256"
+  TPATH="$T/fake:$T/sys" run_lmp update --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "  설치 방식: GitHub Releases 실행 파일 (설치 기록" || return 1
   mv "$T/$REC" "$T/rec.bak"
   run_lmp update --check </dev/null; expect_rc 0 || return 1
-  expect_out "설치 기록이 없어 짐작" || return 1
+  TPATH="$T/fake:$T/sys" run_lmp update --yes </dev/null
+  expect_rc 1 || return 1
+  expect_out "(설치 기록이 없어 짐작" || return 1
   run_lmp --install --yes --no-shell --no-gnome </dev/null; expect_rc 0 || return 1
   echo old >"$T/$PREV"
   EXTRA=(); run_lmp --uninstall </dev/null; expect_rc 0 || return 1
@@ -618,14 +650,14 @@ t_update_latest() {
   cp "$T/$LBIN" "$T/before"
   TDISPLAY="" run_lmp update --yes </dev/null
   expect_rc 0 || return 1
-  expect_out "이미 최신입니다" || return 1
+  expect_out "이미 최신 버전입니다." || return 1
   cmp -s "$T/before" "$T/$LBIN" || fail "실행 파일이 바뀜" || return 1
   [[ ! -e "$T/$PREV" ]] || fail "lmp.prev를 만듦" || return 1
   [[ "$(fr_requests "$FR_ASSET")" == 0 ]] || fail "최신인데 받음" || return 1
   grep -qF "GET /latest ua=lmp/$CUR_VER accept=application/vnd.github+json" "$T/srv/requests.log" \
     || fail "요청 머리글: $(cat "$T/srv/requests.log")" || return 1
   TDISPLAY="" run_lmp --update --check </dev/null; expect_rc 0 || return 1
-  expect_out "이미 최신입니다" || return 1
+  expect_out "이미 최신 버전입니다." || return 1
   [[ ! -s "$T/err" ]] || fail "stderr: $(head -3 "$T/err")"
 }
 
@@ -634,7 +666,8 @@ t_update_replace() {
   upd_case update_replace || return 1
   fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
   run_lmp update --check </dev/null; expect_rc 0 || return 1
-  expect_out "새 버전 9.9.9가 있어요" || return 1
+  expect_out "새 버전이 있습니다: 9.9.9" || return 1
+  expect_out "업데이트하려면: lmp update" || return 1
   cmp -s "$BIN" "$T/$LBIN" || fail "--check가 바꿈" || return 1
   local ino; ino=$(stat -c %i "$T/$LBIN")
   run_lmp update --yes </dev/null
@@ -644,9 +677,8 @@ t_update_replace() {
   [[ "$(stat -c %i "$T/$LBIN")" != "$ino" ]] || fail "rename이 아님 (inode 같음)" || return 1
   cmp -s "$BIN" "$T/$PREV" || fail "lmp.prev가 이전 실행 파일이 아님" || return 1
   [[ "$(mode_of "$T/$PREV")" == 700 ]] || fail "lmp.prev 권한 $(mode_of "$T/$PREV")" || return 1
-  expect_out "sha256 확인" || return 1
-  expect_out "gh가 없어 건너뜀" || return 1
-  expect_out "$CUR_VER → 9.9.9로 바꿨습니다" || return 1
+  # D62: 성공하면 지금 버전, 진행 단계, 결과만 (받은 주소·해시·경로·건너뛴 출처 증명은 쓰지 않는다).
+  expect_success || return 1
   grep -qF -- "--install --refresh" "$T/home/fake-lmp.log" || fail "새 실행 파일로 갱신하지 않음: $(cat "$T/home/fake-lmp.log")" || return 1
   grep -qF -- "/.local/bin/.lmp.lmp-tmp." "$T/home/fake-lmp.log" || fail "임시 파일로 --version 확인 안 함" || return 1
   no_tmp_left || return 1
@@ -737,7 +769,7 @@ t_update_rollback() {
   cmp -s "$T/new" "$T/$LBIN" || fail "묻지 않고 되돌림" || return 1
   run_lmp update --rollback --yes </dev/null
   expect_rc 0 || return 1
-  expect_out "9.9.9 → $CUR_VER로 되돌렸습니다" || return 1
+  expect_out "되돌리기 성공: 9.9.9 → $CUR_VER" || return 1
   cmp -s "$BIN" "$T/$LBIN" || fail "되돌리지 않음" || return 1
   cmp -s "$T/new" "$T/$PREV" || fail "바꾼 것이 lmp.prev로 남지 않음" || return 1
   [[ "$(mode_of "$T/$LBIN")" == 755 ]] || fail "권한" || return 1
@@ -817,7 +849,7 @@ t_update_cargo() {
   run_lmp update --yes </dev/null
   expect_rc 0 || return 1
   # ~/.local/bin/lmp는 lmp --install이 복사한 파일이라 cargo 설치 폴더가 아니다: 기본 폴더를 --root로 준다.
-  grep -qx "install --git https://github.com/kost0806/let-me-prompt --tag v9.9.9 --locked --force --root $T/home/.cargo" "$T/cargo.log" \
+  grep -qx "install --git https://github.com/kost0806/let-me-prompt --tag v9.9.9 --locked --force --quiet --root $T/home/.cargo" "$T/cargo.log" \
     || fail "cargo 인자: $(cat "$T/cargo.log")" || return 1
   cmp -s "$T/new" "$T/home/.cargo/bin/lmp" || fail "cargo가 설치한 곳에서 읽지 않음" || return 1
   cmp -s "$T/new" "$T/$LBIN" || fail "설치한 lmp를 바꾸지 않음" || return 1
@@ -828,7 +860,7 @@ t_update_cargo() {
   cp "$BIN" "$T/$LBIN"; : >"$T/cargo.log"
   EXTRA+=("CARGO_INSTALL_ROOT=$T/croot"); run_lmp update --yes </dev/null
   expect_rc 0 || return 1
-  grep -qx "install --git https://github.com/kost0806/let-me-prompt --tag v9.9.9 --locked --force --root $T/croot" "$T/cargo.log" \
+  grep -qx "install --git https://github.com/kost0806/let-me-prompt --tag v9.9.9 --locked --force --quiet --root $T/croot" "$T/cargo.log" \
     || fail "CARGO_INSTALL_ROOT: $(cat "$T/cargo.log")" || return 1
   cmp -s "$T/new" "$T/croot/bin/lmp" && cmp -s "$T/new" "$T/$LBIN" || fail "CARGO_INSTALL_ROOT에서 읽지 않음"
 }
@@ -843,9 +875,10 @@ t_update_cargo_inplace() {
   fake_cargo "$T/new"
   run_lmp update --yes </dev/null
   expect_rc 0 || return 1
-  grep -qx "install --git https://github.com/kost0806/let-me-prompt --tag v9.9.9 --locked --force --root $T/home/.local" "$T/cargo.log" \
+  grep -qx "install --git https://github.com/kost0806/let-me-prompt --tag v9.9.9 --locked --force --quiet --root $T/home/.local" "$T/cargo.log" \
     || fail "cargo 인자: $(cat "$T/cargo.log")" || return 1
-  expect_out "설치한 lmp가 있는 곳" || return 1
+  expect_out "  소스로 빌드 중 (cargo install, 몇 분 걸릴 수 있습니다)…" || return 1
+  expect_out "업데이트 성공: $CUR_VER → 9.9.9" || return 1
   cmp -s "$T/new" "$T/$LBIN" || fail "바뀌지 않음" || return 1
   cmp -s "$BIN" "$T/$PREV" || fail "cargo가 덮어쓰기 전 실행 파일이 lmp.prev에 없음" || return 1
   [[ ! -e "$T/home/.cargo/bin/lmp" ]] || fail "다른 곳(~/.cargo)에 설치함" || return 1
@@ -858,16 +891,20 @@ t_update_cargo_inplace() {
   run_lmp update --yes </dev/null
   expect_rc 1 || return 1
   expect_out "버전이 9.9.8입니다" || return 1
-  ! grep -qF "지금 버전을 그대로 둡니다" "$T/out" || fail "cargo가 바꿨는데 그대로 둔다고 함" || return 1
+  ! grep -qF "그대로 둡니다" "$T/out" || fail "cargo가 바꿨는데 그대로 둔다고 함" || return 1
   expect_out "이미 바뀌었을 수 있습니다" || return 1
   expect_out "lmp update --rollback" || return 1
+  # 실패 안내에는 cargo 명령과 --root를 고른 근거, 설치 방식 (D62).
+  expect_out "  명령: cargo install --git https://github.com/kost0806/let-me-prompt --tag v9.9.9 --locked --force --quiet --root $T/home/.local" || return 1
+  expect_out "  --root: 설치한 lmp가 있는 곳" || return 1
+  expect_out "  설치 방식: 소스 설치" || return 1
   cmp -s "$BIN" "$T/$PREV" || fail "lmp.prev가 바꾸기 전 실행 파일이 아님" || return 1
   # cargo install 자체가 실패하면 cargo는 바꾸지 않으므로 그대로라고 한다.
   printf '#!/bin/sh\nexit 101\n' >"$T/fake/cargo"
   run_lmp update --yes </dev/null
   expect_rc 1 || return 1
-  expect_out "cargo install이 실패했습니다" || return 1
-  expect_out "지금 버전을 그대로 둡니다" || return 1
+  expect_out "cargo install이 실패했습니다 (exit status: 101). cargo가 출력한 오류는 위에 있습니다" || return 1
+  expect_out "지금 버전(9.9.8)을 그대로 둡니다." || return 1
   cmp -s "$T/wrong" "$T/$LBIN" || fail "cargo가 실패했는데 실행 파일이 바뀜" || return 1
   cmp -s "$BIN" "$T/$PREV" || fail "cargo가 실패했는데 lmp.prev가 바뀜 (그 전 버전으로 되돌릴 수 없음)" || return 1
   no_tmp_left
@@ -894,7 +931,7 @@ t_update_cargo_prev() {
   printf '#!/bin/sh\nexit 101\n' >"$T/fake/cargo"
   run_lmp update --yes </dev/null
   expect_rc 1 || return 1
-  expect_out "지금 버전을 그대로 둡니다" || return 1
+  expect_out "지금 버전($CUR_VER)을 그대로 둡니다." || return 1
   cmp -s "$T/older" "$T/$PREV" || fail "cargo가 실패했는데 lmp.prev가 바뀜" || return 1
   [[ -z "$(find "$data" -name '.lmp.prev.lmp-tmp.*')" ]] || fail "임시 lmp.prev가 남음" || return 1
   # e3: cargo 도중 lmp가 신호로 끝남 (터미널 Ctrl-C처럼): lmp.prev 그대로, 임시 이름만 남는다.
@@ -971,8 +1008,8 @@ EOS
 
 # 빌드 출처 증명 (D42 ⑤, D44 ①②, 가짜 gh): --repo + --cert-identity(release.yml@refs/tags/<태그>)로 묶고 호스트는 GH_HOST.
 # gh auth status로 미리 판단하지 않는다. gh가 2.49보다 오래됐거나 명령·플래그를 모르면, 또는 인증 정보가 없으면(4)
-# 건너뛰고 알린다. 그 밖의 실패(만료된 토큰 등)는 멈추고 gh auth login·--skip-attestation을 안내한다.
-# --skip-attestation이면 gh를 부르지 않고, sha256은 그래도 확인한다.
+# 말없이 건너뛴다 (D62: 확인에 성공해도 알리지 않음). 그 밖의 실패(만료된 토큰 등)는 멈추고 gh auth login·
+# --skip-attestation을 안내한다. --skip-attestation이면 gh를 부르지 않고, sha256은 그래도 확인한다.
 t_update_attestation() {
   upd_case update_attestation || return 1
   mkdir -p "$T/tmp"; EXTRA+=("TMPDIR=$T/tmp")
@@ -982,8 +1019,8 @@ t_update_attestation() {
   fake_gh 2.89.0 1 "Error: failed to fetch attestations from kost0806/let-me-prompt: HTTP 401: Bad credentials"
   run_lmp update --yes </dev/null
   expect_rc 1 || return 1
-  expect_out "빌드 출처 증명을 확인하지 못했습니다" || return 1
-  expect_out "HTTP 401: Bad credentials" || return 1
+  expect_out "업데이트 실패: 빌드 출처 증명을 확인하지 못했습니다: Error: failed to fetch attestations from kost0806/let-me-prompt: HTTP 401: Bad credentials" || return 1
+  expect_out "  명령: gh attestation verify lmp-x86_64-linux --repo kost0806/let-me-prompt --cert-identity $id" || return 1
   expect_out "gh auth login" || return 1
   expect_out "lmp update --skip-attestation" || return 1
   cmp -s "$BIN" "$T/$LBIN" || fail "증명 실패인데 바꿈" || return 1
@@ -1002,17 +1039,17 @@ t_update_attestation() {
   expect_rc 1 || return 1
   expect_out "no matching certificate identity" || return 1
   cmp -s "$BIN" "$T/$LBIN" || fail "증명 실패인데 바꿈" || return 1
-  # 인증 정보가 아예 없음 (gh 종료 코드 4): 로그인 안내와 함께 건너뛰고 바꾼다.
+  # 인증 정보가 아예 없음 (gh 종료 코드 4): 말없이 건너뛰고 바꾼다.
   fake_gh 2.89.0 4 "To get started with GitHub CLI, please run:  gh auth login"
   run_lmp update --yes </dev/null
   expect_rc 0 || return 1
-  expect_out "gh에 로그인돼 있지 않아 건너뜀 (gh auth login 뒤 확인됩니다)" || return 1
+  no_attestation_note || return 1
   cmp -s "$T/new" "$T/$LBIN" || fail "건너뛰고 바꾸지 않음" || return 1
   # 2.49보다 오래된 gh: verify를 부르지 않고 건너뛴다 (sha256은 확인).
   cp "$BIN" "$T/$LBIN"; fake_gh 2.45.0 1
   run_lmp update --yes </dev/null
   expect_rc 0 || return 1
-  expect_out "gh 2.45.0로는 확인하지 못해 건너뜀 (2.49 이상 필요, sha256은 확인함)" || return 1
+  no_attestation_note || return 1
   ! grep -q "attestation" "$T/gh.log" || fail "오래된 gh로 verify를 부름: $(cat "$T/gh.log")" || return 1
   cmp -s "$T/new" "$T/$LBIN" || fail "건너뛰고 바꾸지 않음" || return 1
   # 버전을 모르는 gh(개발 빌드)가 플래그·명령을 모름: 건너뛴다 (리뷰 재검토 e4).
@@ -1021,7 +1058,7 @@ t_update_attestation() {
     cp "$BIN" "$T/$LBIN"; fake_gh DEV 1 "$msg"
     run_lmp update --yes </dev/null
     expect_rc 0 || return 1
-    expect_out "attestation 명령·플래그를 몰라 확인하지 못해 건너뜀 (2.49 이상 필요" || return 1
+    no_attestation_note || return 1
     grep -q "attestation verify" "$T/gh.log" || fail "버전을 모르는데 verify를 부르지 않음" || return 1
     cmp -s "$T/new" "$T/$LBIN" || fail "$msg: 건너뛰고 바꾸지 않음" || return 1
   done
@@ -1029,7 +1066,7 @@ t_update_attestation() {
   cp "$BIN" "$T/$LBIN"; fake_gh 2.89.0 1
   run_lmp update --yes --skip-attestation </dev/null
   expect_rc 0 || return 1
-  expect_out "--skip-attestation이라 확인하지 않음" || return 1
+  no_attestation_note || return 1
   [[ ! -s "$T/gh.log" ]] || fail "gh를 부름: $(cat "$T/gh.log")" || return 1
   cmp -s "$T/new" "$T/$LBIN" || fail "--skip-attestation인데 바꾸지 않음" || return 1
   # --skip-attestation이어도 sha256은 확인한다.
@@ -1043,7 +1080,8 @@ t_update_attestation() {
   fr_release 9.9.9 "$T/new"; fake_gh 2.49.0 0
   run_lmp update --yes </dev/null
   expect_rc 0 || return 1
-  expect_out "빌드 출처 증명: 확인함 ($id)" || return 1
+  grep -qF "attestation verify" "$T/gh.log" || fail "확인하지 않음: $(cat "$T/gh.log")" || return 1
+  no_attestation_note || return 1
   cmp -s "$T/new" "$T/$LBIN" || fail "바꾸지 않음" || return 1
   [[ -z "$(ls -A "$T/tmp")" ]] || fail "TMPDIR에 남음: $(ls -A "$T/tmp")"
 }
@@ -1092,8 +1130,8 @@ upd_tools() {
   fi
 }
 
-# 서버가 stream_mb 경로로 실제로 보낸 바이트 수.
-sent_bytes() { cat "$T/srv/sent.log" 2>/dev/null || echo 0; }
+# 서버가 stream_mb 경로로 실제로 보낸 바이트 수 (아직 보내지 않았으면 0).
+sent_bytes() { local n; n=$(cat "$T/srv/sent.log" 2>/dev/null); echo "${n:-0}"; }
 
 # D42 ① (리뷰 M1): 받는 크기 한도는 받는 도중에 적용한다 (curl·wget 모두). 확인 응답(JSON)은 2MiB, 실행 파일은
 # API가 알린 크기까지. 서버가 Content-Length 없이 200MiB를 보내도 lmp는 한도를 넘자마자 도구를 끝낸다
@@ -1150,12 +1188,13 @@ t_update_truncated() {
     fr_route /latest "{\"file\": \"latest.json\", \"truncate\": $n}"
     TPATH="$T/fake:$tp" run_lmp update --check </dev/null
     expect_rc 1 || return 1
-    expect_out "새 버전을 확인하지 못했습니다: $name:" || return 1
+    expect_out "  GitHub API: $name:" || return 1
     fr_release 9.9.9 "$T/new"
     fr_route "$FR_ASSET" '{"file": "asset", "truncate": 100}'
     TPATH="$T/fake:$tp" run_lmp update --yes </dev/null
     expect_rc 1 || return 1
-    expect_out "오류: $name:" || return 1
+    expect_out "업데이트 실패: 실행 파일을 받지 못했습니다: $name:" || return 1
+    expect_out "  주소: $FR_URL$FR_ASSET" || return 1
     cmp -s "$BIN" "$T/$LBIN" || fail "$name: 바뀜" || return 1
   done
 }
@@ -1163,6 +1202,7 @@ t_update_truncated() {
 # D56: GitHub API가 오류 상태 코드(요청 한도의 403·429)로 답하면 API를 쓰지 않는 github.com 주소
 # (…/releases/latest → …/releases/tag/<태그>)로 확인하고, 자산은 태그로 만든 주소에서 받아 sha256으로 확인한다 (curl·wget 모두).
 # 서버가 답하지 않은 실패(잘린 응답)와 공개 릴리스 없음(404)은 github.com으로 가지 않는다.
+# D62: github.com으로 확인에 성공하면 API가 실패한 것은 알리지 않고, 둘 다 실패하면 곳마다 응답·주소와 요청 한도 안내를 쓴다.
 t_update_rate_limit() {
   upd_case update_rate_limit || return 1
   upd_tools
@@ -1171,13 +1211,11 @@ t_update_rate_limit() {
   for tp in "${UPD_TOOLS[@]}"; do
     name=$(ls "$tp")
     fr_release 9.9.9 "$T/new"; fr_rate_limit; : >"$T/srv/requests.log"
-    rel="$FR_URL/kost0806/let-me-prompt/releases"; api="서버 응답 403 ($FR_URL/latest): GitHub API 요청 한도에 걸렸을 수 있습니다"
+    rel="$FR_URL/kost0806/let-me-prompt/releases"
     TPATH="$T/fake:$tp" run_lmp update --check </dev/null
     expect_rc 0 || return 1
-    expect_out "GitHub API로 확인하지 못했습니다: 서버 응답 403 ($FR_URL/latest)" || return 1
-    expect_out "  GitHub API 요청 한도에 걸렸을 수 있습니다 (인증 없는 요청은 IP마다 시간당 60번" || return 1
-    expect_out "  API 대신 github.com의 최신 릴리스 주소로 확인했습니다." || return 1
-    expect_out "새 버전 9.9.9가 있어요" || return 1
+    expect_out "새 버전이 있습니다: 9.9.9" || return 1
+    ! grep -qE "GitHub API|요청 한도|github\.com" "$T/out" || fail "$name: 확인에 성공했는데 API 실패를 알림" || return 1
     [[ "$(fr_requests /latest)" == 1 && "$(fr_requests "$FR_WEB")" == 1 && "$(fr_requests "$FR_ASSET")" == 0 ]] \
       || fail "$name: 요청 API $(fr_requests /latest), github.com $(fr_requests "$FR_WEB"), 실행 파일 $(fr_requests "$FR_ASSET")" || return 1
     grep -qF "GET $FR_WEB ua=lmp/$CUR_VER accept=text/html" "$T/srv/requests.log" \
@@ -1185,8 +1223,7 @@ t_update_rate_limit() {
     # 바꾸기: 태그로 만든 자산 주소, sha256 확인.
     TPATH="$T/fake:$tp" run_lmp update --yes </dev/null
     expect_rc 0 || return 1
-    expect_out "sha256 확인" || return 1
-    expect_out "$CUR_VER → 9.9.9로 바꿨습니다" || return 1
+    expect_success || return 1
     cmp -s "$T/new" "$T/$LBIN" || fail "$name: 바꾸지 않음" || return 1
     cp "$BIN" "$T/$LBIN"; rm -f "$T/$PREV"
     # 429도 같고, github.com으로 확인해도 sha256이 다르면 바꾸지 않는다.
@@ -1194,9 +1231,8 @@ t_update_rate_limit() {
     echo "0000000000000000000000000000000000000000000000000000000000000000  lmp-x86_64-linux" >"$T/srv/asset.sha256"
     TPATH="$T/fake:$tp" run_lmp update --yes </dev/null
     expect_rc 1 || return 1
-    expect_out "GitHub API로 확인하지 못했습니다: 서버 응답 429 ($FR_URL/latest)" || return 1
-    expect_out "GitHub API 요청 한도에 걸렸을 수 있습니다" || return 1
-    expect_out "sha256이 맞지 않습니다" || return 1
+    expect_out "업데이트 실패: sha256이 맞지 않습니다" || return 1
+    ! grep -qF "요청 한도" "$T/out" || fail "$name: 확인에 성공했는데 요청 한도를 알림" || return 1
     cmp -s "$BIN" "$T/$LBIN" || fail "$name: sha256이 다른데 바꿈" || return 1
     # 공개 릴리스 없음: github.com이 릴리스 목록으로 넘겨 준다.
     fr_release 9.9.9 "$T/new"; fr_rate_limit
@@ -1215,13 +1251,25 @@ t_update_rate_limit() {
     fr_route "$FR_WEB" '{"status": 404}'
     TPATH="$T/fake:$tp" run_lmp update --check </dev/null
     expect_rc 1 || return 1
-    expect_out "새 버전을 확인하지 못했습니다: $api" || return 1
-    expect_out "github.com 주소로도 확인하지 못했습니다: 서버 응답 404 ($FR_URL$FR_WEB)" || return 1
+    expect_lines "  최신 버전 확인 중… 실패" \
+      "업데이트 확인 실패: 최신 버전을 확인하지 못했습니다" \
+      "  GitHub API: 서버 응답 403" \
+      "    $FR_URL/latest" \
+      "    요청 한도에 걸렸을 수 있습니다. 인증 없는 요청은 IP마다 시간당 60번이라 프록시·회사망처럼" \
+      "    여럿이 한 IP를 쓰면 금방 넘습니다. 한 시간 안에 풀리니 잠시 뒤 다시 실행하세요." \
+      "  github.com: 서버 응답 404" \
+      "    $FR_URL$FR_WEB" || return 1
+    ! grep -qF "그대로 둡니다" "$T/out" || fail "$name: 확인만 했는데 그대로 둔다고 함" || return 1
+    TPATH="$T/fake:$tp" run_lmp update --yes </dev/null
+    expect_rc 1 || return 1
+    expect_out "업데이트 실패: 최신 버전을 확인하지 못했습니다" || return 1
+    expect_out "지금 버전($CUR_VER)을 그대로 둡니다." || return 1
     # API가 답하지 않은 실패(잘린 응답)와 404(공개 릴리스 없음)는 github.com으로 가지 않는다.
     fr_release 9.9.9 "$T/new"; fr_route /latest '{"file": "latest.json", "truncate": 10}'; : >"$T/srv/requests.log"
     TPATH="$T/fake:$tp" run_lmp update --check </dev/null
     expect_rc 1 || return 1
-    expect_out "새 버전을 확인하지 못했습니다: $name:" || return 1
+    expect_out "  GitHub API: $name:" || return 1
+    ! grep -qF "github.com:" "$T/out" || fail "$name: 답하지 않은 실패인데 github.com으로 감" || return 1
     fr_route /latest '{"status": 404}'
     TPATH="$T/fake:$tp" run_lmp update --check </dev/null
     expect_rc 1 || return 1
@@ -1255,13 +1303,13 @@ t_update_readonly() {
   TEXEC="$as" run_lmp update --yes </dev/null
   chmod 755 "$T/home/.local/bin"
   [[ "$rc1" == 1 ]] || { fail "종료 코드 기대 1, 실제 $rc1"; sed 's/^/    | /' "$T/out1"; return 1; }
-  grep -qF "임시 파일을 만들지 못했습니다" "$T/out1" && grep -qF "지금 버전을 그대로 둡니다" "$T/out1" \
+  grep -qF "임시 파일을 만들지 못했습니다" "$T/out1" && grep -qF "지금 버전($CUR_VER)을 그대로 둡니다." "$T/out1" \
     || { fail "release 방식 출력"; sed 's/^/    | /' "$T/out1"; return 1; }
   [[ "$same1" == yes ]] || fail "release 방식이 바꿈" || return 1
   [[ "$prev1" == no ]] || fail "release 방식이 lmp.prev를 만듦" || return 1
   expect_rc 1 || return 1
   expect_out "는 새 버전 9.9.9로 바뀌었고" || return 1
-  ! grep -qF "지금 버전을 그대로 둡니다" "$T/out" || fail "cargo가 바꿨는데 그대로 둔다고 함" || return 1
+  ! grep -qF "그대로 둡니다" "$T/out" || fail "cargo가 바꿨는데 그대로 둔다고 함" || return 1
   cmp -s "$T/new" "$T/home/.cargo/bin/lmp" || fail "cargo 쪽이 새 것이 아님" || return 1
   cmp -s "$BIN" "$T/$LBIN" || fail "설치한 lmp가 바뀜" || return 1
   no_tmp_left
@@ -1286,13 +1334,13 @@ t_update_symlink() {
   run_lmp update </dev/null
   expect_rc 1 || return 1
   expect_out "다른 곳을 가리키는 링크입니다" || return 1
-  ! grep -qF "바꿀까요" "$T/out" && ! grep -qF "묻지 않고 바꾸려면" "$T/out" || fail "링크인데 물음" || return 1
+  ! grep -qF "업데이트할까요" "$T/out" && ! grep -qF "묻지 않고 업데이트하려면" "$T/out" || fail "링크인데 물음" || return 1
   # --check: 새 버전은 알리되 lmp update로 바꿀 수 없다고 한다.
   run_lmp update --check </dev/null
   expect_rc 0 || return 1
-  expect_out "새 버전 9.9.9가 있어요." || return 1
-  expect_out "이 설치는 lmp update로 바꿀 수 없습니다: ~/.local/bin/lmp가 다른 곳을 가리키는 링크입니다" || return 1
-  ! grep -qF "바꾸려면: lmp update" "$T/out" || fail "--check가 lmp update로 바꾸라고 함" || return 1
+  expect_out "새 버전이 있습니다: 9.9.9" || return 1
+  expect_out "이 설치는 lmp update로 업데이트할 수 없습니다: ~/.local/bin/lmp가 다른 곳을 가리키는 링크입니다" || return 1
+  ! grep -qF "업데이트하려면: lmp update" "$T/out" || fail "--check가 lmp update로 업데이트하라고 함" || return 1
   cp "$T/new" "$T/$PREV"
   run_lmp update --rollback --yes </dev/null
   expect_rc 1 || return 1
@@ -1318,7 +1366,7 @@ t_update_symlink() {
   # 안내대로 되돌린다 (D44 ③): 링크 대상 자리에서 바꾸고 링크는 그대로, lmp.prev는 되돌리기 전 것.
   run_lmp update --rollback --yes </dev/null
   expect_rc 0 || return 1
-  expect_out "링크는 그대로" || return 1
+  expect_out "되돌리기 성공: 9.9.9 → $CUR_VER" || return 1
   [[ -L "$T/$LBIN" && "$(readlink "$T/$LBIN")" == "$T/home/.cargo/bin/lmp" ]] || fail "되돌리기가 cargo 링크를 바꿈" || return 1
   cmp -s "$BIN" "$T/home/.cargo/bin/lmp" || fail "cargo 쪽을 되돌리지 않음" || return 1
   cmp -s "$T/new" "$T/$PREV" || fail "되돌리기 전 실행 파일이 lmp.prev에 없음" || return 1
@@ -1340,14 +1388,16 @@ EOF
   chmod 755 "$T/new"; fr_release 9.9.9 "$T/new"
   run_lmp update --yes </dev/null
   expect_rc 0 || return 1
-  expect_out "방식 release 그대로, 버전 9.9.9" || return 1
+  ! grep -qF "설치 기록" "$T/out" || fail "새 실행 파일의 갱신 출력·설치 기록 경로를 보여 줌 (D62)" || return 1
   grep -qx 'method = "release"  # release | cargo' "$T/$REC" && grep -qx 'version = "9.9.9"' "$T/$REC" \
     || fail "기록: $(cat "$T/$REC")" || return 1
   run_lmp update --rollback --yes </dev/null
   expect_rc 0 || return 1
   grep -qx 'method = "release"  # release | cargo' "$T/$REC" && grep -qx "version = \"$CUR_VER\"" "$T/$REC" \
     || fail "되돌린 뒤 기록: $(cat "$T/$REC")" || return 1
-  ! grep -qF "그대로, 버전" "$T/out" || fail "이 빌드의 --refresh가 방식을 바꿈"
+  # 이 빌드의 --refresh 자체가 기록의 방식을 지킨다 (lmp update가 고쳐 쓰지 않아도).
+  run_lmp --install --refresh </dev/null; expect_rc 0 || return 1
+  grep -qx 'method = "release"  # release | cargo' "$T/$REC" || fail "이 빌드의 --refresh가 방식을 바꿈: $(cat "$T/$REC")"
 }
 
 # D42 ③ (리뷰 L3), D44 ⑤: Ctrl-C 등 신호로 끝난 lmp update가 남긴 임시 파일(설치 폴더의 .lmp.lmp-tmp.<pid>.<n>,

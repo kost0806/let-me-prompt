@@ -10,7 +10,7 @@
 //! - 확정을 요청(reset)한 뒤 확정이 언제 들어오는가 ([`InputMethod::commit_wait`]): reset 안에서 바로(ibus·fcitx5 GTK 모듈),
 //!   다음 메인 루프 이후에 늦게(Wayland text-input, D43 ⑪), 아예 안 옴(GTK 기본 입력기는 조합을 지운다).
 //! - 어떤 조합 문자열이 글자가 아니라 입력 과정인가 ([`InputMethod::is_entry_sequence`]): 유니코드 코드 입력 중 문자열
-//!   (GTK 기본 입력기 `u1234`, fcitx5 `U+1234`) 등 (D32, D62).
+//!   (GTK 기본 입력기 `u1234`, fcitx5 `U+1234`) 등 (D32, D71).
 //!
 //! 입력기마다 같은 것은 여기에 두지 않는다. 확정과 조합 지우기의 차례는 입력기마다 다르므로(ibus는 조합 지우기 → 확정,
 //! fcitx5는 확정 → 조합 지우기) 위젯 쪽은 그 차례에 기대지 않는다. 키를 누르는 순간 조합을 확정하는 일(ibus-hangul·fcitx5-hangul은
@@ -49,7 +49,7 @@ pub struct GtkSimple;
 pub struct IBus;
 
 /// fcitx5 GTK 모듈 (`fcitx`, `fcitx5`). fcitx5-hangul은 reset 안에서 확정하고, 확정을 조합 지우기보다 먼저 보낸다 (Xvfb에서 확인).
-/// 유니코드 입력(`Ctrl+Shift+U`)은 조합 문자열 `U+ac00`으로 보이고 reset 때 확정하지 않고 지운다 (D62).
+/// 유니코드 입력(`Ctrl+Shift+U`)은 조합 문자열 `U+ac00`으로 보이고 reset 때 확정하지 않고 지운다 (D71).
 pub struct Fcitx;
 
 /// Wayland text-input-v3 (`wayland`). 입력기는 컴포지터가 잇는다 (GNOME은 ibus, KDE·sway 등은 fcitx5나 ibus).
@@ -82,7 +82,7 @@ fn is_u_hex(s: &str) -> bool {
     s.strip_prefix('u').is_some_and(is_hex)
 }
 
-/// fcitx5 유니코드 입력(`Ctrl+Shift+U`, unicode 애드온) 중 문자열: `U+` + 16진수 (`U+`, `U+a`, …, `U+ac00`, Xvfb에서 확인. D62).
+/// fcitx5 유니코드 입력(`Ctrl+Shift+U`, unicode 애드온) 중 문자열: `U+` + 16진수 (`U+`, `U+a`, …, `U+ac00`, Xvfb에서 확인. D71).
 fn is_u_plus_hex(s: &str) -> bool {
     s.strip_prefix("U+").is_some_and(is_hex)
 }
@@ -177,7 +177,7 @@ mod tests {
 
     #[test]
     fn unicode_entry_u_plus_hex() {
-        // fcitx5 unicode 애드온 (D62). Wayland 뒤에도 fcitx5가 있을 수 있고, 모르는 입력기는 아는 규칙을 모두 쓴다.
+        // fcitx5 unicode 애드온 (D71). Wayland 뒤에도 fcitx5가 있을 수 있고, 모르는 입력기는 아는 규칙을 모두 쓴다.
         for id in ["fcitx", "fcitx5", "wayland", "kime"] {
             let im = for_module(id);
             for s in ["U+", "U+a", "U+ac0", "U+ac00", "U+AC00", "U+1f600"] {

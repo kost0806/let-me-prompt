@@ -12,7 +12,7 @@ set -u
 # 바깥 XDG 설정(GitHub 러너는 XDG_CONFIG_HOME 등을 미리 정해 둠)이 테스트의 HOME 대신 쓰이지 않게 비운다.
 # 테스트마다 HOME·XDG_DATA_HOME·XDG_RUNTIME_DIR를 따로 준다.
 unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CONFIG_DIRS 2>/dev/null || true
-# 시험은 GitHub에 접속하지 않는다: 편집 창의 하루 한 번 업데이트 확인(UPD-5)을 모든 실행에서 끈다.
+# 시험은 GitHub에 접속하지 않는다: 편집 창의 3시간에 한 번 업데이트 확인(UPD-5)을 모든 실행에서 끈다.
 # 그 확인을 보는 테스트(update_notice 등)만 LMP_UPDATE_CHECK=1 + 가짜 서버(LMP_UPDATE_URL)로 켠다.
 export LMP_UPDATE_CHECK=0
 unset LMP_UPDATE_URL 2>/dev/null || true
@@ -537,6 +537,7 @@ click_at() { xdotool mousemove --window "$WID" "$1" "$2" click 1; sleep 0.25; }
 # 상단 바 버튼 (창 기준, 600px 창). 상단 바 34px(시안 Main)의 세로 가운데와 각 버튼 가운데 x.
 # Xvfb는 창 관리자가 없어 GTK가 solid-csd 테두리(위·왼쪽 5px)를 둔다. 바 배치를 바꾸면 다시 잴 것.
 BAR_Y=21
+TABLE_BTN_X=396   # 표 넣기 버튼 (TBL-6, 파일 버튼 왼쪽)
 IMG_BTN_X=468
 HIST_BTN_X=504
 SET_BTN_X=540
@@ -873,7 +874,7 @@ t_hint_center_x11_skip() {   # WIN-11: GNOME이어도 X11이면 center-new-windo
   expect_rc 0 && expect_bytes "$T/p.md" 'xy'
 }
 
-t_update_notice() {   # UPD-5: 첫 화면 뒤 백그라운드 확인 → 정보 상태 + [명령 복사] "lmp update", 하루 한 번(상태 파일 0600)
+t_update_notice() {   # UPD-5: 첫 화면 뒤 백그라운드 확인 → 정보 상태 + [명령 복사] "lmp update", 3시간에 한 번(상태 파일 0600)
   new_case update_notice
   fr_start "$T/srv" || return 1
   fr_asset "$T/new" 9.9.9; fr_release 9.9.9 "$T/new"
@@ -900,20 +901,20 @@ t_update_notice() {   # UPD-5: 첫 화면 뒤 백그라운드 확인 → 정보 
   xdotool windowfocus --sync "$WID"; typ 'y'; key ctrl+Return; wait_exit
   expect_rc 0 && expect_bytes "$T/p.md" 'xy' || return 1
   expect_quiet || return 1
-  # 같은 날 두 번째 창: 다시 묻지 않고(요청 없음) 같은 버전은 알리지 않는다.
+  # 3시간 안의 두 번째 창: 다시 묻지 않고(요청 없음) 같은 버전은 알리지 않는다.
   EXTRA_ENV="LMP_UPDATE_CHECK=1 LMP_UPDATE_URL=$FR_URL/latest" start "$T/p.md" || return 1
-  for i in $(seq 20); do [[ "$(grep -c '업데이트 확인: 오늘 이미' "$T/log")" -ge 1 ]] && break; sleep 0.1; done
-  grep -q '업데이트 확인: 오늘 이미 확인함$' "$T/log" || { echo "  하루 한 번이 아님"; grep 업데이트 "$T/log"; return 1; }
+  for i in $(seq 20); do [[ "$(grep -c '업데이트 확인: 3시간 안에 이미' "$T/log")" -ge 1 ]] && break; sleep 0.1; done
+  grep -q '업데이트 확인: 3시간 안에 이미 확인함$' "$T/log" || { echo "  3시간에 한 번이 아님"; grep 업데이트 "$T/log"; return 1; }
   [[ "$(fr_requests /latest)" == 1 ]] || { echo "  두 번째 창이 또 요청"; return 1; }
   [[ "$(grep -c '업데이트 알림' "$T/log")" == 1 ]] || { echo "  같은 버전을 또 알림"; return 1; }
   key ctrl+Return; wait_exit; expect_rc 0 || return 1
-  # 하루가 지났다(기록을 옛 시각으로): 다시 확인한다. 서버가 응답하지 않으면 3초에 끊고 로그만 (화면은 그대로).
+  # 3시간이 지났다(기록을 옛 시각으로): 다시 확인한다. 서버가 응답하지 않으면 3초에 끊고 로그만 (화면은 그대로).
   sed -i 's/^last_check = .*/last_check = 1/; s/^notified_at = .*/notified_at = 1/' "$st"
   fr_route /latest '{"file": "latest.json", "delay": 30}'
   EXTRA_ENV="LMP_UPDATE_CHECK=1 LMP_UPDATE_URL=$FR_URL/latest" start "$T/p.md" || return 1
   local t0=$SECONDS
   for i in $(seq 80); do grep -q '업데이트 확인 실패' "$T/log" && break; sleep 0.1; done
-  grep -q '업데이트 확인 실패: 시간 초과' "$T/log" || { echo "  시간 초과 로그 없음"; grep 업데이트 "$T/log" | tail -3; return 1; }
+  grep -q '업데이트 확인 실패: GitHub API: 시간 초과' "$T/log" || { echo "  시간 초과 로그 없음"; grep 업데이트 "$T/log" | tail -3; return 1; }
   (( SECONDS - t0 <= 6 )) || { echo "  시간 초과가 늦음 ($((SECONDS - t0))초)"; return 1; }
   [[ "$(grep -c '업데이트 알림' "$T/log")" == 1 ]] || { echo "  실패인데 알림"; return 1; }
   ! grep -q '안내 줄 상태: info' <(sed -n '/업데이트 확인 실패/,$p' "$T/log") || { echo "  실패인데 정보 상태"; return 1; }
@@ -1189,6 +1190,95 @@ EOF
   grep -q 'size: 15' "$T/log" || { echo "  글자 크기 15가 반영되지 않음"; return 1; }
 }
 
+# wait_in <파일> <문자열> [횟수]: 파일에 문자열이 나올 때까지 기다린다 (0.05초 × 횟수).
+wait_in() { local i; for i in $(seq "${3:-60}"); do grep -aqF -- "$2" "$1" 2>/dev/null && return 0; sleep 0.05; done; echo "  $(basename "$1")에 '$2' 없음"; return 1; }
+# px_of <창 id> <x> <y>: 그 창 안 한 점의 색 (rrggbb)
+px_of() {
+  import -window "$1" "$T/pxw.png" 2>/dev/null
+  python3 -c 'import sys; from PIL import Image; print("%02x%02x%02x" % Image.open(sys.argv[1]).convert("RGB").getpixel((int(sys.argv[2]), int(sys.argv[3]))))' "$T/pxw.png" "$2" "$3"
+}
+
+t_settings_live() {   # SET-7: 설정 창에서 바꾼 값이 열린 편집 창에 바로 반영된다 (테마·글자 크기·리스트 이어쓰기)
+  new_case settings_live
+  write_config <<'EOF'
+[appearance]
+theme = "light"
+EOF
+  printf '# 제목\n\n```rust\nfn main() {}\n```\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  local bg; bg=$(px_of "$WID" 300 200)
+  [[ "$bg" = ffffff ]] || { echo "  처음 편집 영역 바탕 $bg (라이트 ffffff 기대)"; return 1; }
+  shot live_before
+  start_settings || return 1
+  sclick 530 123                       # 테마: 다크
+  cfg_has 'theme = "dark"' || return 1
+  wait_in "$T/log" '테마 적용: Dark' || { echo "  편집 창에 다크가 바로 반영되지 않음"; return 1; }
+  sclick 540 276                       # 글자 크기 + (14 → 15)
+  cfg_has 'font_size = 15' || return 1
+  wait_in "$T/log" 'size: 15' || { echo "  편집 창에 글자 크기 15가 바로 반영되지 않음"; return 1; }
+  sclick 302 27                        # 편집 페이지
+  sclick 531 123                       # 리스트 자동 이어쓰기 끄기
+  cfg_has 'list_continuation = false' || return 1
+  wait_in "$T/log" '설정 다시 읽어 반영함' || return 1
+  sleep 0.3
+  bg=$(px_of "$WID" 300 200)
+  [[ "$bg" = 1e1e22 ]] || { echo "  설정 창이 떠 있는 동안 편집 영역 바탕 $bg (다크 1e1e22 기대)"; return 1; }
+  shot live_after
+  sclick 568 27                        # 설정 창 ✕
+  local i; for i in $(seq 40); do kill -0 "$SPID" 2>/dev/null || break; sleep 0.05; done
+  xdotool windowfocus --sync "$WID" 2>/dev/null; sleep 0.3
+  alive || { echo "  편집 창이 닫힘"; return 1; }
+  typ '- a'; key Return; typ 'b'
+  key ctrl+Return; wait_exit
+  expect_rc 0 || return 1
+  expect_bytes "$T/p.md" '# 제목\n\n```rust\nfn main() {}\n```\n- a\nb' || { echo "  (리스트 자동 이어쓰기를 껐으니 b 앞에 '- '가 없어야 함)"; return 1; }
+  expect_quiet
+}
+
+t_settings_live_file() {   # SET-7: 설정 파일을 직접 고쳐도 열린 편집 창에 반영된다 (단축키·들여쓰기). 문법 오류면 그대로 두고 경고
+  new_case settings_live_file
+  write_config <<'EOF'
+[editing]
+indent = "spaces-2"
+EOF
+  : >"$T/p.md"
+  start "$T/p.md" || return 1
+  # 편집기처럼 임시 파일에 쓰고 이름을 바꿔 넣는다 (설정 창과 같은 방식).
+  printf '[editing]\nindent = "tab"\n[shortcuts]\nsave_and_close = "Ctrl+S"\n' >"$T/home/.config/lmp/.config.toml.new"
+  mv "$T/home/.config/lmp/.config.toml.new" "$(config_file)"
+  wait_in "$T/log" '설정 다시 읽어 반영함' || return 1
+  typ 'a'; key Tab; typ 'b'
+  key ctrl+Return; sleep 0.3
+  alive || { echo "  Ctrl+Enter로 닫힘 (Ctrl+S로 바꿨는데)"; return 1; }
+  # 그 자리에 덮어쓰기 + 문법 오류: 지금 설정을 그대로 두고 안내 줄 경고.
+  printf '[editing\n' >"$(config_file)"
+  wait_in "$T/log" '바뀐 설정을 반영하지 않았어요' || return 1
+  wait_in "$T/log" '안내 줄 상태: warning' || return 1
+  key ctrl+s
+  wait_exit
+  expect_rc 0 || return 1
+  # Ctrl+Enter가 줄바꿈을 넣었을 수 있다 (GtkTextView 기본 동작). 앞 3바이트만 비교한다.
+  cmp -s <(head -c 3 "$T/p.md") <(printf -- 'a\tb') || { echo "  내용: $(od -An -c "$T/p.md" | tr -s ' ') (탭 들여쓰기 기대)"; return 1; }
+  expect_quiet
+}
+
+t_settings_close_theme() {   # 설정 창 ✕ 버튼은 시스템 GTK 테마가 다크여도 lmp 테마(라이트)를 따른다
+  new_case settings_close_theme
+  write_config <<'EOF'
+[appearance]
+theme = "light"
+EOF
+  EXTRA_ENV="GTK_THEME=Adwaita:dark" start_settings || return 1
+  local c; c=$(px_of "$SWID" 558 27)
+  shot settings_close_light
+  [[ "$c" = e2e2e7 ]] || { echo "  ✕ 버튼 바탕 $c (라이트 nav_bg e2e2e7 기대)"; return 1; }
+  sclick 530 123                       # 테마: 다크
+  sleep 0.3
+  c=$(px_of "$SWID" 558 27)
+  [[ "$c" = 36363c ]] || { echo "  다크로 바꾼 뒤 ✕ 버튼 바탕 $c (다크 nav_bg 36363c 기대)"; return 1; }
+  kill "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null; true
+}
+
 CLEAR_Y=503   # 굴린 뒤 [모두 지우기] (창 기준)
 t_settings_clear_all() {   # SET-4: [모두 지우기]는 확인 대화상자를 거친다
   new_case clear_all
@@ -1295,7 +1385,7 @@ grid_cols() { grep -a '표 격자' "$T/log" | tail -1 | sed 's/.*열 너비 \[\(
 
 TABLE_DOC='| 환경 | 결과 |\n|:---|---:|\n| Chrome 131 | 재현됨 |\n| Firefox 133 | **정상** |\n\n끝'
 
-t_table_grid_toggle() {   # TBL-1·2, MD-R2: 커서 밖 표는 격자(줄 숨김·접기·자리), 커서가 들어가면 표 전체 원문
+t_table_grid_toggle() {   # TBL-1·2·5, MD-R2: 표는 커서가 들어가도 격자(줄 숨김·접기·자리), 표 밖까지 걸친 선택일 때만 표 전체 원문(칸 맞춤)
   new_case table_toggle
   printf -- "$TABLE_DOC" >"$T/p.md"
   export LMP_LOG_TAGS=1
@@ -1305,9 +1395,20 @@ t_table_grid_toggle() {   # TBL-1·2, MD-R2: 커서 밖 표는 격자(줄 숨김
   t=$(tags_at 3:0)
   [[ "$t" == *lmp-Hidden* && "$t" == *lmp-Collapse* && "$t" != *lmp-blockh-* ]] || { echo "  표 아래 줄이 접히지 않음: $t"; return 1; }
   grep -aq '표 격자: 줄 0' "$T/log" || { echo "  격자를 재지 않음"; return 1; }
-  key Up Up          # 빈 줄 → 표 마지막 행
+  key Up Up          # 빈 줄 → 표 마지막 행 첫 칸 (같은 x)
+  wait_log '표: ↑ 격자로 들어감 → 3:2' || return 1
+  wait_log '격자 편집: 줄 3 칸 (2, 0) "Firefox 133"' || return 1
   t=$(tags_at 0:0)
-  [[ "$t" == *lmp-Table* && "$t" == *lmp-Syntax* && "$t" != *lmp-Hidden* && "$t" != *lmp-blockh-* ]] || { echo "  표 안인데 첫 행이 원문이 아님: $t"; return 1; }
+  [[ "$t" == *lmp-Hidden* && "$t" == *lmp-blockh-* ]] || { echo "  표 안인데 격자가 아님: $t"; return 1; }
+  t=$(tags_at 3:0)
+  [[ "$t" == *lmp-Hidden* && "$t" != *lmp-Table* ]] || { echo "  커서 행이 원문으로 보임: $t"; return 1; }
+  shot table_grid_edit
+  # 표 밖(빈 줄)에서 Shift+↑로 표까지 고르면 표 전체 원문 (TBL-2): 선택은 칸 하나로 줄일 수 없다.
+  key ctrl+End Up shift+Up
+  wait_log '격자 편집: 끝' || return 1
+  sleep 0.2
+  t=$(tags_at 0:0)
+  [[ "$t" == *lmp-Table* && "$t" == *lmp-Syntax* && "$t" != *lmp-Hidden* && "$t" != *lmp-blockh-* ]] || { echo "  표 밖까지 고른 선택인데 첫 행이 원문이 아님: $t"; return 1; }
   t=$(tags_at 1:0)
   [[ "$t" == *lmp-Table* && "$t" == *lmp-Syntax* ]] || { echo "  구분 줄이 원문이 아님: $t"; return 1; }
   # TBL-3: 원문 상태에서 칸 너비를 맞추는 여백 태그 (텍스트는 그대로).
@@ -1315,7 +1416,7 @@ t_table_grid_toggle() {   # TBL-1·2, MD-R2: 커서 밖 표는 격자(줄 숨김
   shot table_raw
   key ctrl+End
   t=$(tags_at 0:0)
-  [[ "$t" == *lmp-blockh-* ]] || { echo "  표를 나왔는데 격자로 돌아가지 않음: $t"; return 1; }
+  [[ "$t" == *lmp-blockh-* ]] || { echo "  선택을 풀었는데 격자로 돌아가지 않음: $t"; return 1; }
   shot table_grid
   key ctrl+Return
   wait_exit
@@ -3026,12 +3127,16 @@ t_image_drop() {   # IMG-3: 파일을 끌어다 놓으면 이미지 폴더로 �
 last_hit() { grep -a '블록 클릭 → ' "$T/log" | tail -1 | sed 's/.*블록 클릭 → //'; }
 
 t_table_indent_first_line() {   # 치명 결함: 원문 표 첫 줄 앞에 공백을 넣어도 칸 맞춤 캐시가 밀린 위치를 쓰지 않는다 (NFR-8)
+  # 격자 편집(TBL-5)에서는 줄 맨 앞에 커서를 둘 수 없으므로, 커서가 들어가도 원문으로 보이는 리스트 항목 안 표로 본다.
   new_case table_indent
-  printf '| 가나 | b |\n|---|---|\n| 가나다라 | c |\n\n소중한 글 끝' >"$T/p.md"
+  printf -- '- | 가나 | b |\n  |---|---|\n  | 가나다라 | c |\n\n소중한 글 끝' >"$T/p.md"
+  export LMP_LOG_TAGS=1
   start "$T/p.md" || return 1
   key ctrl+End; typ 'XYZ'
-  key ctrl+Home          # 표 첫 줄 → 원문 + 칸 맞춤
+  key ctrl+Home          # 표 첫 줄 맨 앞 → 원문 + 칸 맞춤
   sleep 0.3
+  grep -a '태그 ' "$T/log" | tail -1 | grep -q 'lmp-pad-' || { echo "  리스트 항목 안 표가 원문(칸 맞춤)이 아님"; return 1; }
+  grep -aq '격자 편집: 줄' "$T/log" && { echo "  리스트 항목 안 표를 격자로 편집함"; return 1; }
   key space; sleep 0.3
   key space; sleep 0.3
   typ '>'; key space; sleep 0.3   # 인용 표로 바뀜
@@ -3040,7 +3145,7 @@ t_table_indent_first_line() {   # 치명 결함: 원문 표 첫 줄 앞에 공�
   key ctrl+Return
   wait_exit
   expect_rc 0 && expect_quiet && expect_no_midchar || return 1
-  expect_bytes "$T/p.md" '| 가나 | b |\n|---|---|\n| 가나다라 | c |\n\n소중한 글 끝XYZ'
+  expect_bytes "$T/p.md" '- | 가나 | b |\n  |---|---|\n  | 가나다라 | c |\n\n소중한 글 끝XYZ'
 }
 
 TWIN_DOC='  | 가 | b |\n|---|---|\n| 가나다라 | c |\n\n| 가 | b |\n|---|---|\n| 가나다라 | c |\n\n끝'
@@ -3107,6 +3212,361 @@ t_table_quoted() {   # 치명 결함: `>` 인용 안 표 — 격자 클릭 위�
   wait_exit
   expect_rc 0 && expect_quiet && expect_no_midchar || return 1
   expect_bytes "$T/p.md" '> | Q가 | b |\n> |---|---|\n> | 가나다라 | c |\n\n| P가 | b |\n|---|---|\n| 가나다라 | c |\n\n끝'
+}
+
+# 표 도구 막대(TBL-8) 버튼 가운데 "x y" (창 기준): 막대를 놓은 뒤 남는 마지막 '표 도구 막대 버튼' 로그.
+tb_btn() {
+  grep -a '표 도구 막대 버튼' "$T/log" | tail -1 | grep -o "$1=[0-9-]*,[0-9-]*" | head -1 | cut -d= -f2 | tr ',' ' '
+}
+# wait_log_count <말> <N>: 로그에 그 말이 N번 이상 나올 때까지 기다린다 (3초).
+wait_log_count() {
+  local i n
+  for i in $(seq 60); do
+    n=$(grep -ac -- "$1" "$T/log" 2>/dev/null); (( ${n:-0} >= $2 )) && return 0
+    sleep 0.05
+  done
+  echo "  로그에 '$1'이 $2번 없음 (${n:-0}번)"; return 1
+}
+# tb_click <버튼 이름> <로그에 기다릴 말>: 막대 버튼을 누르고 그 동작 로그를 기다린다.
+tb_click() {
+  local p n; n=$(grep -ac "표 도구 $2" "$T/log" 2>/dev/null)
+  p=$(tb_btn "$1")
+  [[ -n "$p" ]] || { echo "  표 도구 막대 버튼 $1 자리 없음"; return 1; }
+  # shellcheck disable=SC2086
+  click_at $p
+  for _ in $(seq 60); do
+    (( $(grep -ac "표 도구 $2" "$T/log") > n )) && { sleep 0.3; return 0; }
+    sleep 0.05
+  done
+  echo "  '$1'($p)를 눌렀는데 '표 도구 $2' 로그 없음"; return 1
+}
+
+t_table_insert_button() {   # TBL-6: 상단 바 표 버튼 → 격자 선택기(화살표·Enter, 마우스) → 커서 줄 뒤에 빈 표 (앞뒤 빈 줄), 커서는 첫 머리글 칸
+  new_case table_insert_button
+  printf '앞 글\n뒤 글\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home
+  click_at "$TABLE_BTN_X" "$BAR_Y"; wait_log '표 넣기 창 열기' || return 1
+  key Left Up                       # 처음 3열 × 머리글 + 2행 → 2열 × 머리글 + 1행 (Up은 머리글 줄까지 가지 않는다)
+  wait_log '표 넣기 격자: 2열 × 머리글 + 2행' || return 1
+  key Up
+  wait_log '표 넣기 격자: 2열 × 머리글 + 1행' || return 1
+  key Return
+  wait_log '표 넣기: 열 2 행 1' || return 1
+  wait_log '격자 편집: 줄 2 칸 (0, 0) ""' || return 1   # 넣은 표는 격자 그대로, 커서는 첫 머리글 칸
+  typ '이름'; key Tab; typ 'b'
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  expect_bytes "$T/p.md" '앞 글\n\n| 이름 | b |\n| --- | --- |\n|  |  |\n\n뒤 글\n' || return 1
+  # 문서 끝 빈 줄(CRLF 문서): 그 줄 자리에 넣고 줄바꿈으로 끝나는 것은 그대로. 지난번에 고른 크기를 기억하지 않는 새 창은 3×2.
+  printf '글\r\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  click_at "$TABLE_BTN_X" "$BAR_Y"; wait_log '표 넣기 창 열기' || return 1
+  click_at "$TABLE_BTN_X" "$BAR_Y"; wait_log '표 넣기 창 닫기' || return 1   # 다시 누르면 닫힘
+  click_at "$TABLE_BTN_X" "$BAR_Y"; wait_log_count '표 넣기 창 열기' 2 || return 1
+  key Escape                                     # Esc도 창만 닫고 편집 영역으로 (EXIT-3: 편집 창은 닫지 않음)
+  wait_log_count '표 넣기 창 닫기' 2 || { echo "  Esc로 창이 닫히지 않음"; return 1; }
+  click_at "$TABLE_BTN_X" "$BAR_Y"; wait_log_count '표 넣기 창 열기' 3 || return 1
+  key Return; wait_log '표 넣기: 열 3 행 2' || return 1
+  [[ $(grep -ac '표 넣기: 열 3 행 2' "$T/log") = 1 ]] || { echo "  두 번 넣음"; return 1; }
+  typ 'h'
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  expect_bytes "$T/p.md" '글\r\n\r\n| h |  |  |\r\n| --- | --- | --- |\r\n|  |  |  |\r\n|  |  |  |\r\n' || return 1
+  # 마우스: 칸 위로 가져가면 그 크기(머리글 줄도 본문 1행), 누르면 넣는다. 오른쪽·아래 끝 칸으로 가면 격자가 늘어난다.
+  printf '글\n' >"$T/p.md"
+  log_clean || return 1; rm -f "$T/log"
+  start "$T/p.md" || return 1
+  click_at "$TABLE_BTN_X" "$BAR_Y"; wait_log '표 넣기 격자 자리' || return 1
+  local pw px py pitch
+  pw=$(xdotool search --onlyvisible --pid "$PID" 2>/dev/null | grep -v "^$WID$" | head -1)
+  [[ -n "$pw" ]] || { echo "  선택기 창(팝오버 표면)이 없음"; return 1; }
+  read -r px py pitch < <(grep -a '표 넣기 격자 자리' "$T/log" | tail -1 | sed 's/.*자리: \([0-9-]*\),\([0-9-]*\) 칸 \([0-9]*\).*/\1 \2 \3/')
+  [[ -n "$pitch" ]] || { echo "  격자 자리 로그를 읽지 못함"; return 1; }
+  xdotool mousemove --window "$pw" $(( px + 7 * pitch + pitch / 2 - 2 )) $(( py + pitch / 2 - 2 )); sleep 0.2   # 맨 오른쪽(8열) 머리글 줄
+  wait_log '표 넣기 격자: 8열 × 머리글 + 1행' || return 1
+  xdotool mousemove --window "$pw" $(( px + 3 * pitch + pitch / 2 - 2 )) $(( py + 2 * pitch + pitch / 2 - 2 )); sleep 0.2
+  wait_log '표 넣기 격자: 4열 × 머리글 + 2행' || return 1
+  xdotool click 1
+  wait_log '표 넣기: 열 4 행 2' || return 1
+  wait_log '표 넣기 창 닫기' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  expect_bytes "$T/p.md" '글\n\n|  |  |  |  |\n| --- | --- | --- | --- |\n|  |  |  |  |\n|  |  |  |  |\n'
+}
+
+t_table_insert_guard() {   # TBL-6: 코드 블록 안에서는 창을 열지 않고 알림, 기록 패널이 열려 있으면 알림, 넣은 표는 실행 취소 한 번에 지워짐
+  new_case table_insert_guard
+  printf '```\ncode\n```\n끝' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home Down
+  click_at "$TABLE_BTN_X" "$BAR_Y"
+  wait_log '코드 블록 안이라 창을 열지 않음' || return 1
+  wait_log '안내 줄 알림: 코드 블록 안에는 표를 넣을 수 없어요' || return 1
+  grep -aq '표 넣기 창 열기' "$T/log" && { echo "  코드 블록 안에서 창을 엶"; return 1; }
+  key ctrl+r; wait_log '기록 패널 열기' || return 1
+  click_at "$TABLE_BTN_X" "$BAR_Y"
+  wait_log '안내 줄 알림: 기록 패널에서는 표를 넣을 수 없어요' || return 1
+  key ctrl+r; sleep 0.3
+  key ctrl+End
+  click_at "$TABLE_BTN_X" "$BAR_Y"; wait_log '표 넣기 창 열기' || return 1
+  key Return; wait_log '표 넣기: 열 3 행 2' || return 1
+  key ctrl+z; sleep 0.2
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  expect_bytes "$T/p.md" '```\ncode\n```\n끝'
+}
+
+t_table_keys() {   # TBL-7: 표 안 Tab·Shift+Tab 칸 이동, 마지막 칸 Tab = 새 행, Enter = 아래에 새 행, 마지막 빈 행 Enter = 표 끝(빈 줄 뒤), 문서 맨 위 표 첫 칸 맨 앞 Enter = 표 위에 빈 줄
+  new_case table_keys
+  printf '| a | b |\n|---|---|\n| c | d |\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home Return        # 첫 머리글 칸 맨 앞: 표를 한 줄 아래로 (커서는 그 칸 그대로)
+  wait_log '표: 맨 위 표 첫 칸 앞 Enter → 표 위에 빈 줄' || return 1
+  key Tab; typ 'X'            # 머리글 둘째 칸 글자 끝
+  key Tab; typ 'Y'            # 구분 줄은 건너뛰고 본문 첫 칸
+  key shift+Tab; typ 'Z'      # 뒤로: 머리글 마지막 칸
+  key Tab Tab Tab; typ 'e'    # 마지막 칸에서 Tab: 새 행 첫 칸
+  wait_log '표: 마지막 칸에서 Tab → 새 행' || return 1
+  key Return                  # 아래에 새 행
+  wait_log '표: Enter → 새 행' || return 1
+  key Return                  # 빈 마지막 행: 표 끝
+  wait_log '표: 마지막 빈 행에서 Enter → 표 끝' || return 1
+  typ '끝'
+  key shift+Return; typ 'x'   # Shift+Enter는 그대로 줄바꿈 (표 밖)
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  expect_bytes "$T/p.md" '\n| a | bXZ |\n|---|---|\n| cY | d |\n| e |  |\n\n끝\nx\n' || return 1
+  # 표 밖 Tab은 그대로 들여쓰기 (EDIT-6). 칸 안 선택 + Tab은 다음 칸 (숨긴 원문 줄을 들여쓰지 않음),
+  # 표 밖까지 걸친 선택 + Tab은 들여쓰기. 맨 위 표가 아니면 첫 칸 맨 앞 Enter도 새 행.
+  printf '글\n\n| a | b |\n|---|---|\n\n끝' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+End Home Tab       # "  끝"
+  key ctrl+Home Down Down     # 첫 머리글 칸 (↓로 격자에 들어감)
+  wait_log '표: ↓ 격자로 들어감 → 2:2' || return 1
+  key shift+End Tab; typ 'X'  # "a" 고르고 Tab: 둘째 칸 끝에 X
+  key shift+Tab Home Return   # 첫 칸 맨 앞 Enter: 맨 위 표가 아니므로 새 행
+  wait_log '표: Enter → 새 행' || return 1
+  key ctrl+a Tab
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  expect_bytes "$T/p.md" '  글\n\n  | a | bX |\n  |---|---|\n  |  |  |\n\n    끝'
+}
+
+t_table_toolbar() {   # TBL-8: 커서가 표 안이면 표 도구 막대 — 열·행 넣기·지우기, 실행 취소 한 번에 한 동작, 찾기 상자를 열면 숨김
+  new_case table_toolbar
+  printf '| a | b |\n|---|---|\n| c | d |\n\n끝' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+End
+  grep -aq '표 도구 막대: 보임' "$T/log" && { echo "  표 밖인데 막대가 뜸"; return 1; }
+  key ctrl+Home
+  wait_log '표 도구 막대 버튼' || return 1
+  shot table_toolbar
+  tb_click 오른쪽에_열 '오른쪽에 열' || return 1; typ 'N'
+  tb_click 아래에_행 '아래에 행' || return 1; typ 'R'
+  tb_click 위에_행 '위에 행' || return 1; typ 'S'
+  tb_click 행_지우기 '행 지우기' || return 1
+  tb_click 열_지우기 '열 지우기' || return 1
+  key ctrl+z; sleep 0.2       # 열 지우기만 되돌린다
+  tb_click 왼쪽에_열 '왼쪽에 열' || return 1; typ 'L'
+  key ctrl+f; wait_log '표 도구 막대: 숨김' || return 1
+  key Escape; sleep 0.3
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  # 실행 취소는 커서도 열 지우기 전 자리(R 칸)로 되돌리므로 왼쪽에 넣은 열의 그 행 칸에 L이 들어간다.
+  expect_bytes "$T/p.md" '|  | a | N | b |\n| --- |---| --- |---|\n| L | R |  |  |\n|  | c |  | d |\n\n끝'
+}
+
+t_table_preedit() {   # TBL-7·8 + D43 ③: 조합 중 표 안 Tab·Enter·막대 버튼 → 조합을 먼저 확정(칸에 들어감)한 뒤 이동·새 행
+  new_case table_preedit
+  printf '| a | b |\n|---|---|\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home Right   # 첫 칸으로 맞춘 커서 → 'a' 뒤 (격자 편집)
+  key dead_acute; sleep 0.2
+  key Tab
+  wait_log '조합 중 표 키: "´" 먼저 확정' || return 1
+  typ 'x'
+  key dead_acute; sleep 0.2
+  key Return
+  wait_log '표: Enter → 새 행' || return 1
+  typ 'y'
+  wait_log '표 도구 막대 버튼' || return 1
+  key dead_acute; sleep 0.2
+  tb_click 오른쪽에_열 '오른쪽에 열' || return 1
+  grep -aq '조합 중 표 도구: "´" 먼저 확정' "$T/log" || { echo "  막대 버튼이 조합을 먼저 확정하지 않음"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  expect_bytes "$T/p.md" '| a´ |  | bx´ |\n|---| --- |---|\n| y´ |  |  |\n' || return 1
+  # 늦게 확정하는 입력기 (GNOME Wayland text-input 흉내, D43 ⑪): 확정이 칸에 한 번만 들어오고 그 뒤에 옮긴다.
+  printf '| a | b |\n|---|---|\n' >"$T/p.md"
+  log_clean || return 1; rm -f "$T/log"
+  EXTRA_ENV="LMP_TEST_LATE_COMMIT_MS=80" start "$T/p.md" || return 1
+  key ctrl+Home Right
+  key dead_acute; sleep 0.2
+  key Tab
+  wait_log '조합 확정: 늦게 들어옴' || return 1
+  grep -aq '입력기가 확정하지 않아 조합 문자열을 직접 넣음' "$T/log" && { echo "  늦은 확정이 왔는데 직접 넣음"; return 1; }
+  typ 'x'
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  expect_bytes "$T/p.md" '| a´ | bx |\n|---|---|\n'
+}
+
+# ink_span <창 id> <파일>: 창 왼쪽 띠(x < 80)에서 머리 막대(45px)와 아래 상태 줄(40px)을 뺀 곳의 가장 위 글자와 가장 아래 글자
+# (배경보다 어두운 점) 사이 px. 화면 위 여백으로 글 전체가 내려가도 그대로이고, 그 사이 줄이 높아지면 는다.
+ink_span() {
+  import -window "$1" "$2" 2>/dev/null
+  python3 -c 'import sys; from PIL import Image
+im = Image.open(sys.argv[1]).convert("L"); w, h = im.size
+ys = [y for y in range(45, h - 40) if any(im.getpixel((x, y)) < 128 for x in range(min(80, w)))]
+print(ys[-1] - ys[0] if ys else -1)' "$2"
+}
+
+t_table_grid_preedit() {   # D67: 격자 편집 중 조합 → 조합 글자까지 넣어 칸을 다시 재고(줄바꿈 없이 늘어남), 숨긴 원문 줄은 높아지지 않는다
+  # ibus가 없어 GTK 기본 입력기의 유니코드 입력(Ctrl+Shift+U)으로 조합 상태를 만든다. 음절을 확정하며 다음 조합을 같은 때 보내는
+  # 입력기(GNOME Wayland + ibus-hangul: 격자가 사라졌다)는 실기기에서 (docs/CHECKLIST.md C12).
+  # 숨긴 줄 높이는 표 위 글(위)과 아래 글(끝) 사이로 잰다: 커서가 표에 들어가면 화면 위 여백이 붙어 글 전체가 내려갈 수 있다.
+  new_case table_grid_preedit
+  printf '위\n\n| a | b |\n|---|---|\n| c | d |\n\n끝\n' >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home Down
+  sleep 0.3
+  local yi y0 y1; yi=$(ink_span "$WID" "$T/init.png")
+  key Down
+  wait_log '격자 편집: 줄 2 칸 (0, 0) "a"$' || return 1
+  key Home
+  sleep 0.3
+  # 격자 편집 줄의 조합 글자 크기 태그(lmp-grid-ime)는 숨긴 줄 높이를 바꾸지 않는다.
+  y0=$(ink_span "$WID" "$T/before.png")
+  [[ "$yi" -gt 0 && "$yi" = "$y0" ]] || { echo "  격자 편집을 시작하자 표 위아래 글 사이가 바뀜: $yi → $y0"; return 1; }
+  key ctrl+shift+u; typ 'ac00'
+  # 조합 중에도 다시 칠한다: 조합 글자로 첫 열이 늘고, 행 높이(표 높이)는 그대로다.
+  wait_log '격자 편집: 줄 2 칸 (0, 0) "a" 조합 "uac00" @0' || return 1
+  sleep 0.3
+  local g0 g1
+  g0=$(grep -a '표 격자: 줄 2 ' "$T/log" | head -1 | sed 's/.*열 너비 \[\([0-9.]*\),.*높이 \([0-9]*\).*/\1 \2/')
+  g1=$(grep -a '표 격자: 줄 2 ' "$T/log" | tail -1 | sed 's/.*열 너비 \[\([0-9.]*\),.*높이 \([0-9]*\).*/\1 \2/')
+  awk -v a="$g0" -v b="$g1" 'BEGIN { split(a, x, " "); split(b, y, " "); exit !(y[1] > x[1] + 20 && y[2] == x[2]) }' \
+    || { echo "  조합 중 격자 (열 너비 높이): 처음 $g0, 지금 $g1"; return 1; }
+  # GTK 조합 글자(숨긴 줄 위)가 제 크기로 놓이지 않는다: 숨긴 줄이 높아지지 않아 아래 글(끝)이 내려가지 않는다.
+  y1=$(ink_span "$WID" "$T/during.png")
+  [[ "$y0" = "$y1" ]] || { echo "  조합 중 표 위아래 글 사이가 바뀜: $y0 → $y1"; return 1; }
+  key space   # 확정 → '가'
+  wait_log '격자 편집: 줄 2 칸 (0, 0) "가a"$' || return 1
+  # 본문 칸도 같다.
+  key Down End
+  wait_log '격자 편집: 줄 4 칸 (1, 0) "c"$' || return 1
+  key ctrl+shift+u; typ 'b098'
+  wait_log '격자 편집: 줄 4 칸 (1, 0) "c" 조합 "ub098" @1' || return 1
+  key space   # 확정 → '나'
+  wait_log '격자 편집: 줄 4 칸 (1, 0) "c나"$' || return 1
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  expect_bytes "$T/p.md" '위\n\n| 가a | b |\n|---|---|\n| c나 | d |\n\n끝\n'
+}
+
+# area_color <그림> <x0> <y0> <x1> <y1>: 그 네모에서 가장 많은 색 (글자 뒤 바탕색).
+area_color() {
+  python3 -c 'import sys; from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB").crop(tuple(map(int, sys.argv[2:])))
+print("%02x%02x%02x" % max(im.getcolors(im.width * im.height))[1])' "$@"
+}
+
+t_table_code_bg() {   # MD-3·MD-8: 표 격자 안 인라인 코드도 본문과 같은 바탕색, 머리글 행에서도 머리글 배경과 구분된다 (밝은·어두운 테마)
+  new_case table_code_bg
+  printf '`mmmm` 본문\n\n| `head` | 설명 |\n|---|---|\n| `cccc` | 보통 |\n| 보통글자 | 글 |\n\n끝\n' >"$T/p.md"
+  local theme y0 y2 y4 y5 body cell plain head headbg
+  for theme in light dark; do
+    EXTRA_ENV="LMP_LOG_LINE_Y=0,2,4,5" start --theme "$theme" "$T/p.md" || return 1
+    key ctrl+End
+    sleep 0.3
+    y0=$(line_y 0); y2=$(line_y 2); y4=$(line_y 4); y5=$(line_y 5)
+    import -window "$WID" "$T/$theme.png" 2>/dev/null
+    [[ -n "${SHOT_DIR:-}" ]] && cp "$T/$theme.png" "$SHOT_DIR/table_code_bg_$theme.png"
+    # 창 y = 39 + 줄 위치, 본문 글자 x = 25, 첫 칸 글자 x = 38 (네 글자 약 30px).
+    body=$(area_color "$T/$theme.png" 26 $((39 + y0 + 5)) 50 $((39 + y0 + 16)))
+    head=$(area_color "$T/$theme.png" 39 $((39 + y2 + 9)) 63 $((39 + y2 + 18)))
+    headbg=$(area_color "$T/$theme.png" 27 $((39 + y2 + 9)) 36 $((39 + y2 + 18)))
+    cell=$(area_color "$T/$theme.png" 39 $((39 + y4 + 9)) 63 $((39 + y4 + 18)))
+    plain=$(area_color "$T/$theme.png" 39 $((39 + y5 + 9)) 63 $((39 + y5 + 18)))
+    [[ "$body" != "$plain" && "$cell" = "$body" ]] || { echo "  $theme: 본문 코드 바탕 $body, 표 안 코드 바탕 $cell, 보통 칸 $plain"; return 1; }
+    [[ "$head" != "$headbg" && "$head" != "$plain" ]] || { echo "  $theme: 머리글 코드 바탕 $head, 머리글 배경 $headbg, 보통 칸 $plain"; return 1; }
+    key ctrl+Return; wait_exit
+    expect_rc 0 && expect_quiet || return 1
+  done
+}
+
+t_table_grid_edit() {   # TBL-5, INT-5: 격자 칸 편집 — 칸 글자 안 커서, 화살표 칸·행 넘기, 칸 경계 지우기 멈춤, `|` 이스케이프, Ctrl 단어, ↑·↓로 들고 남
+  new_case table_grid_edit
+  printf -- "$TABLE_DOC" >"$T/p.md"
+  start "$T/p.md" || return 1
+  key ctrl+Home                      # 줄 맨 앞 → 첫 칸 글자 처음으로 맞춤
+  wait_log '격자 편집: 커서를 칸 안으로 0:2' || return 1
+  key End; typ '|x'                  # "환경\|x": 칸이 나뉘지 않음
+  key Right; typ 'A'                 # 다음 칸 처음 → "A결과"
+  key Down; typ 'B'                  # 아래 행 같은 칸, 같은 글자 수 → "재B현됨"
+  key Home BackSpace                 # 칸 처음 Backspace: 아무것도 지우지 않음
+  key End Delete                     # 칸 끝 Delete: 아무것도 지우지 않음
+  key Home Left ctrl+BackSpace       # 앞 칸 끝으로 넘어가 단어 지우기 → "Chrome "
+  typ '9'
+  key Down shift+End; typ '4'        # 아래 행 같은 글자 수("Firefox " 뒤)부터 끝까지 골라 바꿈 → "Firefox 4"
+  key Down                           # 마지막 행에서 ↓: 표 아래 줄로
+  wait_log '표: 격자 아래로 나감' || return 1
+  key Down; typ 'D'
+  key Up Up                          # 빈 줄에서 ↑: 표 마지막 행, 같은 x 칸으로
+  wait_log '표: ↑ 격자로 들어감 → 3:2' || return 1
+  typ 'E'; key ctrl+z                # 실행 취소도 칸 글자만
+  alive || { wait "$PID"; echo "  죽음 (rc=$?)"; return 1; }
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_no_midchar || return 1
+  expect_bytes "$T/p.md" '| 환경\\|x | A결과 |\n|:---|---:|\n| Chrome 9 | 재B현됨 |\n| Firefox 4 | **정상** |\n\nD끝'
+}
+
+t_table_grid_paste() {   # TBL-5: 격자 칸에 붙여넣기 — 줄바꿈·탭은 공백, `|`는 `\|` (칸이 나뉘지 않음), 실행 취소 한 번에 지워짐
+  new_case table_grid_paste
+  printf '| a | b |\n|---|---|\n| c | d |\n\n끝' >"$T/p.md"
+  start "$T/p.md" || return 1
+  printf 'x|y\nz\tw\n' >"$T/clip.txt"
+  clip_xclip -t UTF8_STRING -i "$T/clip.txt"
+  key ctrl+Home End                  # 머리글 첫 칸 'a' 뒤
+  key ctrl+v
+  wait_log '표: 칸에 붙여넣기 ' || { clip_stop; return 1; }
+  sleep 0.3
+  key Down ctrl+v                    # 본문 첫 칸 'c' 뒤
+  wait_log_count '표: 칸에 붙여넣기' 2 || { clip_stop; return 1; }
+  sleep 0.3
+  key ctrl+z                         # 둘째 붙여넣기만 되돌림
+  clip_stop
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet || return 1
+  expect_bytes "$T/p.md" '| ax\\|y z w | b |\n|---|---|\n| c | d |\n\n끝'
+}
+
+t_table_grid_mouse() {   # TBL-5, MD-R6: 격자 칸 두 번 누르기 = 단어, 세 번 = 칸 글자, 끌기는 누른 칸 안에서 멈춤 — 친 글이 고른 것을 바꿈
+  new_case table_grid_mouse
+  printf -- "$TABLE_DOC" >"$T/p.md"
+  export LMP_LOG_LINE_Y=0,2,3
+  start "$T/p.md" || return 1
+  local y0 y2 y3
+  y0=$(line_y 0); y2=$(line_y 2); y3=$(line_y 3)
+  [[ -n "$y0" && "$y0" != "?" && -n "$y3" && "$y3" != "?" ]] || { echo "  격자 위치 로그 없음"; return 1; }
+  # 둘째 행 첫 칸 'Chrome' 위에서 두 번 → 단어
+  xdotool mousemove --window "$WID" $(( WIN_X0 + 45 )) $(( WIN_Y0 + y2 + 13 )) click --repeat 2 --delay 60 1; sleep 0.3
+  wait_log '격자 칸 고르기 (단어): 2:2..8' || return 1
+  typ 'Edge'
+  # 셋째 행 첫 칸 세 번 → 칸 글자 전체
+  xdotool mousemove --window "$WID" $(( WIN_X0 + 45 )) $(( WIN_Y0 + y3 + 13 )) click --repeat 3 --delay 60 1; sleep 0.3
+  wait_log '격자 칸 고르기 (칸): 3:2..13' || return 1
+  typ 'Safari'
+  # 머리글 첫 칸 글자 앞에서 눌러 표 아래까지 끌기 → 누른 칸 글자 끝에서 멈춤
+  xdotool mousemove --window "$WID" $(( WIN_X0 + 35 )) $(( WIN_Y0 + y0 + 13 )) mousedown 1; sleep 0.2
+  xdotool mousemove --window "$WID" $(( WIN_X0 + 200 )) $(( WIN_Y0 + y2 + 13 )); sleep 0.2
+  xdotool mousemove --window "$WID" $(( WIN_X0 + 300 )) $(( WIN_Y0 + y3 + 90 )); sleep 0.2
+  xdotool mouseup 1; sleep 0.3
+  typ '장비'
+  key ctrl+Return; wait_exit
+  expect_rc 0 && expect_quiet && expect_no_midchar || return 1
+  expect_bytes "$T/p.md" '| 장비 | 결과 |\n|:---|---:|\n| Edge 131 | 재현됨 |\n| Safari | **정상** |\n\n끝'
 }
 
 t_lone_cr_paste() {   # 결함: `\r`로 끝나는 글을 기존 `\n` 바로 앞에 붙여넣으면 GTK는 `\r`과 `\n`을 다른 줄로 둔다 (INT-6, NFR-8)
@@ -3860,7 +4320,7 @@ EOF2
 
 t_file_preedit_insert() {   # D43 ③: 조합 중 Ctrl+O·파일 버튼·이미지 버튼·Ctrl+Shift+V → 조합을 먼저 확정하고 그 뒤에 넣는다
   # ibus가 없어 GTK 기본 입력기의 데드 키(´) 조합을 쓴다. 이 입력기는 reset 때 확정하지 않고 지우므로
-  # 조합 문자열을 직접 넣는 경로(insert_if_not_committed)가 돈다. 확정하는 입력기(ibus-hangul)는 reset 때 버퍼에 넣는다.
+  # 조합 문자열을 직접 넣는 경로(ime::Settle::finish)가 돈다. 확정하는 입력기(ibus-hangul)는 reset 때 버퍼에 넣는다.
   # 보통 Ctrl+V는 이 입력기가 조합 중에 키를 먹어 붙여넣기까지 오지 않으므로 여기서 못 본다 (창 단축키인 Ctrl+Shift+V로 같은 경로를 본다).
   new_case file_preedit
   printf 'x\n' >"$T/x.txt"
@@ -4497,7 +4957,7 @@ EOF
 
 # --- 찾기·바꾸기 상자 (EDIT-9, D55) ---------------------------------------------
 # 상자 좌표 (창 기준, 600px 창, 상단 바 버튼과 같은 조건에서 잰 값). 상자는 편집 영역 오른쪽 위에 뜬다. 배치를 바꾸면 다시 잴 것.
-FIND_BTN_X=396     # 상단 바 찾기 버튼 (BAR_Y)
+FIND_BTN_X=360     # 상단 바 찾기 버튼 (BAR_Y, 표 버튼 왼쪽)
 FIND_ROW_Y=57      # 첫 줄: 찾을 글 · Aa · 개수 · ↑ ↓ ×
 FIND_AA_X=426
 REPL_ROW_Y=86      # 둘째 줄(바꾸기 모드): 바꿀 글 · [바꾸기] · [모두 바꾸기]
@@ -5374,7 +5834,7 @@ ime_sc_find_field() {   # EDIT-9: 찾기 칸에서 조합 중 기록 버튼 → 
   ime_no_direct
 }
 
-ime_sc_unicode() {   # D62: fcitx5 유니코드 입력 중(U+ac00) ✕ → 그 문자열은 글자가 아니라 넣지 않는다
+ime_sc_unicode() {   # D71: fcitx5 유니코드 입력 중(U+ac00) ✕ → 그 문자열은 글자가 아니라 넣지 않는다
   printf 'a' >"$T/p.md"
   ime_start "$1" "$T/p.md" || return 1
   xdotool key --delay 80 ctrl+shift+u a c 0 0; sleep 0.4
@@ -5402,7 +5862,7 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   preview_bytes_unchanged preview_click_position preview_type_after_move preview_raw_line
   preview_checkbox_toggle preview_checkbox_undo preview_typing_markdown preview_undo preview_preedit
   x11_center config_applied config_invalid config_syntax_error remember_size win2_fit_workarea
-  hint_no_korean_font hint_center_info hint_center_on hint_center_x11_skip settings_window settings_clear_all
+  hint_no_korean_font hint_center_info hint_center_on hint_center_x11_skip settings_window settings_live settings_live_file settings_close_theme settings_clear_all
   settings_button_detached settings_button_pipe
   table_grid_toggle table_click_cell table_bytes_unchanged table_wide_wraps strike_bold top_click_no_shift
   fence_deferred raw_task_marker settings_single settings_signals settings_button_once
@@ -5415,6 +5875,8 @@ ALL=(save_basic korean inode_mode crlf crlf_backspace bom_no_final_newline uncha
   image_paste image_name_local_time image_paste_text_first image_paste_uri_list image_undo image_thumbnail image_missing
   image_cleanup image_button_dialog image_drop
   table_indent_first_line table_twin_prefix table_quoted lone_cr_paste
+  table_insert_button table_insert_guard table_keys table_toolbar table_preedit table_grid_preedit table_code_bg
+  table_grid_edit table_grid_paste table_grid_mouse
   hist_search_preedit_enter hist_paste_in_panel
   image_close_wait image_panel_defer image_doc_replaced image_cleanup_drafts
   image_project_paste image_project_fallback image_project_cleanup image_project_settings

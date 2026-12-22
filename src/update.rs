@@ -7,7 +7,7 @@
 //! - HTTP: 시스템 `curl`(없으면 `wget`)을 실행한다 (D38, docs/DEV.md "업데이트"의 비교 표).
 //!   셸을 거치지 않고 인자 배열로 넘기며(`Command`), 리다이렉트는 도구가 따라가지 않게 하고 여기서 한 단계씩
 //!   호스트를 검사한 뒤 따라간다. 사용자 설정 파일(`~/.curlrc`, `~/.wgetrc`)은 읽지 않게 한다.
-//! - 편집 창의 하루 한 번 확인 ([`background_check`])은 백그라운드 스레드에서 부르고, 터미널에 아무것도 쓰지 않는다 (INT-8).
+//! - 편집 창의 3시간에 한 번 확인 ([`background_check`])은 백그라운드 스레드에서 부르고, 터미널에 아무것도 쓰지 않는다 (INT-8).
 //!
 //! `lmp update` 명령의 흐름(받기·확인·교체·되돌리기)은 [`crate::update_cli`].
 
@@ -52,7 +52,9 @@ pub const ENV_CHECK: &str = "LMP_UPDATE_CHECK";
 pub const RECORD_FILE: &str = "install.toml";
 pub const PREV_FILE: &str = "lmp.prev";
 pub const STATE_FILE: &str = "update-check.toml";
-/// 자동 확인 간격, 같은 버전 알림 간격 (하루).
+/// 자동 확인 간격 (3시간, D63).
+pub const CHECK_INTERVAL_S: i64 = 3 * 3600;
+/// 같은 버전 알림 간격 (하루).
 pub const DAY_S: i64 = 24 * 3600;
 /// 편집 창 자동 확인의 시간 한도 (UPD-5).
 pub const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(3);
@@ -305,7 +307,7 @@ pub fn parse_state(src: &str) -> CheckState {
 
 pub fn state_contents(s: &CheckState) -> String {
     let mut out =
-        String::from("# lmp 편집 창의 업데이트 자동 확인 기록 (하루 한 번). 지워도 된다.\n");
+        String::from("# lmp 편집 창의 업데이트 자동 확인 기록 (3시간에 한 번). 지워도 된다.\n");
     if let Some(t) = s.last_check {
         out.push_str(&format!("last_check = {t}\n"));
     }
@@ -321,10 +323,10 @@ pub fn state_contents(s: &CheckState) -> String {
     out
 }
 
-/// 확인할 때가 됐는가 (하루 한 번). 시계가 뒤로 갔으면(미래 시각) 확인한다.
+/// 확인할 때가 됐는가 (3시간에 한 번). 시계가 뒤로 갔으면(미래 시각) 확인한다.
 pub fn check_due(s: &CheckState, now: i64) -> bool {
     match s.last_check {
-        Some(t) => now - t >= DAY_S || t > now,
+        Some(t) => now - t >= CHECK_INTERVAL_S || t > now,
         None => true,
     }
 }
@@ -934,7 +936,7 @@ pub enum GetError {
     Other(String),
 }
 
-/// GitHub API 요청 한도 안내 (D56).
+/// GitHub API 요청 한도 안내 (D56). 편집 창 확인의 로그에 한 줄로 쓴다 (`lmp update`의 실패 안내는 [`crate::update_cli`]).
 pub const RATE_LIMIT_HINT: &str = "GitHub API 요청 한도에 걸렸을 수 있습니다 \
      (인증 없는 요청은 IP마다 시간당 60번이라, 프록시·회사망처럼 여럿이 한 IP를 쓰면 금방 넘습니다)";
 
@@ -950,6 +952,22 @@ impl GetError {
                 ..
             }
         )
+    }
+
+    /// 주소를 뺀 까닭: `서버 응답 403`, `시간 초과 (20초)` 등 (`lmp update`의 실패 안내, D62).
+    pub fn reason(&self) -> String {
+        match self {
+            GetError::Status { code, .. } => format!("서버 응답 {code}"),
+            GetError::Other(s) => s.clone(),
+        }
+    }
+
+    /// 서버가 오류 상태 코드로 답했으면 답한 주소 (리다이렉트를 따라간 뒤).
+    pub fn url(&self) -> Option<&str> {
+        match self {
+            GetError::Status { url, .. } => Some(url),
+            GetError::Other(_) => None,
+        }
     }
 }
 
@@ -1209,6 +1227,55 @@ pub struct Latest {
     pub api_error: Option<GetError>,
 }
 
+/// 최신 릴리스를 물은 곳의 이름: GitHub API (`releases/latest`, 시험 모드면 `LMP_UPDATE_URL`).
+pub const API_NAME: &str = "GitHub API";
+/// API를 쓰지 않는 github.com의 최신 릴리스 주소 ([`latest_web_url`], D56).
+pub const WEB_NAME: &str = "github.com";
+
+/// 최신 릴리스를 물은 한 곳의 실패 (D56·D62): 어디에 물었고 왜 안 됐는지.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tried {
+    /// [`API_NAME`] 또는 [`WEB_NAME`].
+    pub name: &'static str,
+    /// 물은 주소.
+    pub url: String,
+    pub error: GetError,
+}
+
+impl Tried {
+    /// 알릴 주소: 서버가 오류 상태 코드로 답했으면 답한 주소, 아니면 물은 주소.
+    pub fn url(&self) -> &str {
+        self.error.url().unwrap_or(&self.url)
+    }
+
+    /// GitHub API가 요청 한도로 보이는 응답(403·429)을 했다 (github.com 주소의 403은 아님).
+    pub fn rate_limited(&self) -> bool {
+        self.name == API_NAME && self.error.rate_limited()
+    }
+}
+
+/// 최신 릴리스를 확인하지 못함 (D56·D62): 물은 순서대로 (API, 그리고 API가 오류 상태 코드로 답했으면 github.com).
+/// `Display`는 편집 창 확인의 로그에 쓰는 한 줄이고, `lmp update`는 [`LatestError::tried`]로 나눠 출력한다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LatestError {
+    pub tried: Vec<Tried>,
+}
+
+impl fmt::Display for LatestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, t) in self.tried.iter().enumerate() {
+            if i > 0 {
+                f.write_str(". ")?;
+            }
+            write!(f, "{}: {} ({})", t.name, t.error.reason(), t.url())?;
+            if t.rate_limited() {
+                write!(f, ": {RATE_LIMIT_HINT}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// 최신 공개 릴리스 (UPD-3). 먼저 GitHub API(`url`)로 묻고, API가 오류 상태 코드(요청 한도의 403·429, 5xx 등)로
 /// 답하면 API를 쓰지 않는 github.com 주소로 다시 확인한다 ([`fetch_latest_web`], D56). 공개 릴리스가 없으면
 /// `release`가 `None`. 주소 검사·연결·시간 초과·크기 한도의 실패와 응답 내용의 오류는 그대로 오류다:
@@ -1219,12 +1286,20 @@ pub fn fetch_latest(
     url: &str,
     origin: &str,
     limit: Duration,
-) -> Result<Latest, String> {
+) -> Result<Latest, LatestError> {
     let start = Instant::now();
+    let api = |error: GetError| Tried {
+        name: API_NAME,
+        url: url.to_string(),
+        error,
+    };
     let api_error = match client.get(url, ACCEPT_JSON, limit, 2 << 20) {
         Ok(Some(body)) => {
+            let release = parse_release(&body).map_err(|e| LatestError {
+                tried: vec![api(e.into())],
+            })?;
             return Ok(Latest {
-                release: Some(parse_release(&body)?),
+                release: Some(release),
                 api_error: None,
             });
         }
@@ -1235,17 +1310,27 @@ pub fn fetch_latest(
             });
         }
         Err(e @ GetError::Status { .. }) => e,
-        Err(e) => return Err(e.to_string()),
+        Err(e) => {
+            return Err(LatestError {
+                tried: vec![api(e)],
+            });
+        }
     };
     match fetch_latest_web(client, origin, limit.saturating_sub(start.elapsed())) {
         Ok(release) => Ok(Latest {
             release,
             api_error: Some(api_error),
         }),
-        Err(e) => Err(format!(
-            "{}. github.com 주소로도 확인하지 못했습니다: {e}",
-            api_error_text(&api_error)
-        )),
+        Err(e) => Err(LatestError {
+            tried: vec![
+                api(api_error),
+                Tried {
+                    name: WEB_NAME,
+                    url: latest_web_url(origin),
+                    error: e,
+                },
+            ],
+        }),
     }
 }
 
@@ -1258,7 +1343,7 @@ fn api_error_text(e: &GetError) -> String {
     }
 }
 
-/// API 대신 github.com 주소로 확인했다는 한 줄 안내 (편집 창 확인의 로그, D56. `lmp update`는 나눠 출력한다).
+/// API 대신 github.com 주소로 확인했다는 한 줄 안내 (편집 창 확인의 로그, D56. `lmp update`는 확인에 성공하면 알리지 않는다, D62).
 pub fn fallback_note(api_error: &GetError) -> String {
     format!(
         "GitHub API로 확인하지 못해 github.com의 최신 릴리스 주소로 확인함: {}",
@@ -1281,7 +1366,7 @@ pub fn fetch_latest_web(
     client: &Client,
     origin: &str,
     limit: Duration,
-) -> Result<Option<Release>, String> {
+) -> Result<Option<Release>, GetError> {
     let loc = client.redirect_location(&latest_web_url(origin), limit)?;
     let Some(tag) = tag_from_location(origin, &loc)? else {
         return Ok(None);
@@ -1317,34 +1402,34 @@ pub fn disabled_by_env(env: EnvFn) -> bool {
     env(ENV_CHECK).is_some_and(|v| v == "0")
 }
 
-/// 편집 창의 하루 한 번 확인 (UPD-5). 백그라운드 스레드에서 부른다. 터미널에 쓰지 않고 로그만.
+/// 편집 창의 3시간에 한 번 확인 (UPD-5). 백그라운드 스레드에서 부른다. 터미널에 쓰지 않고 로그만.
 /// 알릴 새 버전이 있으면 `Some` (상태 파일에 알렸다고 적은 뒤).
 pub fn background_check(env: EnvFn, now: i64) -> Option<Version> {
     let log = crate::logging::log;
     let current = Version::current();
     let mut st = read_state(env);
     if !check_due(&st, now) {
-        // 하루 안에 이미 확인했다: 받아 둔 최신 버전으로만 판단 (같은 버전은 하루 한 번까지).
+        // 3시간 안에 이미 확인했다: 받아 둔 최신 버전으로만 판단 (같은 버전은 하루 한 번까지).
         let v = st.latest.as_deref().and_then(Version::parse)?;
         if should_notify(&st, &v, &current, now) {
             st.notified_version = Some(v.to_string());
             st.notified_at = Some(now);
             let _ = write_state(env, &st);
             log(&format!(
-                "업데이트 확인: 오늘 이미 확인함, 새 버전 {v} 알림"
+                "업데이트 확인: 3시간 안에 이미 확인함, 새 버전 {v} 알림"
             ));
             return Some(v);
         }
-        log("업데이트 확인: 오늘 이미 확인함");
+        log("업데이트 확인: 3시간 안에 이미 확인함");
         return None;
     }
-    // 지난번에 끝나지 못한 lmp가 남긴 임시 파일 (D42 ③). 하루 한 번, 이 작업 스레드에서.
+    // 지난번에 끝나지 못한 lmp가 남긴 임시 파일 (D42 ③). 확인할 때마다(3시간에 한 번), 이 작업 스레드에서.
     let bin = crate::install::Layout::from_env(env).map(|l| l.bin);
     let cleaned = clean_stale_all(env, bin.as_deref());
     if cleaned > 0 {
         log(&format!("업데이트 확인: 남은 임시 파일 {cleaned}개 지움"));
     }
-    // D42 ②: 받기 전에 시도 시각을 남긴다 (창을 닫아 확인이 중간에 끝나도 "하루 한 번"에 센다).
+    // D42 ②: 받기 전에 시도 시각을 남긴다 (창을 닫아 확인이 중간에 끝나도 "3시간에 한 번"에 센다).
     st.last_check = Some(now);
     if let Err(e) = write_state(env, &st) {
         log(&format!("업데이트 확인 기록을 쓰지 못함: {e}"));
@@ -1778,6 +1863,54 @@ mod tests {
         assert!(n.contains("github.com의 최신 릴리스 주소로 확인") && n.contains("서버 응답 403"));
         assert!(n.contains("시간당 60번"), "{n}");
         assert!(!fallback_note(&s(502)).contains("시간당 60번"));
+        // D62: lmp update의 실패 안내는 까닭과 주소를 나눠 쓴다.
+        assert_eq!(s(403).reason(), "서버 응답 403");
+        assert_eq!(s(403).url(), Some("https://api.github.com/x"));
+        let other: GetError = "시간 초과 (3초)".to_string().into();
+        assert_eq!(other.reason(), "시간 초과 (3초)");
+        assert_eq!(other.url(), None);
+        // 확인 실패: 서버가 답했으면 답한 주소, 아니면 물은 주소. 요청 한도는 API의 403·429만.
+        let e = LatestError {
+            tried: vec![
+                Tried {
+                    name: API_NAME,
+                    url: "https://api.github.com/latest".into(),
+                    error: s(403),
+                },
+                Tried {
+                    name: WEB_NAME,
+                    url: "https://github.com/r/releases/latest".into(),
+                    error: GetError::Status {
+                        code: 403,
+                        url: "https://github.com/r/releases/latest".into(),
+                    },
+                },
+            ],
+        };
+        assert_eq!(e.tried[0].url(), "https://api.github.com/x");
+        assert!(e.tried[0].rate_limited() && !e.tried[1].rate_limited());
+        let line = e.to_string();
+        assert!(
+            line.starts_with(
+                "GitHub API: 서버 응답 403 (https://api.github.com/x): GitHub API 요청 한도"
+            ),
+            "{line}"
+        );
+        assert!(
+            line.ends_with(". github.com: 서버 응답 403 (https://github.com/r/releases/latest)"),
+            "{line}"
+        );
+        let e = LatestError {
+            tried: vec![Tried {
+                name: API_NAME,
+                url: "https://api.github.com/latest".into(),
+                error: other,
+            }],
+        };
+        assert_eq!(
+            e.to_string(),
+            "GitHub API: 시간 초과 (3초) (https://api.github.com/latest)"
+        );
     }
 
     #[test]
@@ -2095,14 +2228,21 @@ mod tests {
             parse_state("last_check = 5\nunknown = \"x\"\n").last_check,
             Some(5)
         );
-        // 하루 한 번.
+        // 3시간에 한 번.
         assert!(check_due(&CheckState::default(), 0));
-        assert!(!check_due(&s, 1000 + DAY_S - 1));
-        assert!(check_due(&s, 1000 + DAY_S));
+        assert!(!check_due(&s, 1000 + CHECK_INTERVAL_S - 1));
+        assert!(check_due(&s, 1000 + CHECK_INTERVAL_S));
         assert!(check_due(&s, 999)); // 시계가 뒤로
-        // 같은 버전은 하루 한 번까지, 새 버전은 바로.
+        // 같은 버전은 하루 한 번까지(확인 간격이 지나도), 새 버전은 바로.
         let cur = v("0.1.0");
         assert!(!should_notify(&s, &v("0.2.0"), &cur, 2000));
+        assert!(!should_notify(
+            &s,
+            &v("0.2.0"),
+            &cur,
+            1000 + CHECK_INTERVAL_S
+        ));
+        assert!(!should_notify(&s, &v("0.2.0"), &cur, 1000 + DAY_S - 1));
         assert!(should_notify(&s, &v("0.2.0"), &cur, 1000 + DAY_S));
         assert!(should_notify(&s, &v("0.3.0"), &cur, 2000));
         assert!(!should_notify(&CheckState::default(), &v("0.1.0"), &cur, 0));

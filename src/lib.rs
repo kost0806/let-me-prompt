@@ -32,6 +32,7 @@ pub mod single;
 pub mod storage;
 pub mod syntax;
 pub mod table;
+pub mod table_edit;
 #[cfg(test)]
 mod testutil;
 pub mod theme;
@@ -101,5 +102,5 @@ pub fn run() -> i32 {
         return ui::settings::run(args, loaded, config_path);
     }
 
-    ui::run(args, loaded, saved_stdout, started)
+    ui::run(args, loaded, config_path, saved_stdout, started)
 }

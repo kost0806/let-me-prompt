@@ -1,7 +1,8 @@
 //! GtkTextView에 붙이는 편집 보조 동작: 리스트 이어쓰기(EDIT-7), Tab 들여쓰기(EDIT-6).
+//! 표 안 Tab·Enter(TBL-7)는 [`EditState::table_keys`]로 표 편집 모듈(`table_tools`)이 들여쓰기보다 먼저 받는다.
 //! 규칙 자체는 [`crate::editing`]에 있고 여기서는 버퍼에 적용만 한다. 조합 추적은 [`super::ime`].
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -18,11 +19,16 @@ pub struct EditState {
     pub suppress: Cell<bool>,
     /// 프로그램이 넣는 중이지만 보조 동작은 그대로 두는 넣기 (이미지 링크). 입력기 확정으로 세지 않는다.
     pub programmatic: Cell<bool>,
-    /// 설정: 리스트 자동 이어쓰기 (EDIT-7, SET-4).
-    pub list_continuation: bool,
-    /// 설정: Tab 들여쓰기 단위 (EDIT-6, SET-4).
-    pub indent: &'static str,
+    /// 설정: 리스트 자동 이어쓰기 (EDIT-7, SET-4). 열린 창에서도 바뀐다 (SET-7).
+    pub list_continuation: Cell<bool>,
+    /// 설정: Tab 들여쓰기 단위 (EDIT-6, SET-4). 열린 창에서도 바뀐다 (SET-7).
+    pub indent: Cell<&'static str>,
+    /// 표 안 키 (TBL-7): 편집 영역 키 처리에서 들여쓰기보다 먼저 부른다. `Stop`이면 키를 먹는다.
+    pub table_keys: RefCell<Option<KeyHook>>,
 }
+
+/// 편집 영역 키를 먼저 보는 처리기 (키, 수식키 상태).
+pub type KeyHook = Box<dyn Fn(gdk::Key, gdk::ModifierType) -> glib::Propagation>;
 
 impl EditState {
     pub fn new(list_continuation: bool, indent: &'static str) -> Rc<Self> {
@@ -30,8 +36,9 @@ impl EditState {
             ime: Composition::new(""),
             suppress: Cell::new(false),
             programmatic: Cell::new(false),
-            list_continuation,
-            indent,
+            list_continuation: Cell::new(list_continuation),
+            indent: Cell::new(indent),
+            table_keys: RefCell::new(None),
         })
     }
     pub fn composing(&self) -> bool {
@@ -46,9 +53,8 @@ pub fn attach(view: &gtk::TextView, state: &Rc<EditState>) {
         w.upgrade()
             .is_some_and(|s| !s.suppress.get() && !s.programmatic.get())
     });
-    if state.list_continuation {
-        attach_list_continuation(view, state);
-    }
+    // 설정이 꺼져 있어도 붙여 두고 처리기 안에서 본다: 열린 창에서 켤 수 있다 (SET-7).
+    attach_list_continuation(view, state);
     attach_tab(view, state);
 }
 
@@ -61,7 +67,7 @@ fn attach_list_continuation(view: &gtk::TextView, state: &Rc<EditState>) {
     let state = state.clone();
     let view_weak = view.downgrade();
     buffer.connect_local("insert-text", true, move |args| {
-        if state.suppress.get() {
+        if state.suppress.get() || !state.list_continuation.get() {
             return None;
         }
         let len = args.get(3)?.get::<i32>().ok()?;
@@ -119,7 +125,16 @@ fn attach_tab(view: &gtk::TextView, state: &Rc<EditState>) {
         let Some(view) = view_weak.upgrade() else {
             return glib::Propagation::Proceed;
         };
-        if !view.is_editable() || state.composing() {
+        if !view.is_editable() {
+            return glib::Propagation::Proceed;
+        }
+        // 표 안 Tab·Shift+Tab·Enter (TBL-7). 조합 중이면 처리기가 먼저 확정한 뒤 처리한다.
+        if let Some(hook) = state.table_keys.borrow().as_ref()
+            && hook(keyval, mods) == glib::Propagation::Stop
+        {
+            return glib::Propagation::Stop;
+        }
+        if state.composing() {
             return glib::Propagation::Proceed;
         }
         let m = mods & MODS;
@@ -136,7 +151,7 @@ fn attach_tab(view: &gtk::TextView, state: &Rc<EditState>) {
 }
 
 fn indent(buffer: &gtk::TextBuffer, outdent: bool, state: &EditState) {
-    let unit = state.indent;
+    let unit = state.indent.get();
     let (start, end, has_sel) = match buffer.selection_bounds() {
         Some((a, b)) => (a, b, true),
         None => {

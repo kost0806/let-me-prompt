@@ -1,6 +1,10 @@
-Let Me Prompt(`lmp`) {{tag}}: X11의 fcitx5 한글 입력기(fcitx5-hangul)에서 확인하고 고친 버전입니다.
+Let Me Prompt(`lmp`) {{tag}}: 표 안 인라인 코드의 배경과 fcitx5 한글 입력기의 유니코드 입력을 고친 버전입니다.
 
 ## 고친 것
+- **표 안 인라인 코드에 배경이 없던 것**: 표 칸에 `` `코드` ``를 쓰면 고정폭 글꼴만 적용되고 본문과 달리 배경이 보이지 않았습니다.
+  이제 표 칸과 머리글에서도 본문과 같은 배경이 보입니다.
+- **코드만 있는 칸의 글자가 옆 칸보다 위에 있던 것**: `` `src/main.rs` ``처럼 코드만 있는 칸은 글자가 옆 칸보다 3px쯤 떠 보였습니다.
+  이제 같은 행의 글자가 한 줄에 맞습니다.
 - **fcitx5 유니코드 입력**: fcitx5에서 `Ctrl+Shift+U`로 유니코드를 입력하는 도중(`U+ac00`처럼 보이는 동안) 창을 닫거나,
   파일·이미지를 넣거나, 기록 패널을 열면 입력 중이던 `U+ac00`이 글자로 문서(또는 찾기 칸)에 들어가던 것을 고쳤습니다.
   GTK 기본 입력기의 `u1234`처럼 입력 과정으로 보고 넣지 않습니다.
@@ -22,6 +26,8 @@ v0.1.3 이상이면 `lmp update`로 올릴 수 있습니다.
 요구 사항: x86_64 리눅스, 시스템 GTK 4.14 이상, glibc 2.34 이상. `lmp update`에는 `curl` 또는 `wget`이 필요합니다.
 
 ## 알려진 제한
+- 리스트 항목 안 표(`- | a |`)는 격자에서 고치지 않고, 표 안 키와 표 도구 막대도 동작하지 않습니다 (`Tab`은 들여쓰기). 열을 넣고 빼도
+  다른 칸의 간격은 맞추지 않습니다. 표 넣기 단축키는 아직 없습니다. 격자 칸 안 글자는 스크린 리더가 읽지 않습니다.
 - `@` 경로 자동 완성은 경로에 공백이 있어도 그대로 넣으므로 에이전트가 공백에서 경로를 끊을 수 있습니다. 목록은 창을 연 뒤 처음 `@`를 칠 때
   한 번 모으므로, 그 뒤 새로 만든 파일은 다음 창부터 보입니다. 키 입력 없이 확정 글자만 보내는 일부 입력기(화면 키보드 등)로 친 `@`에서는
   목록이 뜨지 않습니다.
@@ -40,8 +46,12 @@ v0.1.3 이상이면 `lmp update`로 올릴 수 있습니다.
 
 ---
 
-Let Me Prompt (`lmp`) {{tag}} is checked against the fcitx5 Korean input method (fcitx5-hangul) on X11 and fixes what turned up.
+Let Me Prompt (`lmp`) {{tag}} fixes inline code inside tables and Unicode entry with the
+fcitx5 Korean input method (fcitx5-hangul) on X11.
 
+- Inline code in a table cell used the monospace font but had no background, unlike inline code in body text. Table cells and
+  header cells now show the same background.
+- Text in cells that contain only code sat about 3px higher than the cells next to it. Text in a row now shares one baseline.
 - With fcitx5, closing the window, inserting a file or image, or opening the history panel while typing a Unicode code point
   (`Ctrl+Shift+U`, shown as `U+ac00`) no longer inserts the literal `U+ac00` into the document or the find field. It is treated as
   an entry sequence, like GTK's own `u1234`.
