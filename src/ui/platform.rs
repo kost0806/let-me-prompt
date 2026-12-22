@@ -157,8 +157,7 @@ fn keep_copied_text(display: &gdk::Display) {
             let text = c
                 .content()
                 .filter(|_| c.is_local())
-                .and_then(|p| p.value(glib::Type::STRING).ok())
-                .and_then(|v| v.get::<String>().ok());
+                .and_then(|p| copied_text(&p));
             if let Some(t) = text
                 && let Err(e) = crate::platform::clipboard::keep_text(&t)
             {
@@ -167,4 +166,16 @@ fn keep_copied_text(display: &gdk::Display) {
             glib::ControlFlow::Break
         });
     });
+}
+
+/// 클립보드에 넣은 내용의 글. 편집 영역의 복사는 글자가 아니라 `GtkTextBuffer`를 넣는다: GTK가 글로 내줄 때처럼 보이는 글자만.
+#[cfg(target_os = "macos")]
+fn copied_text(content: &gdk::ContentProvider) -> Option<String> {
+    if let Ok(v) = content.value(glib::Type::STRING) {
+        return v.get().ok();
+    }
+    let v = content.value(gtk::TextBuffer::static_type()).ok()?;
+    let b = v.get::<gtk::TextBuffer>().ok()?;
+    let (start, end) = b.selection_bounds().unwrap_or_else(|| b.bounds());
+    Some(start.visible_text(&end).to_string())
 }

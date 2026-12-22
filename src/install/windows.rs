@@ -178,14 +178,17 @@ fn same_dir_text(a: &str, b: &Path) -> bool {
     norm(a) == norm(&b.to_string_lossy())
 }
 
-/// `PATH` 값에 `dir`을 끝에 붙인다. 이미 있으면 `None`.
+/// `PATH` 값에 `dir`을 끝에 붙인다. 이미 있으면 `None`. 끝이 `;`이던 값은 그대로 `;`로 끝낸다: 뺄 때 원래 값으로 돌아간다.
 fn path_with(old: &str, dir: &Path) -> Option<String> {
     if old.split(';').any(|p| same_dir_text(p, dir)) {
         return None;
     }
-    let old = old.trim_end_matches(';');
-    let sep = if old.is_empty() { "" } else { ";" };
-    Some(format!("{old}{sep}{}", dir.display()))
+    let dir = dir.display();
+    Some(match old {
+        "" => dir.to_string(),
+        _ if old.ends_with(';') => format!("{old}{dir};"),
+        _ => format!("{old};{dir}"),
+    })
 }
 
 /// `PATH` 값에서 `dir`을 뺀다. 없으면 `None`.
@@ -575,15 +578,21 @@ mod tests {
         assert_eq!(add("").as_deref(), Some(r"C:\L\Programs\lmp\cmd"));
         assert_eq!(
             add(r"%USERPROFILE%\x;C:\y;").as_deref(),
-            Some(r"%USERPROFILE%\x;C:\y;C:\L\Programs\lmp\cmd")
+            Some(r"%USERPROFILE%\x;C:\y;C:\L\Programs\lmp\cmd;")
         );
+        assert_eq!(add(r"C:\y").as_deref(), Some(r"C:\y;C:\L\Programs\lmp\cmd"));
         assert_eq!(add(r"C:\y;c:/l/programs/LMP/cmd/"), None);
-        let del = |s| path_without(s, d);
+        let del = |s: &str| path_without(s, d);
         assert_eq!(
             del(r"C:\y;C:\L\Programs\lmp\cmd;D:\z").as_deref(),
             Some(r"C:\y;D:\z")
         );
         assert_eq!(del(r"C:\y"), None);
+        // 넣었다 빼면 원래 값 그대로.
+        for old in ["", r"C:\y", r"C:\y;", r"C:\y;;", r"C:\y;;D:\z"] {
+            let added = add(old).unwrap();
+            assert_eq!(del(&added).as_deref(), Some(old));
+        }
     }
 
     /// 묶음에서 설치 → 다시 설치(파일이 줄고, 쓰고 있는 파일이 있음) → 지우기.
