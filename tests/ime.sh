@@ -28,6 +28,8 @@ case_ ko_repeat hangul '' 't:zzzzgksrmfzz' 'ㅋㅋㅋㅋ한글ㅋㅋ'
 case_ ko_table hangul "$TABLE" 'Up t:zzgks Tab t:rk Return t:sk' $'| a | b |\n|---|---|\n| ㅋㅋ한x | 가|\n| 나 |  |\n'
 # 찾아 바꾸기: 조합 중 Tab은 확정하고 바꿀 글 칸으로.
 case_ ko_replace hangul $'한글 한글\n' 'ctrl+h t:gksrmf Tab t:rk Return Return' $'가 한글\n'
+# 앞 음절을 확정하며 새 조합을 시작한 바로 뒤에도.
+case_ ko_replace_split hangul $'한ㄱ 한ㄱ\n' 'ctrl+h t:gksr Tab t:rk Return Return' $'가 한ㄱ\n'
 # 조합한 채로 저장하고 닫기.
 case_ ja_close kkc '' 't:nihongo space' '日本語'
 # 표 칸에서 변환을 확정하는 Enter는 새 행을 만들지 않고, 그다음 Enter가 만든다.
@@ -42,6 +44,9 @@ case_ vi_space Unikey '' 't:vieejt space t:naam space' 'việt nâm '
 # reset 때 같은 글자를 또 확정하는 입력기 (ibus GTK 모듈 + Unikey).
 case_ vi_tab Unikey '' 't:vieejt Tab t:naam' $'việt\tnâm'
 case_ vi_table Unikey "$TABLE" 'Up t:vieejt Tab t:naam' $'| a | b |\n|---|---|\n| việtx | nâm|\n'
+# 한 줄 칸(찾기 상자)도 편집 영역과 같다: 확정한 뒤 남은 조합 글자가 다음 칸이나 검색어에 또 들어가지 않는다.
+case_ zh_replace libpinyin $'你好 你好\n' 'ctrl+h t:nihao space Tab t:ni space Return' $'你 你好\n'
+case_ vi_replace Unikey $'việt việt\n' 'ctrl+h t:vieejt Return Tab t:naam Return Return' $'nâm việt\n'
 
 if [[ "${1:-}" = --one ]]; then   # 안에서 쓰는 모드: 세션 버스 안에서 시험 하나 (--one <폴더> <엔진> <입력>)
   T=$2 engine=$3 keys=$4

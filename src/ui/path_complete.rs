@@ -242,7 +242,7 @@ impl PathComplete {
         self.view.add_controller(key);
         // 조합이 끝나면(확정·취소) 확정된 글자로 다시 본다.
         let w = self.me.clone();
-        self.view.connect_preedit_changed(move |_, p| {
+        self.state.ime.connect_changed(move |_, p| {
             if let Some(s) = w.upgrade() {
                 s.last_preedit.set(Some(Instant::now()));
                 if p.is_empty() {
@@ -277,9 +277,8 @@ impl PathComplete {
                     // 조합 중이면 먼저 확정한다 (D43 ③): 넣기의 커서 옮기기가 입력기를 reset해 조합 글자가 사라지거나
                     // 넣은 경로 뒤에 붙지 않게. 확정한 글자까지 그 `@` 낱말로 보고 바꾼다.
                     let w = s.me.clone();
-                    super::behavior::settle_preedit(
-                        &s.view,
-                        &s.state,
+                    super::ime::settle_then(
+                        &s.state.ime,
                         "경로 넣기",
                         || true,
                         move || {

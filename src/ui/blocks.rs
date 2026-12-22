@@ -29,6 +29,8 @@ pub struct BlockColors {
     pub head_bg: gdk::RGBA,
     /// 보조 글자 (이미지 설명).
     pub muted: gdk::RGBA,
+    /// 인라인 코드 바탕 (MD-3): 본문의 글자 태그 배경과 같은 반투명 색 (`theme::code_tag_bg`). 머리글 행 배경 위에서도 구분된다.
+    pub code_bg: gdk::RGBA,
     /// 찾기 결과 바탕 (EDIT-9).
     pub find: gdk::RGBA,
     /// 격자 편집 (TBL-5): 선택 바탕, 캐럿, 조합 글자 바탕 (편집 영역과 같은 색).
@@ -191,6 +193,24 @@ struct CellView {
     cell: Cell,
     /// 취소선 범위 (셀 글자 바이트). Pango 1.52.1 버그 우회로 직접 그린다 (docs/DEV.md 9절).
     strikes: Vec<std::ops::Range<usize>>,
+    /// 인라인 코드 바탕을 칠할 상자 `(x, y, 너비, 높이)` (셀 글자 왼쪽 위 기준 px, 화면 줄마다 하나). 열 너비를 정한 뒤 한 번 잰다.
+    code_boxes: Vec<(f64, f64, f64, f64)>,
+    /// 칸 안쪽 맨 위에서 글자를 내릴 px: 행의 칸마다 첫 줄 기준선을 맞춘다. 글꼴마다 줄 높이가 달라(코드만 있는 칸은 고정폭
+    /// 글꼴이라 본문보다 낮음) 맨 위에 맞추면 글자가 옆 칸보다 떠 보인다.
+    dy: f64,
+}
+
+/// 셀의 인라인 코드 범위 (셀 글자 바이트). 맞닿은 조각(`\|`에서 나뉜 코드, 굵기가 바뀌는 코드)은 하나로 잇는다:
+/// 반투명 바탕을 조각마다 칠하면 경계에 줄이 보인다.
+fn code_ranges(cell: &Cell) -> Vec<std::ops::Range<usize>> {
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    for r in cell.runs.iter().filter(|r| r.style & run_style::CODE != 0) {
+        match out.last_mut() {
+            Some(p) if p.end == r.text.start => p.end = r.text.end,
+            _ => out.push(r.text.clone()),
+        }
+    }
+    out
 }
 
 /// 표 격자. 만들 때 셀마다 Pango 레이아웃을 만들어 **실제 글자 너비**를 잰다 (한글이 섞여도 정확).
@@ -299,6 +319,8 @@ impl TableBlock {
                     sized: sized.map(|(l, _)| l),
                     cell,
                     strikes,
+                    code_boxes: Vec::new(),
+                    dy: 0.0,
                 });
             }
             rows.push(views);
@@ -312,15 +334,15 @@ impl TableBlock {
             Some(a) if natural_width > a => fit_columns(&natural, &minimum, (a - fixed).max(0.0)),
             _ => natural.clone(),
         };
-        // 줄 높이 (빈 셀도 한 줄 높이).
+        // 줄 높이와 기준선 (빈 셀도 한 줄 높이).
         let probe = pango::Layout::new(ctx);
         probe.set_font_description(Some(&desc));
         probe.set_text("가");
         let line_h = px(probe.extents().1.height());
+        let line_base = px(probe.baseline());
         let mut row_h = Vec::with_capacity(rows.len());
-        for (ri, views) in rows.iter().enumerate() {
-            let mut h = line_h;
-            for (ci, v) in views.iter().enumerate() {
+        for views in rows.iter_mut() {
+            for (ci, v) in views.iter_mut().enumerate() {
                 for l in std::iter::once(&v.layout).chain(v.sized.iter()) {
                     l.set_width(((col_w[ci] + 1.0) * pango::SCALE as f64) as i32);
                     l.set_wrap(pango::WrapMode::WordChar);
@@ -330,10 +352,25 @@ impl TableBlock {
                         _ => pango::Alignment::Left,
                     });
                 }
-                let m = v.sized.as_ref().unwrap_or(&v.layout);
-                h = h.max(px(m.extents().1.height()));
+                v.code_boxes = code_ranges(&v.cell)
+                    .into_iter()
+                    .flat_map(|r| text_segments(&v.layout, r))
+                    .collect();
             }
-            let _ = ri;
+            // 첫 줄 기준선을 행에서 가장 낮은 것에 맞춘다 (`dy`). 행 높이는 내린 만큼까지.
+            let measured: Vec<(f64, f64)> = views
+                .iter()
+                .map(|v| {
+                    let l = v.sized.as_ref().unwrap_or(&v.layout);
+                    (px(l.baseline()), px(l.extents().1.height()))
+                })
+                .collect();
+            let base_y = measured.iter().fold(line_base, |m, (b, _)| m.max(*b));
+            let mut h = line_h + (base_y - line_base);
+            for (v, (b, vh)) in views.iter_mut().zip(measured) {
+                v.dy = base_y - b;
+                h = h.max(v.dy + vh);
+            }
             row_h.push(h.ceil());
         }
         let metrics = ctx.metrics(Some(&desc), None);
@@ -435,7 +472,7 @@ impl TableBlock {
                 for (lx, ly, lw, lh) in text_segments(&v.layout, r) {
                     let rr = graphene::Rect::new(
                         (x0 + cx + lx) as f32 - 1.0,
-                        (y0 + cy + ly) as f32,
+                        (y0 + cy + v.dy + ly) as f32,
                         lw as f32 + 2.0,
                         lh as f32,
                     );
@@ -447,7 +484,29 @@ impl TableBlock {
         }
     }
 
-    /// 격자 그리기: 머리글 배경 → 찾기 결과·선택 바탕 → 글자(활성 칸은 조합 글자를 끼워) → 캐럿 → 테두리.
+    /// 인라인 코드 바탕 (MD-3). 본문 태그 배경처럼 화면 줄 높이만큼, 모서리를 둥글리지 않고 칠한다.
+    fn paint_code(&self, snap: &gtk::Snapshot, (x0, y0): (f64, f64), color: &gdk::RGBA) {
+        for (ri, views) in self.rows.iter().enumerate() {
+            for (ci, v) in views.iter().enumerate() {
+                if v.code_boxes.is_empty() {
+                    continue;
+                }
+                let (cx, cy, _, _) = self.grid.content(ri, ci);
+                let cy = cy + v.dy;
+                for (lx, ly, lw, lh) in &v.code_boxes {
+                    // 끝을 정수 px로: 줄바꿈된 코드의 위아래 상자가 겹치거나 벌어지면 반투명 색이라 줄로 보인다.
+                    let (l, t) = ((x0 + cx + lx).round(), (y0 + cy + ly).round());
+                    let (r, b) = ((x0 + cx + lx + lw).round(), (y0 + cy + ly + lh).round());
+                    snap.append_color(
+                        color,
+                        &graphene::Rect::new(l as f32, t as f32, (r - l) as f32, (b - t) as f32),
+                    );
+                }
+            }
+        }
+    }
+
+    /// 격자 그리기: 머리글 배경 → 인라인 코드 바탕 → 찾기 결과·선택 바탕 → 글자(활성 칸은 조합 글자를 끼워) → 캐럿 → 테두리.
     fn paint(
         &self,
         snap: &gtk::Snapshot,
@@ -468,6 +527,8 @@ impl TableBlock {
         if g.row_y.len() > 1 {
             snap.append_color(&c.head_bg, &rect(0.0, 0.0, w as f64, g.row_y[1] + 1.0));
         }
+        // 인라인 코드 바탕 (MD-3): 찾기 결과가 가려지지 않게 그보다 먼저.
+        self.paint_code(snap, (x0, y0), &c.code_bg);
         // 찾기 결과 (EDIT-9)·여러 칸 선택 (TBL-5): 셀 글자 아래에.
         self.paint_marks(snap, (x0, y0), marks, &c.find);
         if let Some(e) = edit {
@@ -481,6 +542,7 @@ impl TableBlock {
             for (ci, v) in views.iter().enumerate() {
                 // 열 정렬(TBL-1 `:---:`)은 Pango 레이아웃 정렬로 한다 (레이아웃 너비 = 열 너비).
                 let (cx, cy, _, _) = g.content(ri, ci);
+                let cy = cy + v.dy;
                 snap.save();
                 snap.translate(&graphene::Point::new((x0 + cx) as f32, (y0 + cy) as f32));
                 let mut layout = v.layout.clone();
@@ -605,7 +667,7 @@ impl BlockView for TableBlock {
         };
         let (cx, cy, _, _) = self.grid.content(ri, ci);
         let lx = ((x - cx) * pango::SCALE as f64) as i32;
-        let ly = ((gy - cy).max(0.0) * pango::SCALE as f64) as i32;
+        let ly = ((gy - cy - v.dy).max(0.0) * pango::SCALE as f64) as i32;
         let (_, idx, trailing) = v.layout.xy_to_index(lx, ly);
         let mut disp = idx.max(0) as usize;
         if trailing > 0 {
@@ -1131,6 +1193,93 @@ mod tests {
         // 쓸 너비가 좁으면 조합 글자까지 넣은 글자가 감기는 만큼 행이 높아진다 (격자 아래 줄 자리도 그만큼).
         let narrow = |p: Option<(usize, String)>| build(p, Some(60.0)).row_heights()[0];
         assert!(narrow(Some((6, " 세계 만세".into()))) > narrow(None));
+    }
+
+    #[test]
+    fn inline_code_background_boxes() {
+        // 표 안 인라인 코드에도 바탕을 칠한다 (MD-3): 코드 글자 너비만큼, 코드가 아닌 글자에는 없음, 머리글도.
+        let t = "| 열 `head` | 설명 |\n|---|---|\n| 셀 `a \\| b` 뒤 | **`x`**`y` 글 |\n| `코드만` | 보통 |\n";
+        let b = block(t, None);
+        let boxes = |r: usize, c: usize| &b.rows[r][c].code_boxes;
+        for (r, c, n) in [
+            (0, 0, 1),
+            (0, 1, 0),
+            (1, 0, 1),
+            (1, 1, 1),
+            (2, 0, 1),
+            (2, 1, 0),
+        ] {
+            assert_eq!(boxes(r, c).len(), n, "칸 ({r}, {c}): {:?}", boxes(r, c));
+        }
+        // 상자 자리 = 그 글자 자리. `\|`에서 나뉜 조각은 하나로 잇는다.
+        let v = &b.rows[1][0];
+        let at = |s: &str| v.cell.text.find(s).unwrap() as i32;
+        let x = |i: i32| px(v.layout.index_to_pos(i).x());
+        let (bx, by, bw, bh) = v.code_boxes[0];
+        assert_eq!(v.cell.text, "셀 a | b 뒤");
+        assert!((bx - x(at("a"))).abs() < 0.01 && (bx + bw - x(at(" 뒤"))).abs() < 0.01);
+        assert_eq!((by, bh), (0.0, px(v.layout.extents().1.height())));
+        // 칸 안에서 줄바꿈된 코드는 화면 줄마다 하나, 빈틈 없이 이어진다.
+        let long = "cell attrs mono accent ".repeat(6);
+        let t = format!("| 이름 | 설명 |\n|---|---|\n| 가 | `{long}` |\n");
+        let b = block(&t, Some(300.0));
+        let bs = &b.rows[1][1].code_boxes;
+        assert!(bs.len() >= 3, "{bs:?}");
+        for w in bs.windows(2) {
+            assert!((w[0].1 + w[0].3 - w[1].1).abs() < 0.01, "{w:?}");
+        }
+    }
+
+    #[test]
+    fn active_cell_has_no_code_background() {
+        // 격자 편집 중인 칸(TBL-5)은 백틱까지 원문 글자라 바탕이 없다. 다른 칸은 그대로.
+        let t = "| `a` | `b` |\n|---|---|\n";
+        let a = analyze(t, FileMode::Markdown);
+        let u = a.units.iter().find(|u| u.kind == UnitKind::Table).unwrap();
+        let active = Active {
+            row: 0,
+            col: 0,
+            raw: "`a`".into(),
+            start: 2,
+            preedit: None,
+        };
+        let b = TableBlock::build(
+            a.table(u).unwrap(),
+            u.lines.start,
+            &ctx(),
+            &base(),
+            &gdk::RGBA::BLUE,
+            None,
+            Some(&active),
+        );
+        assert!(b.rows[0][0].code_boxes.is_empty());
+        assert_eq!(b.rows[0][1].code_boxes.len(), 1);
+    }
+
+    #[test]
+    fn code_only_cell_sits_on_row_baseline() {
+        // 코드만 있는 칸은 고정폭 글꼴이라 줄이 낮다: 맨 위가 아니라 옆 칸과 같은 기준선에 놓고, 행 높이는 그대로 둔다.
+        let t = "| 이름 | 설명 |\n|---|---|\n| `src/main.rs` | 보통 글자 |\n| `a` | `b` |\n";
+        let b = block(t, None);
+        let base_y = |r: usize, c: usize| {
+            let v = &b.rows[r][c];
+            v.dy + px(v.layout.baseline())
+        };
+        assert!((base_y(1, 0) - base_y(1, 1)).abs() < 0.01);
+        // 모든 칸이 코드인 행도 본문 글꼴 한 줄의 기준선.
+        assert!((base_y(2, 0) - base_y(1, 1)).abs() < 0.01);
+        let plain = block(
+            "| 이름 | 설명 |\n|---|---|\n| 가 | 보통 글자 |\n| 가 | 나 |\n",
+            None,
+        );
+        assert_eq!(b.row_heights(), plain.row_heights());
+        // 내린 칸도 클릭은 그 글자의 원문 위치 (여는 백틱 뒤).
+        let (x, y, _, _) = b.grid.content(1, 0);
+        let line = t.lines().nth(2).unwrap();
+        for dy in [0.5, 8.0, 15.0] {
+            let (l, byte) = b.hit(x + 1.0, b.margin_top + y + dy);
+            assert_eq!((l, &line[byte as usize..][..3]), (2, "src"));
+        }
     }
 
     #[test]

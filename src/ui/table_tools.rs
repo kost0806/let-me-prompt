@@ -22,7 +22,7 @@ use crate::markdown::FileMode;
 use crate::preview::UnitKind;
 use crate::table_edit::{self, Change, Go, Move, Nav, Plan};
 
-use super::behavior::{EditState, is_input_method_preedit};
+use super::behavior::EditState;
 use super::icons::{self, Icon};
 use super::image_input::ImageInput;
 use super::keys;
@@ -588,14 +588,8 @@ impl TableTools {
         if self.state.composing() {
             // 조합 중에는 입력기가 이 키를 쓸 수 있다: 일본어 변환 확정 `Enter`, 중국어 후보 고르기 화살표 (D68).
             // 먼저 넘기고, 입력기가 쓰지 않는다고 하면 아래로 간다 (ibus는 받아 두었다가 쓰지 않은 키를 다시 보낸다).
-            // GTK 기본 입력기의 유니코드 입력·죽은 키는 모르는 키를 삼키므로 넘기지 않는다. `|`도 넘기지 않는다: 입력기가 그대로
-            // 확정하면 표가 깨진다 (아래에서 이스케이프해 넣는다).
-            if k != TableKey::Pipe
-                && let Some(pre) = self.state.pending()
-                && is_input_method_preedit(&pre)
-                && let Some(ev) = event
-                && self.view.im_context_filter_keypress(ev)
-            {
+            // `|`는 넘기지 않는다: 입력기가 그대로 확정하면 표가 깨진다 (아래에서 이스케이프해 넣는다).
+            if k != TableKey::Pipe && event.is_some_and(|ev| self.state.ime.offer_key(ev)) {
                 return glib::Propagation::Stop;
             }
             // 키를 먹고 먼저 확정한 뒤(확정한 글자가 칸에 들어감) 그 자리에서 다시 본다.

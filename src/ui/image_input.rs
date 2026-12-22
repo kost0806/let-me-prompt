@@ -505,7 +505,7 @@ impl ImageInput {
         }
     }
 
-    /// 조합 중이면 먼저 확정한 뒤 `then`을 부른다 (D43 ③·⑪, [`super::behavior::settle_preedit`]).
+    /// 조합 중이면 먼저 확정한 뒤 `then`을 부른다 (D43 ③·⑪, [`super::ime::settle_then`]).
     /// 조합 중이 아니면 바로 부른다. 넣을 자리(자리표)는 `then` 안에서 정한다: 늦게(비동기로) 오는 확정도 자리 앞에 들어가게.
     /// 기다리는 동안은 진행 중 작업으로 센다 (닫기가 기다림, D33). 그사이 문서가 통째로 바뀌면 조합 문자열을 직접 넣지 않는다.
     /// 이미 확정을 기다리는 중이면 `then`은 그 뒤에 차례대로 부른다 (붙여넣기·놓기를 잇기, D45 ④).
@@ -519,9 +519,8 @@ impl ImageInput {
         self.settling.set(true);
         let generation = self.generation.get();
         let (wv, wt) = (self.me.clone(), self.me.clone());
-        super::behavior::settle_preedit(
-            &self.view,
-            &self.state,
+        super::ime::settle_then(
+            &self.state.ime,
             why,
             move || {
                 wv.upgrade()
@@ -1000,7 +999,7 @@ impl ImageInput {
         // 사용자 동작 하나 → Ctrl+Z 한 번에 넣은 것 전체(바꾼 선택 영역 포함)가 되돌아간다 (IMG-6, FILE-5, D43 ⑥).
         // GTK 실행 취소 기록은 바로 뒤에 친 글자를 앞 넣기와 합친다 (그러면 Ctrl+Z가 넣은 것과 친 글자를 같이 지운다).
         // 넣기 + 지우기 두 동작으로 묶어 합쳐지지 않는 묶음으로 만든다: 공백 하나를 더 넣었다가 지운다.
-        // 입력기 확정으로 세지 않게 표시한다 (EXIT-9 확정 판정, behavior::EditState::commits).
+        // 입력기 확정으로 세지 않게 표시한다 (EXIT-9 확정 판정, ime::Composition의 확정 횟수).
         self.state.programmatic.set(true);
         b.begin_user_action();
         let replaced = match sel_end {

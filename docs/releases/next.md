@@ -44,6 +44,14 @@ Expand-Archive lmp-x86_64-windows.zip lmp-windows
 - macOS에서는 창이 뜨는 자리를 macOS가 정합니다.
 - 표 칸에서 글자를 조합하는 동안 캐럿은 늘 조합 글자 끝에 보이고, 일본어처럼 변환할 구간을 고르는 입력기의 구간 표시는 나오지 않습니다.
 - 앱 화면의 글은 한국어뿐입니다.
+- fcitx5는 입력 칸마다 한/영 상태를 따로 두는 것이 기본이라 찾기 칸·기록 검색 창은 영문으로 시작할 수 있습니다
+  (fcitx5 설정의 입력 상태 공유 `ShareInputState`로 바꿀 수 있습니다). kime·uim 같은 다른 입력기는 확인하지 않았습니다.
+- GNOME Wayland와 맥·윈도우의 입력기는 실기기 확인이 아직 끝나지 않았습니다 (자동 시험은 Xvfb/X11의 ibus·fcitx5로 함).
+- 리스트 항목 안 표(`- | a |`)는 격자에서 고치지 않고, 표 안 키와 표 도구 막대도 동작하지 않습니다 (`Tab`은 들여쓰기).
+  표 넣기 단축키는 아직 없습니다. 격자 칸 안 글자는 스크린 리더가 읽지 않습니다.
+- `@` 경로 자동 완성은 경로에 공백이 있어도 그대로 넣으므로 에이전트가 공백에서 경로를 끊을 수 있습니다.
+- 찾기는 글자 그대로만 찾습니다 (정규식·낱말 단위·선택 안에서만 찾기는 없음).
+- 표가 있는 문서에서 `Ctrl+End` 뒤 첫 `PageUp`이 가끔 스크롤하지 않습니다 (한 번 더 누르면 됩니다).
 
 ---
 
@@ -77,3 +85,6 @@ Requirements on Linux: x86_64, system GTK 4.14 or newer, glibc 2.34 or newer. `l
 - While you compose text in a table cell, the caret always sits at the end of the composed text, and input methods that let you pick a segment to
   convert, such as Japanese, do not get segment highlighting.
 - The app's own text is in Korean only.
+- fcitx5 keeps the Hangul/Latin state per input field by default, so the find and history search fields may start in Latin
+  (fcitx5's `ShareInputState` option). Other input methods such as kime or uim have not been checked.
+- Input methods on GNOME Wayland, macOS and Windows have not been fully checked on real machines yet; the automated tests use ibus and fcitx5 on X11.

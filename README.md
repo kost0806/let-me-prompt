@@ -15,6 +15,8 @@ Claude Code, Codex CLI 같은 터미널 에이전트의 외부 에디터(`$VISUA
 - 2순위: Linux X11
 - 베타: **macOS**(Apple Silicon, Homebrew의 GTK), **Windows 10 이상**(x86_64, GTK가 함께 들어 있음)
 - 리눅스는 **GTK 4.14 이상**: Ubuntu 24.04, Fedora 40, Debian 13 이상. libadwaita는 쓰지 않습니다.
+- 리눅스 입력기: 한국어는 ibus-hangul과 fcitx5-hangul, 일본어·중국어·베트남어는 ibus의 kkc·libpinyin·Unikey로 확인했습니다
+  (X11). 그 밖의 입력기도 GTK 4 입력기 모듈이 있으면 GTK가 이어 주지만 확인하지는 않았습니다.
 - 앱 화면의 글은 한국어입니다.
 - 화면이 없는 곳(SSH 등)에서는 편집 창 대신 다른 에디터로 넘깁니다 (아래 "화면이 없을 때").
 

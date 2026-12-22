@@ -96,8 +96,8 @@ pub struct HistoryPanel {
     enabled: Cell<bool>,
     /// 편집 창에 넣을 수 있는가 (파일을 못 읽어 편집을 막았으면 아님).
     editable: Cell<bool>,
-    /// 검색 창 조합 중 글자 (ibus 조합 중에도 그 글자까지 넣어 찾는다).
-    preedit: RefCell<String>,
+    /// 검색 창 조합 상태 ([`super::ime`]). 조합 중에도 그 글자까지 넣어 찾는다.
+    search_ime: Rc<super::ime::Composition>,
     /// 패널을 연 동안 선택을 프로그램이 바꾸는 중 (미리 보기 갱신을 한 번만).
     refreshing: Cell<bool>,
     /// 이번에 연 패널의 목록이 크기를 받았다 (첫 프레임 뒤). 그 전에는 [`FIRST_BATCH`]개만 넣는다.
@@ -332,7 +332,7 @@ impl HistoryPanel {
             store: RefCell::new(None),
             enabled: Cell::new(true),
             editable: Cell::new(true),
-            preedit: RefCell::new(String::new()),
+            search_ime: super::ime::Composition::new("기록 검색: "),
             refreshing: Cell::new(false),
             list_ready: Cell::new(false),
             generation: Cell::new(0),
@@ -405,23 +405,10 @@ impl HistoryPanel {
                 p.refilter();
             }
         });
-        // 확정한 글자가 조합 글자와 같으면 이미 들어간 것이다: 조합 글자를 지우라고 알리지 않는 입력기에서도 검색어에 두 번
-        // 들어가지 않게 (D68, `behavior::watch_commits`).
+        self.search_ime.attach_field(&self.search);
         let w = self.me.clone();
-        self.search
-            .buffer()
-            .connect_local("inserted-text", false, move |a| {
-                let p = w.upgrade()?;
-                let text = a.get(2)?.get::<&str>().ok()?;
-                if *p.preedit.borrow() == text {
-                    p.preedit.borrow_mut().clear();
-                }
-                None
-            });
-        let w = self.me.clone();
-        self.search.connect_preedit_changed(move |_, s| {
+        self.search_ime.connect_changed(move |_, _| {
             if let Some(p) = w.upgrade() {
-                *p.preedit.borrow_mut() = s.to_string();
                 p.refilter();
             }
         });
@@ -518,7 +505,7 @@ impl HistoryPanel {
         *self.store.borrow_mut() = store;
         self.enabled.set(enabled);
         self.editable.set(editable);
-        self.preedit.borrow_mut().clear();
+        self.search_ime.forget();
         self.refreshing.set(true);
         self.search.set_text("");
         self.refreshing.set(false);
@@ -597,7 +584,8 @@ impl HistoryPanel {
 
     fn query_text(&self) -> String {
         let mut q = self.search.text().to_string();
-        q.push_str(&self.preedit.borrow());
+        // 유니코드 입력 중 문자열(`u1234`, fcitx5 `U+1234`)은 글자가 아니라 검색어에 끼우지 않는다 (D32, D71).
+        q.push_str(&self.search_ime.typed_preedit());
         q
     }
 
@@ -751,16 +739,12 @@ impl HistoryPanel {
 
     /// 검색 창에 조합 중인 글자가 있는가. 그동안 `Enter`는 입력기가 받아 확정한다.
     pub fn composing(&self) -> bool {
-        !self.preedit.borrow().is_empty()
+        self.search_ime.uncommitted()
     }
 
-    /// 조합 중이고 입력기가 ↑·↓를 쓸 수 있는가 (일본어·중국어 후보 고르기, D68). 한글 음절을 조합하는 동안에는 쓰지 않으므로
-    /// 바로 목록을 옮긴다.
+    /// 조합 중이고 입력기가 ↑·↓를 쓸 수 있는가 (D68). 아니면 바로 목록을 옮긴다.
     pub fn picking_candidate(&self) -> bool {
-        self.preedit
-            .borrow()
-            .chars()
-            .any(|c| !crate::locale::is_hangul(c))
+        self.search_ime.picking_candidate()
     }
 
     /// ↑/↓ (HIST-5). 끝에서는 멈춘다.

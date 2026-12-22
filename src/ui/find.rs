@@ -18,9 +18,10 @@ use gtk::{gdk, glib};
 
 use crate::find as core;
 
-use super::behavior::{EditState, PREEDIT_COMMIT_WAIT, is_unicode_entry_preedit};
+use super::behavior::EditState;
 use super::hintbar::FindHint;
 use super::icons::{self, Icon};
+use super::ime::{self, Composition};
 use super::preview::{FindMarks, Preview};
 
 /// 상자 너비 (시안 380px).
@@ -99,8 +100,9 @@ pub struct FindBar {
     anchor: Cell<usize>,
     /// 선택을 우리가 옮기는 중 (`mark-set`에서 기준 자리를 바꾸지 않게).
     selecting: Cell<bool>,
-    preedit_find: RefCell<String>,
-    preedit_repl: RefCell<String>,
+    /// 두 칸의 조합 상태 ([`super::ime`]).
+    find_ime: Rc<Composition>,
+    repl_ime: Rc<Composition>,
     /// 문서 버퍼를 PRIMARY 선택 클립보드에서 떼어 두었다 (열린 동안, [`Self::detach_primary`]).
     primary_off: Cell<bool>,
     /// 칸의 조합 확정을 기다리는 중 ([`Self::settle_then`]). 그동안 닫기·모드 바꾸기 요청은 받지 않는다.
@@ -157,16 +159,17 @@ fn selection(b: &gtk::TextBuffer) -> Range<usize> {
 }
 
 /// 칸의 글에 조합 중인 글자를 커서 자리에 끼운 것. 유니코드 입력 중 문자열(`u1234`)은 글자가 아니라 뺀다 (D32).
-fn with_preedit(t: &gtk::Text, pre: &str) -> String {
+fn with_preedit(t: &gtk::Text, ime: &Composition) -> String {
     let text = t.text().to_string();
-    if pre.is_empty() || is_unicode_entry_preedit(pre) {
+    let pre = ime.typed_preedit();
+    if pre.is_empty() {
         return text;
     }
     let pos = (t.position().max(0) as usize).min(text.chars().count());
     let at = text.char_indices().nth(pos).map_or(text.len(), |(b, _)| b);
     let mut q = String::with_capacity(text.len() + pre.len());
     q.push_str(&text[..at]);
-    q.push_str(pre);
+    q.push_str(&pre);
     q.push_str(&text[at..]);
     q
 }
@@ -274,8 +277,8 @@ impl FindBar {
             idle: Cell::new(false),
             anchor: Cell::new(0),
             selecting: Cell::new(false),
-            preedit_find: RefCell::new(String::new()),
-            preedit_repl: RefCell::new(String::new()),
+            find_ime: Composition::new("찾기: "),
+            repl_ime: Composition::new("찾기: "),
             settling: Cell::new(false),
             primary_off: Cell::new(false),
             doc_undo: Cell::new(0),
@@ -288,6 +291,8 @@ impl FindBar {
             can_edit: RefCell::new(None),
             me: me.clone(),
         });
+        this.find_ime.attach_field(&this.find);
+        this.repl_ime.attach_field(&this.repl);
         this.set_mode(Mode::Find);
         this.connect();
         this
@@ -324,7 +329,7 @@ impl FindBar {
 
     /// 입력 칸에서 조합하는 중 (`Enter`는 입력기로).
     pub fn composing(&self) -> bool {
-        !self.preedit_find.borrow().is_empty() || !self.preedit_repl.borrow().is_empty()
+        self.find_ime.uncommitted() || self.repl_ime.uncommitted()
     }
 
     fn editable(&self) -> bool {
@@ -340,39 +345,15 @@ impl FindBar {
             }
         });
         let w = self.me.clone();
-        self.find.connect_preedit_changed(move |_, s| {
+        self.find_ime.connect_changed(move |_, _| {
             if let Some(f) = w.upgrade() {
-                *f.preedit_find.borrow_mut() = s.to_string();
                 f.refresh(Pick::FromAnchor);
             }
         });
-        // 확정한 글자가 조합 글자와 같으면 이미 들어간 것이다 (기록 검색 창과 같은 처리, D68).
-        for (t, repl) in [(&self.find, false), (&self.repl, true)] {
-            let w = self.me.clone();
-            t.buffer().connect_local("inserted-text", false, move |a| {
-                let f = w.upgrade()?;
-                let text = a.get(2)?.get::<&str>().ok()?;
-                let pre = if repl {
-                    &f.preedit_repl
-                } else {
-                    &f.preedit_find
-                };
-                if *pre.borrow() == text {
-                    pre.borrow_mut().clear();
-                }
-                None
-            });
-        }
         let w = self.me.clone();
         self.repl.connect_changed(move |_| {
             if let Some(f) = w.upgrade() {
                 f.doc_undo.set(0);
-            }
-        });
-        let w = self.me.clone();
-        self.repl.connect_preedit_changed(move |_, s| {
-            if let Some(f) = w.upgrade() {
-                *f.preedit_repl.borrow_mut() = s.to_string();
             }
         });
         // GtkText 기본 붙여넣기는 글자 형식이 없어도 그림 바이트를 글자로 읽어 붙인다 (기록 검색 창과 같은 처리).
@@ -580,9 +561,9 @@ impl FindBar {
     /// 칸에서 조합하는 중이면 먼저 그 칸에 확정한 뒤 `then`을 부른다 (조합 중이 아니면 바로).
     /// 포커스를 옮기기 전에 부른다: GNOME Wayland text-input은 늦게 온 확정을 그때 포커스가 있는 위젯에 넣으므로
     /// (D43 ⑪), 확정 전에 편집 영역으로 가면 선택된 지금 결과를 조합 글자로 덮어쓴다.
-    /// 칸의 입력기를 reset하고(GtkText는 공개 reset이 없어 커서 자리를 다시 고르면 reset된다)
-    /// [`PREEDIT_COMMIT_WAIT`]까지 확정이 칸에 들어오기를 기다린다. 끝내 안 들어오면(확정하지 않고 지우는 입력기)
-    /// 조합 문자열을 칸에 직접 넣는다 (유니코드 입력 문자열은 빼기, D32). 기다리는 동안 다른 요청은 버린다.
+    /// 칸의 입력기를 reset하고 확정이 칸에 들어오기를 기다린다. 끝내 안 들어오면(확정하지 않고 지우는 입력기)
+    /// 조합 문자열을 칸에 직접 넣는다 (유니코드 입력 문자열은 빼기, D32. [`ime::settle_then`]).
+    /// 기다리는 동안 다른 요청은 버린다.
     pub fn settle_then(&self, why: &str, then: impl FnOnce(&FindBar) + 'static) {
         if self.settling.get() {
             crate::logging::log(&format!(
@@ -590,63 +571,24 @@ impl FindBar {
             ));
             return;
         }
-        let in_repl = self.preedit_find.borrow().is_empty();
-        let pending = if in_repl {
-            self.preedit_repl.borrow().clone()
+        let ime = if self.find_ime.composing() {
+            &self.find_ime
         } else {
-            self.preedit_find.borrow().clone()
+            &self.repl_ime
         };
-        if pending.is_empty() {
-            then(self);
-            return;
-        }
-        let t = if in_repl { &self.repl } else { &self.find };
-        crate::logging::log(&format!("찾기: 조합 중 {why}: {pending:?} 먼저 확정"));
         self.settling.set(true);
-        let before = t.text().to_string();
-        let pos = t.position();
-        t.select_region(pos, pos);
-        let start = std::time::Instant::now();
         let w = self.me.clone();
-        let mut then = Some(then);
-        let mut tick = move || {
-            let Some(f) = w.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            let t = if in_repl { &f.repl } else { &f.find };
-            let pre = if in_repl {
-                &f.preedit_repl
-            } else {
-                &f.preedit_find
-            };
-            let committed = t.text().as_str() != before;
-            let composing = !pre.borrow().is_empty();
-            if !(committed && !composing) && start.elapsed() < PREEDIT_COMMIT_WAIT {
-                return glib::ControlFlow::Continue;
-            }
-            if committed {
-                crate::logging::log("찾기: 조합 확정이 칸에 들어옴");
-            } else if is_unicode_entry_preedit(&pending) {
-                crate::logging::log(&format!(
-                    "찾기: 유니코드 입력 중 문자열 {pending:?}은 넣지 않음"
-                ));
-            } else if !composing {
-                crate::logging::log("찾기: 입력기가 확정하지 않아 조합 문자열을 칸에 직접 넣음");
-                let mut at = pos;
-                t.insert_text(&pending, &mut at);
-                t.set_position(at);
-            } else {
-                crate::logging::log("찾기: 조합이 끝나지 않은 채로 넘어감");
-            }
-            f.settling.set(false);
-            if let Some(g) = then.take() {
-                g(&f);
-            }
-            glib::ControlFlow::Break
-        };
-        if tick() == glib::ControlFlow::Continue {
-            glib::timeout_add_local(std::time::Duration::from_millis(10), tick);
-        }
+        ime::settle_then(
+            ime,
+            why,
+            || true,
+            move || {
+                if let Some(f) = w.upgrade() {
+                    f.settling.set(false);
+                    then(&f);
+                }
+            },
+        );
     }
 
     /// 연다 (열려 있으면 그 모드로 바꾸고 칸으로 간다). 편집 영역의 선택이 한 줄이고 200글자 이하이면 검색어로 쓴다.
@@ -763,10 +705,8 @@ impl FindBar {
         if tab && self.mode.get() == Mode::Replace {
             let back = m == gdk::ModifierType::SHIFT_MASK || keyval == gdk::Key::ISO_Left_Tab;
             // 조합 중이면 확정한 뒤 옮긴다. 한글 입력기는 `Tab`을 쓰지 않는다. 다른 입력기는 후보 고르기 등에 쓰므로 넘긴다.
-            let pre = [&self.preedit_find, &self.preedit_repl]
-                .iter()
-                .all(|p| p.borrow().chars().all(crate::locale::is_hangul));
-            if pre && ((in_find && !back && m.is_empty()) || (in_repl && back)) {
+            let picking = self.find_ime.picking_candidate() || self.repl_ime.picking_candidate();
+            if !picking && ((in_find && !back && m.is_empty()) || (in_repl && back)) {
                 self.settle_then("칸 옮기기", move |f| {
                     let t = if back { &f.find } else { &f.repl };
                     t.grab_focus();
@@ -796,12 +736,12 @@ impl FindBar {
     /// 지금 검색어 (조합 중인 글자를 커서 자리에 끼운 것).
     /// 찾을 글: 칸의 글 + 조합 중인 글자 (커서 자리).
     fn query(&self) -> String {
-        with_preedit(&self.find, &self.preedit_find.borrow())
+        with_preedit(&self.find, &self.find_ime)
     }
 
     /// 바꿀 글: 칸의 글 + 조합 중인 글자. 버튼은 포커스를 가져가지 않아 조합이 남은 채 누를 수 있다.
     fn replacement(&self) -> String {
-        with_preedit(&self.repl, &self.preedit_repl.borrow())
+        with_preedit(&self.repl, &self.repl_ime)
     }
 
     fn schedule(&self) {
